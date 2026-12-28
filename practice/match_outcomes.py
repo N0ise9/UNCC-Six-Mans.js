@@ -5,7 +5,8 @@ from math import dist, hypot
 from match_policy import goal_lane
 
 EXTRA_COUNTS = ("kickoffShots", "contestedTouches", "retained", "giveaways", "completedPasses",
-                "createdShots", "pressureWins", "followUps", "delayedGiveaways")
+                "createdShots", "pressureWins", "followUps", "delayedGiveaways",
+                "buildupShots", "defendersBeaten", "sustainedAttacks")
 
 PRESSURE_BONUS = .04
 
@@ -21,6 +22,16 @@ class Setup:
     paid: bool = False
     advance: float = 0.
     origin: int | None = None
+
+
+@dataclass(slots=True)
+class Attack:
+    """One initiating action, carried forward only through verified links."""
+    slot: int
+    tick: int
+    y: float
+    to_goal: float
+    defender: int | None
 
 
 @dataclass(slots=True)
@@ -51,6 +62,9 @@ class Contact:
     pressured: bool = False
     follow: bool = False
     advance: float = 0.
+    buildup: Setup | None = None
+    attack: Attack | None = None
+    held: int = 0
 
     @property
     def release_point(self):
@@ -71,15 +85,23 @@ def _racing(car, ball, speed):
     return dx*vx+dy*vy+dz*vz > speed*hypot(dx, dy, dz)
 
 
-def _pressured(before, us, slot):
+def _pressure(before, us, slot, d):
     f = before[2*slot+us]
     if not _racing(f.me, f.ball, 250.):
-        return False
-    for rival in before[1-us::2]:
-        gap = dist(rival.me.pos, f.ball)
-        if not rival.me.demolished and (gap < 350 or gap < 1350 and _racing(rival.me, f.ball, 250.)):
-            return True
-    return False
+        return False, None
+    pressured, nearest, defender = False, 1350., None
+    for index in range(1-us, len(before), 2):
+        rival = before[index].me
+        gap = dist(rival.pos, f.ball)
+        if rival.demolished or gap >= nearest:
+            continue
+        closing = _racing(rival, f.ball, 250.)
+        pressured |= gap < 350 or closing
+        # A trailing car or stationary blocker may apply pressure but
+        # cannot count as a defender we beat on the way to goal.
+        if closing and d*(rival.pos[1]-f.ball[1]) > 120:
+            nearest, defender = gap, index
+    return pressured, defender
 
 
 def directed(prev, point):
@@ -108,6 +130,7 @@ class Outcomes:
         self.opening = None
         self.kickoff_flight = None
         self.recovery = None
+        self.attack_paid = False
 
     def step(self, before, after, keys, tick, counts, original=None, receive=None, *, feedback=None, seats=None):
         """Return rewards in learner order. With original(slot, tick, bonus),
@@ -151,6 +174,7 @@ class Outcomes:
         if kickoff:
             self.prev = None
             self.recovery = None
+            self.attack_paid = False
             if len(ours) == 1 and not theirs:
                 if net > 0:
                     counts["kickoffShots"] += 1
@@ -162,6 +186,7 @@ class Outcomes:
         prev = self.prev
         if prev and tick-prev.last >= 90:
             self.prev = prev = None
+            self.attack_paid = False
         if not (ours or prev or self.recovery):
             return rewards
 
@@ -220,7 +245,32 @@ class Outcomes:
                     if receive is not None:
                         receive(hit.slot, setup.release)
 
-        def confirm_shot(hit):
+        def advance(hit, frames, shot=False):
+            # Breaking a challenge and sustaining a deep attack share one
+            # budget. No reward for a clearance or just entering a zone.
+            run = hit.attack
+            if self.attack_paid or run is None or tick-run.tick > 42:
+                return
+            x, y, z = frames[us].ball
+            gain = d*(y-run.y)
+            if gain < 400 or d*y < 0:
+                return
+            if run.defender is not None:
+                defender = frames[run.defender].me
+                if (defender.demolished or d*(y-defender.pos[1]) < 320
+                        or dist(defender.pos, frames[us].ball) < 450):
+                    return
+                counts["defendersBeaten"] += 1
+                pay(run.slot, run.tick, .045)
+            elif (not shot and tick-run.tick >= 8 and gain >= 650
+                  and hypot(x, 5120-d*y, z) < min(2900, run.to_goal-250)):
+                counts["sustainedAttacks"] += 1
+                pay(run.slot, run.tick, .03)
+            else:
+                return
+            self.attack_paid = True
+
+        def confirm_shot(hit, frames):
             counts["shots"] += 1
             hit.resolved = True
             if feedback is not None:
@@ -233,6 +283,15 @@ class Outcomes:
                 # action. A wide rebound or a contested touch cannot earn it.
                 counts["createdShots"] += 1
                 pay(setup.slot, setup.release, .12)
+            # Pay at most one earlier link, even for a long passing move.
+            earlier = hit.buildup
+            if earlier and tick-earlier.release <= 42:
+                counts["buildupShots"] += 1
+                pay(earlier.slot, earlier.release, .05)
+                if (feedback is not None and not earlier.paid and earlier.origin is not None
+                        and tick-earlier.origin <= 42):
+                    feedback.confirm(earlier.origin)
+            advance(hit, frames, shot=True)
 
         # Check the result *before* a subsequent hit changes the flight.
         # No credit for a predicted shot which immediately goes wide, or
@@ -245,7 +304,7 @@ class Outcomes:
                 scored = net > 0 and not theirs and (not ours or on_target(f, us))
                 headed_in = on_target(end, us)
                 if scored or (progress >= 300 and headed_in):
-                    confirm_shot(prev)
+                    confirm_shot(prev, observation)
                 elif not headed_in:
                     prev.shot = False
             elif prev.save:
@@ -260,6 +319,8 @@ class Outcomes:
 
         # Collision order inside a single control interval is unknown.
         if theirs or len(ours) > 1:
+            if theirs:
+                self.attack_paid = False
             if (prev and not ours and len(theirs) == 1 and prev.launched
                     and not (prev.resolved or prev.shot or prev.save)
                     and 3 <= tick-prev.last <= 32 and dist(prev.release_point, f.ball) >= 280):
@@ -289,11 +350,15 @@ class Outcomes:
                 self.prev = Contact(i, keys[i], tick, a.ball, a.velocity, tick, launched, shot, save)
                 if feedback is not None and launched and not on_target(f, us):
                     feedback.contact(tick, seats[i].proposal)
-                # Only an active challenge that added forward momentum can
-                # earn early credit. Shots and saves have their own checks.
-                if (launched and not (shot or save or net) and d*(a.velocity[1]-f.velocity[1]) >= 180
+                # Only a new forward impulse can initiate an attack. Shots
+                # require confirmation before any challenge credit.
+                if (launched and not (save or net) and d*(a.velocity[1]-f.velocity[1]) >= 180
                         and d*a.velocity[1] > 0 and not on_target(f, them)):
-                    self.prev.pressured = _pressured(before, us, i)
+                    pressed, rival = _pressure(before, us, i, d)
+                    self.prev.pressured = pressed and not shot
+                    if not self.attack_paid:
+                        x, y, z = a.ball
+                        self.prev.attack = Attack(i, tick, y, hypot(x, 5120-d*y, z), rival)
                 if repeat and prev.setup and prev.setup.paid and not prev.resolved and tick-prev.tick <= 2:
                     # A receiver may take a settling touch before the strike.
                     self.prev.setup = prev.setup
@@ -316,16 +381,44 @@ class Outcomes:
                                 and 3 <= tick-prev.last <= 36
                                 and d*(f.ball[1]-prev.release_point[1]) >= 350):
                             self.prev.follow = True
+                if prev and not prev.resolved:
+                    setup = self.prev.setup
+                    if setup and setup.directed:
+                        # A rapid settle then strike reuses the immediate
+                        # pass. Never count that release a second time.
+                        if setup is prev.setup:
+                            self.prev.buildup = prev.buildup
+                        elif prev.setup and prev.setup.directed:
+                            self.prev.buildup = prev.setup
+                        if prev.attack and tick-prev.attack.tick <= 42 and (
+                                not self.prev.attack or self.prev.attack.defender is None):
+                            self.prev.attack = prev.attack
+                    elif (shot and not setup and i == prev.slot and tick-prev.last <= 6
+                          and prev.setup and prev.setup.directed and prev.setup.paid
+                          and controlled(before[us+2*i])):
+                        # A soft reception may not launch the ball again.
+                        # Keep its passer if the same receiver shoots in control.
+                        self.prev.buildup = prev.setup
+                        if prev.attack and not self.prev.attack:
+                            self.prev.attack = prev.attack
             if net > 0 and shot:
-                confirm_shot(self.prev)
+                confirm_shot(self.prev, after)
         if net:
             if net > 0:
                 counts["driveGoals"] += 1
                 if not ours and prev.launched and not prev.resolved:
                     # Direct long goals may exceed the goal_lane horizon.
-                    confirm_shot(prev)
+                    confirm_shot(prev, after)
             self.prev = None
+            self.attack_paid = False
             return rewards
+
+        if (not self.attack_paid and prev and self.prev is prev and prev.attack
+                and not (prev.resolved or prev.shot or prev.save)):
+            # A single frame of proximity on the receiving end isn't control.
+            prev.held = prev.held+1 if controlled(after[2*prev.slot+us]) else 0
+            if prev.held >= 4 and d*a.velocity[1] > 0:
+                advance(prev, after)
 
         # A skill switch is not itself a useful second touch. Pay the action
         # that caught the ball once the player has continued to control it.

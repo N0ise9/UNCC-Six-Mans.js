@@ -232,6 +232,20 @@ def support_target(frame, rank, leader_id, point, *, yielding=False, danger=Fals
                     frame, (d*candidate[0], d*candidate[1]), min(1.35, hypot(candidate[0]-x,
                     candidate[1]-y)/1800.), start=(d*x, d*y)):
                 lane = candidate
+            # A wide carrier with a free touch can center across the box.
+            # The second car attacks the opposite lane while the third
+            # stays back. Abandon the run if the carrier loses the race.
+            if outlet and leader and abs(x) > 1300. and 1000. < y < 3750.:
+                hits = intercepts(frame)
+                hit = hits[leader.id]
+                rival = min((h.time for h in hits.values() if h.car.team != me.team), default=3.)
+                if hit.time <= 1.1 and hit.time+.24 < rival and hit.point[2] < 330.:
+                    dest = (-side*620., min(3770., y+675.))
+                    travel = hypot(d*hit.point[0]-dest[0], d*hit.point[1]-dest[1])/2100.
+                    if (hypot(cx-dest[0], cy-dest[1]) < (hit.time+travel)*1650.
+                            and clear_lane(frame, (d*dest[0], d*dest[1]), travel,
+                                           start=hit.point[:2], delay=hit.time)):
+                        lane = dest
 
     if not danger and not yielding:
         lane = shade(frame, lane, last, leader_id, receiving)

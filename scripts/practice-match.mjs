@@ -118,7 +118,7 @@ function nextoTrend(m) {
     return { first: tests[0].generation, last: tests.at(-1).generation, modes };
   }
   const baseline = Math.max(m.demonstrations?.startedAt ?? entry, m.motionBaseline ?? 0,
-    m.touchBaseline ?? 0, m.pressureBaseline ?? 0);
+    m.touchBaseline ?? 0, m.pressureBaseline ?? 0, m.creationBaseline ?? 0);
   return { current: window(screens.filter(t => t.generation > baseline)),
     previous: window(screens.filter(t => t.generation <= baseline)) };
 }
@@ -145,6 +145,8 @@ export function matchSnapshot(row) {
     m.attackBaseline = row.attackBaseline;
   if (count(row.touchBaseline) && row.touchBaseline <= m.generation)
     m.touchBaseline = row.touchBaseline;
+  if (count(row.creationBaseline) && row.creationBaseline <= m.generation)
+    m.creationBaseline = row.creationBaseline;
   if (count(row.pressureBaseline) && row.pressureBaseline <= m.generation) {
     m.pressureBaseline = row.pressureBaseline;
     const keys = ["pairs", "attackTouches", "attackShots", "attackGoals", "defenseTouches", "defenseSaves", "conceded"];
@@ -194,6 +196,13 @@ export function matchSnapshot(row) {
     // These outcomes cover open play, including touches without a forecast.
     if (count(followUps) && followUps <= (metrics.openTouches ?? metrics.touches)) m.training.followUps = followUps;
     if (count(delayedGiveaways) && delayedGiveaways <= metrics.giveaways) m.training.delayedGiveaways = delayedGiveaways;
+    // A possession can earn one of these two outcomes. A shot following
+    // two setup touches need not also have a direct shot assist.
+    const attacks = counts(row.training, ["sustainedAttacks", "defendersBeaten"]);
+    if ((attacks.sustainedAttacks ?? 0) + (attacks.defendersBeaten ?? 0) <= metrics.openTouches)
+      Object.assign(m.training, attacks);
+    const { buildupShots, creationStarts } = row.training;
+    if (count(buildupShots) && buildupShots <= metrics.shots) m.training.buildupShots = buildupShots;
     const { finishingStarts, finishingShots, finishingGoals, finishingTouches } = row.training;
     if (count(finishingStarts) && finishingStarts <= metrics.games && count(finishingShots) && finishingShots <= metrics.shots) {
       if (count(finishingTouches) && finishingShots <= finishingTouches && finishingTouches <= finishingStarts &&
@@ -205,6 +214,8 @@ export function matchSnapshot(row) {
         Object.assign(m.training, { finishingStarts, finishingShots });
       }
     }
+    if (count(creationStarts) && creationStarts <= metrics.games - (m.training.finishingStarts ?? 0))
+      m.training.creationStarts = creationStarts;
     if (bounded(row.training.reward)) m.training.reward = row.training.reward;
     const { controlHz, motorHz, controlTicks, brakeRequests, brakeTicks } = row.training;
     if ([controlHz, motorHz, controlTicks, brakeRequests, brakeTicks].every(count) &&

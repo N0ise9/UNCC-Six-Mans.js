@@ -13,6 +13,7 @@ from random import Random
 
 import psutil
 
+import match_creation
 import match_opponents
 import match_rehearsal
 from match_rollout import play, summarize, FINISHES, STARTS
@@ -65,8 +66,11 @@ def practice_jobs(home, r, pool, workers, nexto):
     swap = 0
     if stage == 7 and workers >= 6 and 0 in rivals:
         opening = Random(seed(g, 989))
-        if opening.random() < .30:
+        draw = opening.random()
+        if draw < .30:
             swap = opening.randint(1, workers//6)
+        elif draw < .50:
+            swap = opening.randint(workers//6+1, 2*(workers//6))
     for i in range(workers):
         size = mode
         if mode > 1 and i and i % 7 == 0 and stage < 7:
@@ -77,6 +81,10 @@ def practice_jobs(home, r, pool, workers, nexto):
         start = STARTS[(field+g) % len(STARTS)]
         if stage >= 2 and 1 <= field <= workers//6:
             start = FINISHES[(field+g) % len(FINISHES)]
+        elif stage == 7 and workers//6 < field <= 2*(workers//6):
+            # Teach creating a chance earlier in the possession. Leave the
+            # opponent, field budget and separate finishing windows intact.
+            start = match_creation.STARTS[(field+g) % len(match_creation.STARTS)]
         # Include whole regulation clocks, real score changes and kickoff
         # resets. The other workers continue to sample short tactical plays.
         full = stage >= 4 and g % 16 == 0 and i == workers-1
@@ -455,7 +463,7 @@ class Training:
             self.report.pop("training", None)
         # Keep all weights and learning history. Start the short rolling
         # sample anew so stale eligibility rules cannot skew its results.
-        for baseline in ("skillWindowBaseline", "saveBaseline"):
+        for baseline in ("skillWindowBaseline", "saveBaseline", "creationBaseline"):
             if baseline not in self.report:
                 self.report[baseline] = self.report["generation"]
                 self.recent.clear()

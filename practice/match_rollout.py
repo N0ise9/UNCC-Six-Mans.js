@@ -12,7 +12,9 @@ from controller import Controller
 from match_context import measure
 from match_execution import AIM, LEAD, STEER, TIMING, _PAD, axes, draw, approach
 import match_attack
+from match_contact import Jump
 from match_anticipation import next_play, screen
+import match_creation
 import match_rehearsal
 import match_touch
 from match_finishing import FinishWindow
@@ -35,7 +37,7 @@ COUNTS = ("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touch
           "shots", "saves", "boostPickups", "decisions", "actions", "chains", "openTouches",
           "teamPlays", "doubleCommits", "driveGoals", "longDecisions",
           "controlTicks", "brakeRequests", "brakeTicks", "plansConsidered", "plannedDecisions",
-          "executionDecisions", "finishingStarts", "finishingTouches", "finishingShots",
+          "executionDecisions", "creationStarts", "finishingStarts", "finishingTouches", "finishingShots",
           "finishingGoals", "rotationSamples",
           "crowdedTicks", "extraChallengers", "yields", "supportDecisions", "preparedReceives",
           *match_touch.COUNTS, *EXTRA_COUNTS)
@@ -163,6 +165,7 @@ class Seat:
             row[5] -= CONFLICT_COST * .992**(row[6]-1)
 
     def drive(self, f, counts, skills, assignment=None):
+        prior = self.proposal
         self.proposal = None
         if f.me.demolished:
             self.clear()
@@ -263,22 +266,31 @@ class Seat:
                                     receiving=assignment.advantage > .15 and self.key in ("positioning", "joint_pass"))
         elif (screening and not off_ball and not locked and self.key not in ("recovery", "avoid_demo")):
             target = screen(f, play)
-        elif initiative and not off_ball and not locked and not danger:
+        elif (not off_ball and not locked and not danger
+              and (initiative or self.preview and opportunity == "low"
+                   and self.key in (*match_attack.STRIKE, "pass_play"))):
             target = match_attack.route(f, self.key, self.destination)
             if target is not None and self.adjustment is not None:
                 target = approach(f, target, self.adjustment)
+        previous = self.motor.preview
         action = self.motor.act(f, self.key, target=target, observed=context, adjustment=self.adjustment,
                                 opening=self.opening, danger=danger or screening,
                                 destination=self.destination, support=off_ball,
                                 attack=initiative, routing=self.routing, precise=self.precise, possession=self.preview,
                                 yielding=off_ball and assignment.yielding)
-        if (self.preview and not off_ball and not danger and not screening and not locked and
-                self.motor.sequence is None and self.motor.leap is None):
+        sequence = self.motor.sequence
+        if locked and prior is not None:
+            self.proposal = prior.pending(sequence, f)
+        if (self.preview and not off_ball and not danger and not screening and not locked
+                and (sequence is None or isinstance(sequence, Jump)) and self.motor.leap is None):
             self.proposal = match_touch.choose(f, self.key, action, self.destination,
-                                               self.adjustment, self.weights[13], counts)
+                                               self.adjustment, self.weights[13], counts, jump=sequence,
+                                               previous=previous)
             if self.proposal is not None:
-                action = self.proposal.command
-                self.motor.preview = self.motor.previous = action
+                action = self.motor.previous = self.proposal.command
+                self.motor.sequence = self.proposal.jump
+                if self.motor.sequence is None:
+                    self.motor.preview = action
         if self.precise and self.motor.sequence is not None:
             self.left = 0  # Replan on the first unlocked frame, even after an early exit.
         return action
@@ -379,6 +391,8 @@ def _potential(f):
 
 def play(home, weights, opponent, size, side, start, seed, seconds, training):
     """One regulation window. Both policies see the same clock, score and cars."""
+    if not training and start in match_creation.STARTS:
+        raise ValueError("Attacking possessions are for practice only")
     rehearsal = isinstance(start, match_rehearsal.Situation)
     if rehearsal:
         paired = isinstance(opponent, str) and opponent == "Nexto"
@@ -454,6 +468,9 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
                     raise ValueError("Finishing starts are for practice only")
                 finishing_start(sim, side, start)
                 counts["finishingStarts"] += 1
+            elif tick == 0 and start in match_creation.STARTS:
+                match_creation.start(sim, side, start)
+                counts["creationStarts"] += 1
             else:
                 reset(sim, start if tick == 0 else "kickoff")
             sim.brake_slots = controlled

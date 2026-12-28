@@ -1085,6 +1085,10 @@ test("Stage 7 Nexto screens use distinct four-game rounds and separate demonstra
   assert.equal(pressure.previous.last, 384);
   assert.equal(pressure.current.first, 416);
   assert.equal(read(rounds, { pressureBaseline: 416 }).current, undefined);
+  const attacking = read(rounds, { pressureBaseline: 384, creationBaseline: 416 });
+  assert.equal(attacking.current, undefined);
+  assert.equal(attacking.previous.last, 416);
+  assert.deepEqual(read(rounds, { creationBaseline: 999 }), read(rounds));
   assert.equal(read([row], { demonstrations: { ...demonstrations, startedAt: 416 } }).current, undefined);
   for (const change of [{ stage: 6 }, { stageUpdates: 33 }, { stageUpdates: 450 }, { stageUpdates: undefined }])
     assert.equal(read([row], change), undefined);
@@ -1141,6 +1145,22 @@ test("first touches separate simulated trials, evaluated contacts and all open-p
   assert.equal(read({ delayedGiveaways: 4 }).training.delayedGiveaways, undefined);
   assert.equal(read({ followUps: 18 }).training.followUps, undefined);
   assert.equal(read({ touchShots: 0, touchKeeps: 0, touchPredictions: 0 }).training.touchPredictions, 0);
+});
+
+test("attack outcomes stay within open play and creation starts are separate from finishing chances", () => {
+  const training = { games: 12, wins: 5, draws: 2, losses: 5, openTouches: 10, shots: 4, goalsFor: 3,
+    createdShots: 1, finishingStarts: 4, finishingTouches: 4, finishingShots: 2, finishingGoals: 1 };
+  const read = changes => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), generation: 92, training: { ...training, ...changes } }).metrics.training;
+  assert.deepEqual(read(), { ...training, skills: {} });
+  const attack = { sustainedAttacks: 6, defendersBeaten: 4, buildupShots: 2, creationStarts: 8 };
+  assert.deepEqual(read(attack), { ...training, ...attack, skills: {} });
+  const zero = Object.fromEntries(Object.keys(attack).map(k => [k, 0]));
+  assert.deepEqual(read(zero), { ...training, ...zero, skills: {} });
+  for (const invalid of [{ sustainedAttacks: 6, defendersBeaten: 5 }, { defendersBeaten: 11 },
+    { sustainedAttacks: -1 }, { buildupShots: 5 }, { buildupShots: 1.3 }, { creationStarts: 9 },
+    { creationStarts: "2" }]) assert.deepEqual(read(invalid), { ...training, skills: {} });
+  assert.equal(read({ finishingStarts: undefined, creationStarts: 12 }).creationStarts, training.games);
 });
 
 test("finishing chances require consistent first-touch, shot and goal counts", () => {

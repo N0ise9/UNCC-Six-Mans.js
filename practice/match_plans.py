@@ -68,6 +68,24 @@ def _window(rivals, start, delta, eta, travel, arc):
     return margin/(350.+abs(margin))
 
 
+def finish_window(rivals, point, delay, d):
+    """Best of center and both posts at the estimated time of the next strike."""
+    x, y, z = point
+    depth = 5120.-d*y
+    if not 100. < depth < 6000. or z > 760.:
+        return -1.
+    best = -1.
+    for goal in (-590., 0., 590.):
+        dx = goal-x
+        if abs(dx)*93. >= (790.-abs(goal))*depth:
+            continue
+        flight = hypot(dx, depth)/2050.
+        margin = _window(rivals, point, (dx, d*depth, 155.-z), delay, flight,
+                         min(1500., 325.*flight**2))
+        best = max(best, min(1., margin)-.09*flight)
+    return best
+
+
 def _routes(frame, result, anchor, slack):
     """Compare detours via pads which can be collected en route to the play."""
     me = frame.me
@@ -152,6 +170,18 @@ def plan(frame, obs, assignment=None, *, play=None):
     approach = max(1., hypot(ax, ay))
     speed = min(2300., hypot(*striker.vel)+eta*(1400 if striker.boost > 0 else 750))
 
+    # Compare a carry or pass with what a defender can do after it.
+    create = (not obs.danger and eta < 1.25 and race > .12 and bool(rivals)
+              and z < 340. and -1200. < d*y < 4370.)
+    pressure = []
+    if create:
+        for c, _, _ in rivals:
+            rx, ry = c.pos[0]-x, c.pos[1]-y
+            gap = max(1., hypot(rx, ry))
+            closing = -(rx*c.vel[0]+ry*c.vel[1])/gap
+            if closing > 400. and ry*d > 0 and gap < 2550.:
+                pressure.append((gap/closing, rx, c.vel[0]))
+
     # Each lane contributes quality, interception margin, follow-up value,
     # team-relative direction and flight time for the learned selector.
     def lane(slot, target, power, value, follow, loft=True):
@@ -165,6 +195,19 @@ def plan(frame, obs, assignment=None, *, play=None):
         travel *= 1.+.015*travel
         arc = min(1500., 325.*travel**2) if loft else 0.
         safe = _window(rivals, origin, (dx, dy, dz), eta, travel, arc)
+        if create and slot in (1, 3) and safe > -.4:
+            # Project where an oncoming defender would cross the current
+            # approach. Prefer a touch across the defender's momentum.
+            opening = finish_window(rivals, target, eta+travel, d)
+            follow = .62*follow+.38*opening
+            value += .25*opening
+            if pressure and abs(dx) > 400.:
+                t, rx, vx = min(pressure)
+                if eta < t < eta+travel+.35:
+                    cross = rx+min(.85, t)*vx
+                    cut = _clip(-cross*dx/(400.*gap))
+                    value += .45*cut
+                    follow = _clip(follow+.30*cut)
         quality = (value + .85*safe + .2*follow - (.38+exposure)*max(0., -safe)
                    - .38*(1.-alignment) - .19*travel)
         i = 6*slot

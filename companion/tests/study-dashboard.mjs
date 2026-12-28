@@ -1471,6 +1471,9 @@ async function verify(firstVisit, skills) {
       byId("matchReplays").textContent.includes("500"), "Match evidence missing");
     layout();
     const form = byId("matchForm");
+    check(!form.textContent.includes("Attack practice starts") && !form.textContent.includes("Sustained attacks") &&
+      !form.textContent.includes("Defenders beaten") && !form.textContent.includes("Shots after two setup touches"),
+      "Older reports invented attacking outcomes");
     const ladder = byId("matchLadder"), choices = byId("matchChoices");
     check(visible("matchPractice") && ladder.textContent.includes("Tier 2 of 7") && ladder.textContent.includes("333 ms") &&
       ladder.textContent.includes("4 of 24 games") && ladder.textContent.includes("7 of 35 Nexto practice games") &&
@@ -1550,6 +1553,7 @@ async function verify(firstVisit, skills) {
       createdShots: 2, opponent: "Nexto", generation: 96 };
     Object.assign(window.matchLesson, { stage: 7, generation: 97, mode: 3, attackBaseline: 70,
       training: { ...scrimmages, openTouches: 11, kickoffShots: 2, createdShots: 3,
+        creationStarts: 6, sustainedAttacks: 3, defendersBeaten: 0, buildupShots: 2,
         finishingStarts: 4, finishingTouches: 3, finishingShots: 2, finishingGoals: 0 },
       history: [69, 70, 71, 72].map(generation => ({ ...scrimmages, stage: 7, generation, mode: 3 })),
       benchmarks: [{ ...candidate, mode: 2, generation: 64 }, ...[1, 2, 3].map(mode => ({ ...candidate, mode }))],
@@ -1557,6 +1561,9 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => form.textContent.includes("Finishing chances"), "Missing finishing chances");
+    check(["Attack practice starts · 6 of 12", "Sustained attacks3", "Defenders beaten0",
+      "Shots after two setup touches2"].every(s => form.textContent.includes(s)),
+      "Missing attack outcomes or incorrect practice-start denominator");
     check(form.textContent.includes("Touched the ball75%3 of 4") && form.textContent.includes("Shot on target50%2 of 4") &&
       form.textContent.includes("Scored0%0 of 4") && !form.textContent.includes("Those games account for") &&
       form.textContent.includes("Shots from buildup3") && byId("matchTrend").querySelectorAll(".bars i").length === 2,

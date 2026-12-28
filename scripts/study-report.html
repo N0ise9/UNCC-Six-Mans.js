@@ -4805,8 +4805,8 @@ footer{margin:20px 3px;max-width:1030px}
       aiTable(box,['Mode','Tests','W / D / L','Goals','Shots'],[
         ...modes.map(r=>row(format(r.mode),[r])),row('Total',modes)]);
     }
-    const baseline=Math.max(m.pressureBaseline??0,m.touchBaseline??0,m.motionBaseline??0,d?.startedAt??0);
-    const update=baseline>0&&(baseline===m.pressureBaseline?'pressure update':
+    const baseline=Math.max(m.creationBaseline??0,m.pressureBaseline??0,m.touchBaseline??0,m.motionBaseline??0,d?.startedAt??0);
+    const update=baseline>0&&(baseline===m.creationBaseline?'attack update':baseline===m.pressureBaseline?'pressure update':
       baseline===m.touchBaseline?'first-touch update':baseline===m.motionBaseline?'movement update':null);
     if(t.current)results(tests,t.current,update?'Since '+update:d?'Since collection began':'Recent results');
     else tests.append(el('p','Waiting for the first four-game check after G'+fmt(baseline)+'.','blue'));
@@ -4823,7 +4823,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function matchTrend(m){
     const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode&&
-      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1,m.demonstrations?.startedAt??-1,m.motionBaseline??-1,m.touchBaseline??-1,m.pressureBaseline??-1)).slice(-24);
+      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1,m.demonstrations?.startedAt??-1,m.motionBaseline??-1,m.touchBaseline??-1,m.pressureBaseline??-1,m.creationBaseline??-1)).slice(-24);
     panel.hidden=rows.length<2;
     if(panel.hidden)return;
     const bars=el('div',null,'bars'),values=rows.map(row=>(row.goalsFor-row.goalsAgainst)/row.games);
@@ -4916,6 +4916,9 @@ footer{margin:20px 3px;max-width:1030px}
       if(number(r.createdShots))grid.append(desc('Shots from buildup',fmt(r.createdShots),'After a setup touch, pass or carry'));
       if(number(r.chains))grid.append(desc('Linked touches',fmt(r.chains),'Skill or player changed'));
       if(number(r.teamPlays))grid.append(desc('Team plays',fmt(r.teamPlays),'Linked by teammates'));
+      if(number(r.sustainedAttacks))grid.append(desc('Sustained attacks',fmt(r.sustainedAttacks),'Kept control deep in attack'));
+      if(number(r.defendersBeaten))grid.append(desc('Defenders beaten',fmt(r.defendersBeaten),'Got past a challenge and kept control or shot'));
+      if(number(r.buildupShots))grid.append(desc('Shots after two setup touches',fmt(r.buildupShots)));
       for(const [key,label] of [['kickoffShots','Kickoff shots'],['retained','Kept possession'],['giveaways','Giveaways'],
           ['completedPasses','Completed passes'],['contestedTouches','Contested touches']]){
         if(number(r[key]))grid.append(desc(label,fmt(r[key])));
@@ -4929,6 +4932,8 @@ footer{margin:20px 3px;max-width:1030px}
       form.append(grid,el('p',number(r.kickoffShots)?
         'Open-play shots and saves require follow-through in the ball’s path. Possession counts a controlled carry or a useful next touch.':
         'Earlier shot counts may include kickoffs.','sub block'));
+      if(number(r.creationStarts))form.append(el('p','Attack practice starts · '+fmt(r.creationStarts)+' of '+fmt(r.games)+
+        ' scrimmages gave Norm space to build from midfield, draw out a defender or attack from the wing.','sub'));
       matchFinishing(form,r);
       matchRotations(form,r);
       const o=r.observations;

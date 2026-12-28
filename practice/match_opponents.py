@@ -90,7 +90,8 @@ def update(ladder, jobs, games):
         tier = row["tier"]
         # An opening chance is a useful lesson, but it gives the learner
         # possession in attack. Never use these scores to set difficulty.
-        if name != NAMES[tier-1] or game["counts"].get("finishingStarts"):
+        if (name != NAMES[tier-1] or game["counts"].get("finishingStarts")
+                or game["counts"].get("creationStarts")):
             continue  # Separate the full-strength practice samples from this tier.
         counts = game["counts"]
         score = [int(counts.get(k, 0)) for k in ("goalsFor", "goalsAgainst")]
