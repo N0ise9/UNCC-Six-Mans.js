@@ -181,7 +181,7 @@ def _archive(numbers):
         raise LineupError("Could not load that generation. Refresh the saved models and try again.") from None
 
 
-def playing_generation(folder, now, since=0):
+def playing_generation(folder, now, since=0, controls=None):
     """Only accept a fresh report from a running driver for this dispatch."""
     try:
         data = json.loads((folder / "playing.json").read_bytes())
@@ -191,6 +191,11 @@ def playing_generation(folder, now, since=0):
         if (type(data["version"]) is int and data["version"] == 1 and type(pid) is int and pid > 0
                 and type(gen) is int and gen >= 0 and 0 <= age < 10 and stamp.timestamp() >= since
                 and psutil.pid_exists(pid)):
+            if controls is not None:
+                from match_controls import MODES
+                mode, n, base = data.get("controlMode"), data.get("controlUpdates"), data.get("foundationGeneration")
+                if mode in MODES and type(n) is int and type(base) is int and 0 <= base <= gen and 0 <= n <= gen-base:
+                    controls.update(controlMode=mode, controlUpdates=n, foundationGeneration=base)
             return gen
     except (OSError, ValueError, KeyError, TypeError, OverflowError, psutil.Error):
         pass
@@ -220,7 +225,7 @@ def _active(home, status, match):
     return active
 
 
-def dashboard(request=None, *, home=HOME, pack=PACK, archive=_archive, host=False):
+def dashboard(request=None, *, home=HOME, pack=PACK, archive=_archive, host=False, control_mode=None):
     match = enabled(home)
     folder = home / "match" if match else home
     (home / "LAN Bots").mkdir(parents=True, exist_ok=True)
@@ -237,7 +242,13 @@ def dashboard(request=None, *, home=HOME, pack=PACK, archive=_archive, host=Fals
     if request is not None:
         request = _choices(request, match=match)
     if match:
+        from match_controls import MODES, selection as selected_controls
+        if control_mode is not None and control_mode not in MODES:
+            raise LineupError("Choose a valid Norm controller.")
+        result["controlMode"] = control_mode or selected_controls(folder)
         result["normAvailable"] = match_available(home) is not None
+    elif control_mode is not None:
+        raise LineupError("Independent controls require Phase 2.")
     else:
         try:
             pins = sorted({generation(code) for code in request or () if generation(code)})
@@ -251,7 +262,10 @@ def dashboard(request=None, *, home=HOME, pack=PACK, archive=_archive, host=Fals
     available = {row["generation"]: row["sizes"] for row in result["generations"]}
     if request is not None:
         resolve(request, bots, available)
-        save_snapshot(folder / "lan-teams.json", dict(zip(SIDES, request)))
+        settings = dict(zip(SIDES, request))
+        if match and (control_mode is not None or result["controlMode"] != "learner"):
+            settings["controlMode"] = result["controlMode"]
+        save_snapshot(folder / "lan-teams.json", settings)
         current = request
     else:
         try:
@@ -276,8 +290,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["list"]:
             reply = dashboard(host=host_running())
-        elif len(sys.argv) == 4 and sys.argv[1] == "save":
-            reply = dashboard(sys.argv[2:], host=host_running())
+        elif len(sys.argv) in (4, 5) and sys.argv[1] == "save":
+            reply = dashboard(sys.argv[2:4], host=host_running(), control_mode=sys.argv[4] if len(sys.argv) == 5 else None)
         else:
             raise LineupError("Invalid lineup request.")
     except LineupError as exc:

@@ -60,6 +60,46 @@ class MatchPlayer(TestCase):
         (self.home/"match"/FILE).write_bytes(b"incomplete")
         self.assertIsNone(available(self.home))
 
+    def test_independent_inputs_pin_until_rematch_and_protected_mode_restores_reference(self):
+        from lan_lineup import dashboard
+        from match_controls import FILE as DIRECT, publish_controls
+        from match_freedom import SHAPES as ACTOR
+
+        self.report["freedom"] = dict(foundationGeneration=8000, updates=123)
+        actor = tuple(np.zeros(d, np.float32) for d in ACTOR)
+        actor[-1][0] = -4.
+        actor[-1][10:13] = 20.
+        publish_controls(self.home/"match", self.report, self.w, actor)
+        view = dashboard(home=self.home, pack=self.home/"absent")
+        self.assertEqual(view["controlMode"], "learner")
+        self.session = Session(self.home)
+        self.assertEqual(self.session.control_mode, "learner")
+        self.assertFalse(self.session.actor[0].flags.writeable)
+        client = self.create()
+        self.motor.refine.return_value = Controls(1.)
+        with patch.object(client.driver.seat, "drive", return_value=Controls(1.)):
+            for tick in range(8):
+                c = client.get_output(packet(1.+tick/120))
+                self.assertEqual(c.throttle, -1.)
+                self.assertTrue(c.jump and c.boost and c.handbrake)
+            state = json.loads((self.home/"match/playing.json").read_bytes())
+            self.assertEqual(state["controlUpdates"], 123)
+            self.assertEqual(state["foundationGeneration"], 8000)
+            self.assertEqual(state["controlMode"], "learner")
+            dashboard(("norm", "norm"), home=self.home, control_mode="protected", pack=self.home/"absent")
+            self.assertEqual(client.get_output(packet(1.2)).throttle, -1.)
+            client.get_output(packet(1.3, Phase.Ended, ball=False))
+            self.assertEqual(client.get_output(packet(2.)).throttle, 1.)
+            self.assertEqual(self.session.control_mode, "protected")
+            self.assertEqual(self.session.generation, 8000)
+            self.assertIsNone(client.driver.direct)
+        with self.assertRaises(ValueError):
+            actor[-1][0] = math.inf
+            publish_controls(self.home/"match", self.report, self.w, actor)
+        self.assertEqual(Session(self.home).control_mode, "protected")
+        (self.home/"match"/DIRECT).write_bytes(b"broken")
+        self.assertEqual(Session(self.home).control_mode, "standard")
+
     def test_pin_latest_until_rematch_and_never_drive_other_slots(self):
         client = self.create()
         car = client.driver.seat

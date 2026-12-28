@@ -127,13 +127,16 @@ def _init_worker(slots):
     _slots = slots
 
 
-def _simulate(home, *args):
+def _simulate(home, *args, independent=False):
     # The first nine fields incur no status I/O. Additional fields wait
     # between games only, never pausing the simulation or its control clock.
     acquired = _slots is not None and _slots.acquire(False)
     try:
         while _slots is not None and not acquired and _lan_playing(home):
             acquired = _slots.acquire(timeout=.5)
+        if independent:
+            from match_free_play import play as direct
+            return direct(home, *args)
         return play(home, *args)
     finally:
         if acquired:
@@ -356,7 +359,7 @@ class Training:
         self.workers = self.pool_limit = workers
         self.cpu = cpu
         self.report = initial()
-        self.lessons = None
+        self.lessons = self.independent = None
 
     def stopped(self):
         return ((self.folder/"paused").exists() or not (self.folder/"enabled").is_file()
@@ -484,6 +487,9 @@ class Training:
         self.report.update(academy=academy, workers=self.workers, nexto=self.nexto,
                            device=torch.cuda.get_device_name(0) if use_gpu else "CPU",
                            replays=self.lessons.metrics())
+        if self.report["stage"] == len(STAGES):
+            from match_independent import Independent
+            self.independent = Independent(self.report, self.model, data and data.get("independent"))
 
     def save(self):
         from academy_train import save
@@ -496,9 +502,14 @@ class Training:
                              pre_execution=self.pre_execution, pre_rotation=self.pre_rotation,
                              pre_attack=self.pre_attack, pre_coach=self.pre_coach,
                              pre_motion=self.pre_motion, pre_touch=self.pre_touch, pre_pressure=self.pre_pressure,
-                             coaching=self.coach.state()))
+                             coaching=self.coach.state(),
+                             independent=self.independent.state() if self.independent else None))
         try:
             publish(self.folder, self.report, export(snapshot))
+            if self.independent:
+                from match_controls import publish_controls
+                publish_controls(self.folder, self.report, self.independent.reference,
+                                 self.independent.learner.export())
         except OSError as error:
             # Optional local play must not take down the match training loop.
             print(f"Could not refresh the LAN player. Retrying after the next checkpoint. {error}", flush=True)
@@ -531,6 +542,15 @@ class Training:
             pair = match_rehearsal.pressure_pair(self.home, players[-1], r["mode"], r["generation"]+1,
                                                  self.pressure_scenes[r["mode"]])
         scheduled = jobs+extra+pair
+        pending = None
+        if executor is not None and r["stage"] == len(STAGES):
+            if self.independent is None:
+                from match_independent import Independent
+                self.independent = Independent(r, self.model)
+
+            def submit(*args):
+                return executor.submit(_simulate, self.home, *args, independent=True)
+            pending = self.independent.practice(submit, r["generation"]+1)
         played = batch(executor, scheduled)
         pressure_paths = [p for job, game in zip(scheduled, played, strict=True)
                           if match_opponents.is_nexto(job[2]) for p in game["trajectories"]]
@@ -574,6 +594,10 @@ class Training:
         sample = {k: stats[k] for k in ("reward", "goalsFor", "goalsAgainst", "games")}
         sample.update({k: r[k] for k in ("generation", "stage", "mode")})
         r["history"] = (r["history"] + [sample])[-100:]
+        if pending:
+            self.independent.learn(pending)
+            if self.independent.learner.steps == 1 or self.independent.learner.steps % EVERY == 0:
+                self.independent.compare(submit, r["generation"])
         self.save()
         self.publish("learning")
 

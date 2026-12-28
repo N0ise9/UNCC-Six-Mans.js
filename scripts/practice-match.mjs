@@ -94,6 +94,41 @@ function demonstrations(row, generation) {
   return { startedAt, games, accepted, used, buffered, capacity, batch, kinds };
 }
 
+function independentControls(row, generation) {
+  if (row?.version !== 1 || !count(generation)) return;
+  const { foundationGeneration, updates, benchmark } = row;
+  if (!count(foundationGeneration) || !count(updates) || updates > generation - foundationGeneration) return;
+  const fields = ["games", "goalsFor", "goalsAgainst", "shots", "saves", "touches", "ownGoalTouches"];
+  const commands = ["changed", "jumps", "boosts", "handbrakes"];
+  function outcomes(source, extra) {
+    const keys = [...fields, ...extra];
+    const stats = counts(source, keys);
+    if (Object.keys(stats).length !== keys.length || stats.shots > stats.touches ||
+        stats.saves > stats.touches || stats.ownGoalTouches > Math.min(stats.touches, stats.goalsAgainst)) return;
+    return stats;
+  }
+  const totals = outcomes(row.totals, ["decisions", ...commands]);
+  if (!totals || commands.some(k => totals[k] > totals.decisions) ||
+      (!totals.games && Object.values(totals).some(Boolean))) return;
+  const result = { version: 1, foundationGeneration, updates, totals, benchmark: null };
+  if (benchmark === null) return result;
+
+  // A matched result needs both complete sides. Never present a training
+  // total or a partial window as the performance of the protected driver.
+  const { generation: tested, seconds } = benchmark ?? {};
+  if (!count(tested) || tested < foundationGeneration || tested > generation || !count(seconds) || !seconds) return;
+  const scores = ["wins", "draws", "losses"];
+  const reference = outcomes(benchmark.reference, scores);
+  const candidate = outcomes(benchmark.candidate, scores);
+  for (const stats of [reference, candidate]) {
+    if (!stats || stats.games < 6 || stats.wins + stats.draws + stats.losses !== stats.games ||
+        stats.wins > stats.goalsFor || stats.losses > stats.goalsAgainst) return;
+  }
+  if (reference.games !== candidate.games) return;
+  result.benchmark = { generation: tested, seconds, reference, candidate };
+  return result;
+}
+
 function nextoTrend(m) {
   if (m.stage !== 7 || !count(m.stageUpdates) || !count(m.generation) || m.stageUpdates > m.generation) return;
   // Only Stage 7 has 45-second screens. A finalist's shorter paired tests
@@ -169,6 +204,8 @@ export function matchSnapshot(row) {
   if (ladder) m.ladder = ladder;
   const lessons = demonstrations(row.demonstrations, m.generation);
   if (lessons) m.demonstrations = lessons;
+  const freedom = independentControls(row.freedom, m.generation);
+  if (freedom) m.freedom = freedom;
   const { executionSamples, examples, executionRms, clippedFraction } = row.optimizer ?? {};
   if (count(examples) && examples > 0 && count(executionSamples) && executionSamples <= examples &&
       [executionRms, clippedFraction].every(n => bounded(n) && n >= 0 && n <= 1)) {
@@ -196,6 +233,13 @@ export function matchSnapshot(row) {
     // These outcomes cover open play, including touches without a forecast.
     if (count(followUps) && followUps <= (metrics.openTouches ?? metrics.touches)) m.training.followUps = followUps;
     if (count(delayedGiveaways) && delayedGiveaways <= metrics.giveaways) m.training.delayedGiveaways = delayedGiveaways;
+    const { ownGoalTouches, ownGoalInterventions, largeBoostPickups, actions } = row.training;
+    if (count(ownGoalTouches) && ownGoalTouches <= Math.min(metrics.touches, metrics.goalsAgainst))
+      m.training.ownGoalTouches = ownGoalTouches;
+    if (count(ownGoalInterventions) && count(actions) && ownGoalInterventions <= actions)
+      m.training.ownGoalInterventions = ownGoalInterventions;
+    if (count(largeBoostPickups) && largeBoostPickups <= metrics.boostPickups)
+      m.training.largeBoostPickups = largeBoostPickups;
     // A possession can earn one of these two outcomes. A shot following
     // two setup touches need not also have a direct shot assist.
     const attacks = counts(row.training, ["sustainedAttacks", "defendersBeaten"]);
@@ -264,7 +308,15 @@ export function matchPlaySnapshot(row) {
   if (row?.version !== 1 || !count(row.pid) || !row.pid || !count(row.generation) ||
       !["waiting", "connected", "playing", "stopped"].includes(row.phase) ||
       typeof row.updatedAt !== "string" || !Number.isFinite(Date.parse(row.updatedAt))) return null;
-  return { pid: row.pid, updated: Date.parse(row.updatedAt), phase: row.phase, generation: row.generation };
+  const state = { pid: row.pid, updated: Date.parse(row.updatedAt), phase: row.phase, generation: row.generation };
+  const { controlMode, controlUpdates, foundationGeneration } = row;
+  if (row.phase === "playing" && row.generation > 0) {
+    if (controlMode === "standard") state.controlMode = controlMode;
+    if (["learner", "protected"].includes(controlMode) && count(controlUpdates) &&
+        count(foundationGeneration) && controlUpdates <= row.generation - foundationGeneration)
+      Object.assign(state, { controlMode, controlUpdates, foundationGeneration });
+  }
+  return state;
 }
 
 export function matchTraining(archive, snapshot, paused, alive, play = null) {
@@ -277,7 +329,11 @@ export function matchTraining(archive, snapshot, paused, alive, play = null) {
   const match = { ...m, active: watching };
   if (play && play.phase !== "stopped" && alive(play.pid)) {
     const elapsed = Date.now() - play.updated;
-    if (elapsed >= -1_000 && elapsed < 15_000) match.play = { phase: play.phase, generation: play.generation };
+    if (elapsed >= -1_000 && elapsed < 15_000) {
+      match.play = { phase: play.phase, generation: play.generation };
+      if (play.controlMode) Object.assign(match.play, { controlMode: play.controlMode },
+        counts(play, ["controlUpdates", "foundationGeneration"]));
+    }
   }
   return { ...archive, match, watching, continuous: watching,
     stopping: watching && paused, paused: paused || m.phase === "paused" };

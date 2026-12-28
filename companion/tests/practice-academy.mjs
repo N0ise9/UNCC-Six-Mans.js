@@ -1059,6 +1059,55 @@ test("Nexto learning reports separate new examples and training use without expo
   assert.equal(read({ ...empty, used: 1 }), undefined);
 });
 
+test("independent control trials require a protected generation and complete matched results", () => {
+  const totals = { games: 10, decisions: 2800, changed: 678, jumps: 115, boosts: 480, handbrakes: 26,
+    goalsFor: 6, goalsAgainst: 9, shots: 12, saves: 3, touches: 37, ownGoalTouches: 2 };
+  const reference = { games: 6, wins: 1, draws: 3, losses: 2, goalsFor: 1, goalsAgainst: 2,
+    shots: 2, saves: 1, touches: 16, ownGoalTouches: 1 };
+  const candidate = { ...reference, wins: 2, losses: 1, goalsFor: 3, goalsAgainst: 1, ownGoalTouches: 0 };
+  const benchmark = { generation: 164, seconds: 12, reference, candidate };
+  const freedom = { version: 1, foundationGeneration: 130, updates: 5, totals, benchmark };
+  const read = changes => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), generation: 166, freedom: { ...freedom, ...changes } }).metrics.freedom;
+  const zero = { ...freedom, updates: 0, totals: Object.fromEntries(Object.keys(totals).map(k => [k, 0])),
+    benchmark: null };
+  assert.deepEqual(read(zero), zero);
+  assert.deepEqual(read({ raw: "secret", optimizer: { path: "secret" }, totals: { ...totals, rows: ["secret"] },
+    benchmark: { ...benchmark, reference: { ...reference, extra: "secret" }, candidate: { ...candidate, raw: "secret" } } }),
+    freedom);
+  for (const change of [{ version: 0 }, { foundationGeneration: 167 }, { updates: -1 }, { updates: .5 }, { updates: 37 },
+    { totals: null }, { benchmark: undefined }, { benchmark: "private" }])
+    assert.equal(read(change), undefined);
+  for (const change of [{ games: 0 }, { decisions: 677 }, { changed: 2801 }, { jumps: 2801 },
+    { boosts: 2801 }, { handbrakes: 2801 }, { goalsAgainst: 1 }, { touches: 0 }, { saves: undefined }])
+    assert.equal(read({ totals: { ...totals, ...change } }), undefined);
+  for (const change of [{ generation: 129 }, { generation: 167 }, { seconds: 0 }, { reference: null },
+    { candidate: { ...candidate, games: 7, draws: 4 } }, { candidate: { ...candidate, wins: 3 } },
+    { reference: { ...reference, goalsAgainst: 1 } }, { reference: { ...reference, ownGoalTouches: 3 } },
+    { candidate: { ...candidate, shots: -1 } }, { candidate: { ...candidate, touches: 1 } }])
+    assert.equal(read({ benchmark: { ...benchmark, ...change } }), undefined);
+});
+
+test("own goals, simulated interventions and large pad counts have independent bounds", () => {
+  const training = { games: 2, wins: 0, losses: 1, draws: 1, goalsFor: 0, goalsAgainst: 2,
+    touches: 3, ownGoalTouches: 1, actions: 153, ownGoalInterventions: 5, boostPickups: 4, largeBoostPickups: 2 };
+  const read = changes => matchSnapshot({ version: 1, phase: "learning", pid: 72, updatedAt: new Date().toISOString(),
+    generation: 12, training: { ...training, ...changes } }).metrics.training;
+  const row = read();
+  assert.equal(row.ownGoalTouches, 1);
+  assert.equal(row.ownGoalInterventions, 5);
+  assert.equal(row.largeBoostPickups, 2);
+  assert.equal(row.saves, undefined);
+  assert.equal(read({ ownGoalTouches: 3 }).ownGoalTouches, undefined);
+  assert.equal(read({ actions: 4 }).ownGoalInterventions, undefined);
+  assert.equal(read({ largeBoostPickups: 5 }).largeBoostPickups, undefined);
+  for (const k of ["ownGoalTouches", "ownGoalInterventions", "largeBoostPickups"]) {
+    assert.equal(read({ [k]: 0 })[k], 0);
+    assert.equal(read({ [k]: undefined })[k], undefined);
+    assert.equal(read({ [k]: 1.5 })[k], undefined);
+  }
+});
+
 test("Stage 7 Nexto screens use distinct four-game rounds and separate demonstration history", () => {
   const row = { opponent: "Nexto", games: 4, wins: 0, draws: 1, losses: 3, goalsFor: 0,
     goalsAgainst: 7, shots: 1, kickoffShots: 12, mode: 2, generation: 416 };
@@ -1331,6 +1380,28 @@ test("Phase 2 reports only fresh LAN watcher status and keeps paused training se
     assert.deepEqual(ai.match.play, { phase, generation: 42 });
     assert.equal(ai.watching, false);
     assert.equal(ai.paused, true);
+  }
+  const controls = { controlMode: "learner", controlUpdates: 7, foundationGeneration: 30 };
+  fs.writeFileSync(path.join(match, "playing.json"), JSON.stringify({ version: 1, pid: 199,
+    updatedAt: new Date().toISOString(), generation: 42, ...controls }));
+  live.add(199);
+  assert.deepEqual(read().match.play, { phase: "playing", generation: 42, ...controls });
+  write({ phase: "playing", generation: 43 });
+  assert.deepEqual(read().match.play, { phase: "playing", generation: 43 });
+  live.delete(199);
+  write({ phase: "playing" });
+  assert.deepEqual(read().match.play, { phase: "playing", generation: 42 });
+  for (const controlMode of ["learner", "protected"]) {
+    write({ phase: "playing", ...controls, controlMode });
+    assert.deepEqual(read().match.play, { phase: "playing", generation: 42, ...controls, controlMode });
+  }
+  write({ phase: "playing", controlMode: "standard" });
+  assert.deepEqual(read().match.play, { phase: "playing", generation: 42, controlMode: "standard" });
+  for (const changes of [{ phase: "connected" }, { generation: 0 }, { controlMode: "secret" },
+    { controlUpdates: 1.2 }, { controlUpdates: -1 }, { controlUpdates: 13 }, { foundationGeneration: 43 },
+    { foundationGeneration: undefined }]) {
+    write({ phase: "playing", ...controls, ...changes });
+    assert.deepEqual(read().match.play, { phase: changes.phase ?? "playing", generation: changes.generation ?? 42 });
   }
   live.delete(99);
   assert.equal(read().match.play, undefined);

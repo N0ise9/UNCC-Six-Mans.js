@@ -56,7 +56,9 @@ export function parseLanRoute(url) {
   if (url === "/lan/list") return ["list"];
   if (!url.startsWith("/lan/save/")) return null;
   const choices = url.slice("/lan/save/".length).split("/");
-  return choices.length === 2 && choices.every(id => lanChoice.test(id)) ? ["save", ...choices] : null;
+  if (choices.length !== 2 && !(choices.length === 3 &&
+      ["learner", "protected", "standard"].includes(choices[2]))) return null;
+  return choices.slice(0, 2).every(id => lanChoice.test(id)) ? ["save", ...choices] : null;
 }
 
 export function lanCommands(run = promisify(execFile)) {

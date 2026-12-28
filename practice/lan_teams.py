@@ -107,6 +107,7 @@ class Teams:
         folder = self.home / "match"
         now = datetime.now(timezone.utc)
         generation = None
+        controls = {}
         if phase == "playing":
             if self.managed and self.choices and "norm" not in self.choices:
                 # A pack-only roster has no local Norm driver. Require the
@@ -114,14 +115,14 @@ class Teams:
                 if self.active:
                     generation = 0
             else:
-                generation = playing_generation(folder, now, self.sent_at)
+                generation = playing_generation(folder, now, self.sent_at, controls)
         if generation is None:
             if phase == "playing":
                 phase = "connected"
             generation = available(self.home)
         try:
             save_snapshot(folder / "play-status.json", dict(version=1, pid=os.getpid(),
-                          updatedAt=now.isoformat(), phase=phase, generation=generation or 0))
+                          updatedAt=now.isoformat(), phase=phase, generation=generation or 0, **controls))
         except OSError:
             pass  # A dashboard write must never prevent a roster change.
 

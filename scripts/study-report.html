@@ -52,6 +52,9 @@ p,small,footer,.sub{font-size:13px;color:var(--muted)}
 #lanSave:enabled:hover{background:#aeffdf}
 #lanControls{margin-top:16px}
 #lanControls button{font-size:13px}
+#lanDriver{margin-bottom:16px}
+#lanDriver select{max-width:100%;margin-top:4px;background:#0d1620}
+#lanDriver p{max-width:64ch}
 #lanMessage,#lanSaved{font-size:14px}
 #lanSaved{margin-top:3px}
 #lanNotice:not(:empty){margin:10px 0}
@@ -708,9 +711,9 @@ footer{margin:20px 3px;max-width:1030px}
 #matchTeams #lan{border:0;padding:0;margin-top:12px}
 #matchPanel .matchGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
 #matchPractice:has(>section[hidden])>section,#matchLearning:has(>section[hidden])>section{grid-column:1/-1}
-#matchScreens table{width:100%;border-collapse:collapse;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
-#matchScreens :is(th,td){padding:6px 3px;border-bottom:1px solid var(--line)}
-#matchScreens th:first-child{text-align:left}
+:is(#matchScreens,#matchFreedom) table{width:100%;border-collapse:collapse;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
+:is(#matchScreens,#matchFreedom) :is(th,td){padding:6px 3px;border-bottom:1px solid var(--line)}
+:is(#matchScreens,#matchFreedom) th:first-child{text-align:left}
 #matchScreens tbody tr:last-child{color:var(--blue);font-weight:650}
 #matchStage{background:linear-gradient(116deg,#153733,#122532 68%);border-color:#2c514f}
 #matchStage h2{font-size:24px;margin:4px 0}
@@ -811,6 +814,16 @@ footer{margin:20px 3px;max-width:1030px}
         <label>Norm generation<select id="lanOrangeModel" aria-label="Orange Norm generation" disabled></select></label>
         <p id="lanOrangeInfo"></p>
       </article>
+    </div>
+    <div id="lanDriver" class="row" hidden>
+      <label>Norm controls<br>
+        <select id="lanControlMode" aria-describedby="lanControlHelp" disabled>
+          <option value="learner">Learner · latest controls</option>
+          <option value="protected">Protected · original controls</option>
+          <option value="standard">Standard · regular match policy</option>
+        </select>
+      </label>
+      <p id="lanControlHelp">This sets the controls for every Norm on either team in the next match, including when you play. If the selected model is unavailable, Norm uses Standard.</p>
     </div>
     <div class="row">
       <div>
@@ -934,7 +947,7 @@ footer{margin:20px 3px;max-width:1030px}
           <button id="matchPlayStop" type="button" disabled>Stop watcher</button>
         </div>
         <details id="matchTeams">
-          <summary>LAN teams · Choose Blue and Orange bots for spectator matches</summary>
+          <summary>LAN teams · Norm controls and spectator lineups</summary>
         </details>
       </section>
       <section id="matchStage" aria-labelledby="matchStageName">
@@ -957,6 +970,7 @@ footer{margin:20px 3px;max-width:1030px}
         <div class="row"><small id="matchProgress"></small><small id="matchDevice"></small></div>
       </section>
       <dl id="matchTotals" class="metrics block"></dl>
+      <section id="matchFreedom" class="block" aria-label="Independent control learning" hidden></section>
       <div id="matchPractice" class="matchGrid block" hidden>
         <section id="matchLadder" aria-label="Nexto practice" hidden></section>
         <section id="matchChoices" aria-label="Planning and control" hidden></section>
@@ -4607,6 +4621,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   $('aiStart').onclick=()=>changeTraining('start');
   $('aiStop').onclick=()=>changeTraining('stop');
+  const controlNames={learner:'Learner',protected:'Protected',standard:'Standard'};
   let playRequest=null,lastPlayPhase;
   function showPlay(m){
     const play=m?.play,state=$('matchPlayState');
@@ -4615,6 +4630,12 @@ footer{margin:20px 3px;max-width:1030px}
     state.textContent=playRequest?(playRequest==='start'?'Starting offline play…':'Stopping watcher…'):
       play?.phase==='playing'&&play.generation===0?'Bots playing':
       active?labels[play.phase]+' · G'+fmt(play.generation):'Watcher off';
+    if(!playRequest&&play?.phase==='playing'&&play.generation&&controlNames[play.controlMode]){
+      state.textContent+=' · '+controlNames[play.controlMode];
+      if(play.controlMode==='learner')state.textContent+=' · Update '+fmt(play.controlUpdates);
+      if(number(play.foundationGeneration)&&play.foundationGeneration!==play.generation)
+        state.textContent+=' · Base G'+fmt(play.foundationGeneration);
+    }
     state.className='tag '+(playRequest?'amber':active?'mint':'');
     // The watcher can outlive the game. Let Play reopen the game while waiting.
     $('matchPlayStart').disabled=!!playRequest||(active&&play.phase!=='waiting');
@@ -4731,6 +4752,41 @@ footer{margin:20px 3px;max-width:1030px}
         choices.append(details);
       }
     }
+  }
+  function matchFreedom(m){
+    const panel=list('matchFreedom'),f=m.freedom;
+    panel.hidden=!f;
+    if(!f)return;
+    const head=el('div',null,'row'),grid=el('div',null,'matchGrid');
+    head.append(el('h2','Independent car controls'),el('span','Protected G'+fmt(f.foundationGeneration),'tag blue'));
+    panel.append(head,el('p','A separate learner practices steering, acceleration, braking, aerial control and button timing in simulations. On LAN, Norm uses a saved copy without trying random inputs. Training keeps the protected driver intact.'));
+    const practice=el('div'),stats=el('dl',null,'pair'),t=f.totals;
+    stats.append(desc('Updates',fmt(f.updates),'Control learner','mint'),desc('Games',fmt(t.games),'Simulation only'),
+      desc('Inputs changed',pc(t.changed,t.decisions),fmt(t.changed)+' of '+fmt(t.decisions)+' decisions'));
+    for(const [key,label] of [['jumps','Jump'],['boosts','Boost'],['handbrakes','Powerslide']])
+      stats.append(desc(label,pc(t[key],t.decisions),fmt(t[key])+' intervals'));
+    practice.append(el('h3','Practice totals'),stats,
+      el('p','At 15 decisions per second, each interval counts if the button was down. Changed inputs differ from the original driver. More changes do not imply better play.','sub'),
+      el('p',fmt(t.goalsFor)+' scored · '+fmt(t.goalsAgainst)+' conceded · '+fmt(t.ownGoalTouches)+' own goals · '+
+        fmt(t.touches)+' touches · '+fmt(t.shots)+' shots · '+fmt(t.saves)+' saves','sub'));
+    const tests=el('div'),b=f.benchmark;
+    tests.append(el('h3','Matched tests against frozen G'+fmt(f.foundationGeneration)));
+    if(!b){
+      empty(tests,'Waiting for both drivers to finish the same unseen starts in 1v1, 2v2 and 3v3.');
+    }else{
+      tests.append(el('p','Tested at G'+fmt(b.generation)+' · '+fmt(b.reference.games)+' starts each · '+
+        fmt(b.seconds)+' seconds per game · Both sides in 1v1, 2v2 and 3v3.','sub'));
+      const metric=(label,value)=>[label,value(b.reference),value(b.candidate)];
+      aiTable(tests,['Result','Protected','Learner'],[
+        metric('Wins / draws / losses',r=>[r.wins,r.draws,r.losses].map(n=>fmt(n)).join(' / ')),
+        metric('Goal difference',r=>signed(r.goalsFor-r.goalsAgainst)),
+        metric('Scored / conceded',r=>fmt(r.goalsFor)+' / '+fmt(r.goalsAgainst)),
+        metric('Own goals',r=>fmt(r.ownGoalTouches)),metric('Touches',r=>fmt(r.touches)),
+        metric('Shots / saves',r=>fmt(r.shots)+' / '+fmt(r.saves))]);
+      tests.append(el('p','Both drivers face the same opponent from identical starts held out of training. Compare wins and goal difference over several tests. One goal can swing a small sample.','sub'));
+    }
+    grid.append(practice,tests);
+    panel.append(grid);
   }
   function matchPressure(m){
     const panel=list('matchPressure'),p=m.pressurePractice,o=m.optimizer;
@@ -4909,10 +4965,13 @@ footer{margin:20px 3px;max-width:1030px}
       const grid=el('dl',null,'pair');
       grid.append(desc('Goals',fmt(r.goalsFor)+' – '+fmt(r.goalsAgainst),'Scored – conceded'),
         desc('Win rate',pc(r.wins,r.games)),desc('Touches',fmt(r.touches)),
-        desc(number(r.kickoffShots)?'Open-play shots':'Shots (legacy)',fmt(r.shots)),desc('Saves',fmt(r.saves)),desc('Boost pickups',fmt(r.boostPickups)),
+        desc(number(r.kickoffShots)?'Open-play shots':'Shots (legacy)',fmt(r.shots)),desc('Saves',fmt(r.saves)),
+        desc('Boost pickups',fmt(r.boostPickups),number(r.largeBoostPickups)?fmt(r.largeBoostPickups)+' large pads':null),
         desc('Decisions',fmt(r.decisions)),desc('Motor inference',num(r.decisionMs,' ms',2),'Average per update'),
         desc('Reward',fmt(r.reward,4),'Per scrimmage'));
       if(number(r.openTouches))grid.append(desc('Open play',fmt(r.openTouches),'Touches outside kickoff'));
+      if(number(r.ownGoalTouches))grid.append(desc('Own goals',fmt(r.ownGoalTouches),'Redirected into Norm’s net'));
+      if(number(r.ownGoalInterventions))grid.append(desc('Risky inputs changed',fmt(r.ownGoalInterventions),'Simulated own-goal risk · Excluded from saves'));
       if(number(r.createdShots))grid.append(desc('Shots from buildup',fmt(r.createdShots),'After a setup touch, pass or carry'));
       if(number(r.chains))grid.append(desc('Linked touches',fmt(r.chains),'Skill or player changed'));
       if(number(r.teamPlays))grid.append(desc('Team plays',fmt(r.teamPlays),'Linked by teammates'));
@@ -5048,6 +5107,7 @@ footer{margin:20px 3px;max-width:1030px}
       desc('Frozen Norm',fmt(m.approvedGeneration),m.approvedGeneration===0?'Original baseline':'Approved generation','blue'),
       desc('Scrimmages',fmt(m.totals?.games),'All training stages'),desc('Decisions',fmt(m.totals?.decisions),'All training stages'));
     matchRotationCheck(m);
+    matchFreedom(m);
     matchPractice(m);
     matchLearning(m);
     matchPressure(m);
@@ -5476,6 +5536,7 @@ footer{margin:20px 3px;max-width:1030px}
   const showWatch=configureWatch();
   function configureLan(){
     const panel=$('lan'),picker=$('matchTeams');
+    const driver=$('lanDriver'),modeSelect=$('lanControlMode');
     const sides=['Blue','Orange'].map(side=>({
       bot:$('lan'+side+'Bot'),model:$('lan'+side+'Model'),info:$('lan'+side+'Info')
     }));
@@ -5486,8 +5547,8 @@ footer{margin:20px 3px;max-width:1030px}
       detail:'Uses the latest saved Phase 2 generation at match start.'};
     const names=sizes=>sizes.map(format).join(' · ');
     const read=()=>sides.map(s=>s.bot.value==='norm'?s.model.value:s.bot.value);
-    let options=new Map(),saved=null,opponent,busy=false,available=false,warning='',phase2=false;
-    const changed=()=>saved&&read().some((id,i)=>id!==saved[i]);
+    let options=new Map(),saved=null,savedMode=null,opponent,busy=false,available=false,warning='',phase2=false;
+    const changed=()=>saved&&(read().some((id,i)=>id!==saved[i])||savedMode&&modeSelect.value!==savedMode);
     function status(text,color=''){
       message.textContent=text;
       message.className=color;
@@ -5497,6 +5558,7 @@ footer{margin:20px 3px;max-width:1030px}
       const shared=blue&&orange?blue.sizes.filter(n=>orange.sizes.includes(n)):[];
       const locked=busy||!available;
       scan.disabled=busy;
+      modeSelect.disabled=locked||!savedMode;
       $('lanReset').disabled=nexto.disabled=locked;
       $('lanSwap').disabled=locked||!blue||!orange||blue.id===orange.id;
       save.disabled=locked||!shared.length||(!changed()&&!warning);
@@ -5530,8 +5592,10 @@ footer{margin:20px 3px;max-width:1030px}
     }
     function load(result,draft){
       const {bots,generations,blue,orange,active,host}=result;
+      const mode=phase2&&typeof result.controlMode==='string'&&Object.hasOwn(controlNames,result.controlMode)?result.controlMode:null;
       const automatic=!phase2?legacy:result.normAvailable===false?
-        {...latest,detail:'Waiting for a Phase 2 model. A lineup with Norm needs a saved model to play.'}:latest;
+        {...latest,detail:'Waiting for a Phase 2 model. A lineup with Norm needs a saved model to play.'}:
+        mode?{...latest,name:'Norm',detail:'Uses the Norm controls selected below.'}:latest;
       const sizes=xs=>Array.isArray(xs)&&xs.length&&xs.every(x=>automatic.sizes.includes(x));
       if(!Array.isArray(bots)||!Array.isArray(generations)||typeof host!=='boolean'||
          ![blue,orange].every(id=>typeof id==='string'&&/^(?:norm(?:-\d+)?|b-[a-f0-9]{16})$/.test(id)&&
@@ -5544,8 +5608,13 @@ footer{margin:20px 3px;max-width:1030px}
         }));
       options=new Map([automatic,...pack,...models].map(o=>[o.id,o]));
       saved=[blue,orange];
-      const title=id=>id==='norm'?'Norm (latest)':options.get(id)?.name??'Unavailable';
-      $('lanSaved').textContent='Saved lineup · Blue '+title(blue)+' / Orange '+title(orange);
+      savedMode=mode;
+      driver.hidden=!mode;
+      modeSelect.value=mode&&draft?.mode||mode||'learner';
+      $('lanReset').textContent=mode?'All Norm':'All Norm · latest';
+      const title=id=>id==='norm'?(mode?'Norm':'Norm (latest)'):options.get(id)?.name??'Unavailable';
+      $('lanSaved').textContent='Saved lineup · Blue '+title(blue)+' / Orange '+title(orange)+
+        (mode?' · Norm controls · '+controlNames[mode]:'');
       $('lanHost').hidden=false;
       $('lanHost').className='tag '+(host?'mint':'amber');
       $('lanHost').textContent=host?'LAN watcher running · Checked '+new Date().toLocaleTimeString():
@@ -5561,12 +5630,12 @@ footer{margin:20px 3px;max-width:1030px}
         model.replaceChildren(new Option('Latest generation','norm'),
           ...models.map(m=>new Option([m.generation,m.detail].filter(Boolean).join(' · '),m.id)));
       }
-      choose(draft||saved);
+      choose(draft?.teams||saved);
     }
     async function request(write=false){
       if(busy||write&&save.disabled)return;
-      const draft=changed()?read():null,forMatch=phase2;
-      const route=write?'save/'+read().join('/'):'list';
+      const draft=changed()?{teams:read(),mode:savedMode&&modeSelect.value}:null,forMatch=phase2;
+      const route=write?'save/'+read().join('/')+(savedMode?'/'+modeSelect.value:''):'list';
       busy=true;
       controls();
       status(write?'Saving teams…':phase2?'Checking available bots…':'Checking bots and saved generations…');
@@ -5600,6 +5669,7 @@ footer{margin:20px 3px;max-width:1030px}
       bot.onchange=()=>{model.value='norm';controls();};
       model.onchange=controls;
     }
+    modeSelect.onchange=controls;
     $('lanSwap').onclick=()=>choose(read().reverse());
     $('lanReset').onclick=()=>choose(['norm','norm']);
     nexto.onclick=()=>choose(['norm',opponent.id]);
@@ -5620,7 +5690,9 @@ footer{margin:20px 3px;max-width:1030px}
         $('lanArchiveHint').hidden=phase2;
         $('lanTitle').textContent=phase2?'Next spectator match':'Next LAN match';
         $('lanSaved').textContent='';
-        saved=null;
+        saved=savedMode=null;
+        driver.hidden=true;
+        modeSelect.disabled=true;
         available=false;
         options.clear();
         for(const {bot,model} of sides){bot.replaceChildren();model.replaceChildren();}

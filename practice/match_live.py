@@ -119,11 +119,16 @@ class Session:
         self.writer = writer
         self.receipt = None
         self.plans = (TeamPlan(), TeamPlan())
-        self.generation, self.weights = load(home)
+        self._select()
         self.lock = Lock()
         self.next_report = 0.
         self.ended = False
         self.latest = -1.
+
+    def _select(self):
+        from match_controls import lineup
+        (self.generation, self.weights, self.actor, self.control_mode,
+         self.updates, self.foundation) = lineup(self.home, *load(self.home))
 
     def observe(self, now, ended=False):
         if ended:
@@ -134,7 +139,7 @@ class Session:
             # A rematch can reuse the same connections. Goals and ordinary
             # roster changes must never swap the weights midway through a play.
             if available(self.home) is not None:
-                self.generation, self.weights = load(self.home)
+                self._select()
             self.ended = False
             self.plans = (TeamPlan(), TeamPlan())
             self.next_report = 0.
@@ -143,7 +148,8 @@ class Session:
         if clock >= self.next_report:
             self.next_report = clock+3
             payload = dict(version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(),
-                           generation=self.generation)
+                           generation=self.generation, controlMode=self.control_mode,
+                           controlUpdates=self.updates, foundationGeneration=self.foundation)
             if self.writer is None:
                 self.report(payload)
             elif self.receipt is None or self.receipt.done():
@@ -174,8 +180,18 @@ class Driver:
         self.touch = False
         self.remainder = 0.
         self.last = None
+        self._adapter()
+
+    def _adapter(self):
+        self.actor = getattr(self.session, "actor", None)
+        self.direct = None
+        if self.actor is not None:
+            from match_free_play import Adapter
+            self.direct = Adapter(self.actor, None)
 
     def step(self, f, roster=()):
+        if self.actor is not getattr(self.session, "actor", None):
+            self._adapter()
         me = f.me
         tick = round(120*f.time)
         self.touch |= f.touched
@@ -191,9 +207,13 @@ class Driver:
             if any(c.team == me.team for c in frame.others):
                 assignment = self.session.plans[me.team].assign(frame, window, roster, self.counts)
             action = self.seat.drive(frame, self.counts, self.skills, assignment)
+            if self.direct is not None:
+                action, _ = self.direct.step(frame, assignment, action, key=self.seat.key)
         else:
             frame = replace(f, touched=self.touch)
             action = self.seat.motor.refine(frame)
+            if self.direct is not None:
+                action = self.direct.refine(frame, action)
 
         if me.grounded and not (action.boost or action.jump or action.handbrake):
             forward = ((me.vel[0]*cos(me.yaw)+me.vel[1]*sin(me.yaw))*cos(me.pitch)
@@ -204,5 +224,7 @@ class Driver:
                 action = replace(action, throttle=copysign(1., action.throttle) if ticks else 0.)
         else:
             self.remainder = 0.
+        if self.direct is not None:
+            self.direct.executed(action)
         self.last = action
         return action

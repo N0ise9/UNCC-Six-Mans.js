@@ -1013,8 +1013,18 @@ export function practiceReader(studyRoot, alive) {
       const archive = academyPractice(read("academy/status", academySnapshot),
         fs.existsSync(path.join(folder, "academy", "paused")), alive);
       if (completedAcademy(archive.academy) && fs.existsSync(path.join(folder, "match", "enabled"))) {
+        let play = read("match/play-status", matchPlaySnapshot);
+        // An already running LAN watcher may only relay the generation.
+        // Keep its ownership checks. Add metadata from the matching live driver.
+        if (play?.phase === "playing" && play.generation > 0 && !play.controlMode) {
+          const driver = read("match/playing", row => matchPlaySnapshot({ ...row, phase: "playing" }));
+          if (driver?.controlMode && driver.generation === play.generation && alive(driver.pid) &&
+              Math.abs(driver.updated - play.updated) < 10000 && Math.abs(Date.now() - driver.updated) < 10000)
+            play = { ...play, controlMode: driver.controlMode, controlUpdates: driver.controlUpdates,
+              foundationGeneration: driver.foundationGeneration };
+        }
         return matchTraining(archive, read("match/status", matchSnapshot),
-          fs.existsSync(path.join(folder, "match", "paused")), alive, read("match/play-status", matchPlaySnapshot));
+          fs.existsSync(path.join(folder, "match", "paused")), alive, play);
       }
       return archive;
     }
