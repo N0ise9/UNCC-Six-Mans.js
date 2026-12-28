@@ -2,6 +2,7 @@
 from collections import Counter
 from dataclasses import replace
 from math import hypot
+from random import Random
 
 import numpy as np
 
@@ -12,6 +13,7 @@ from match_exchange import Exercise, Exchange, values as _values
 from match_choices import choices
 from match_context import Context
 from match_outcomes import Outcomes
+from match_openings import Challenger, Opening
 from match_policy import BASE_WIDTH, N, goal_lane, read
 from match_regulation import BallDown, FLOOR, MAX_SECONDS, Regulation, SECONDS as REGULATION_SECONDS
 from match_rollout import (FINISHES, MOTOR_HZ, STARTS, MatchTeam, _pickup, _potential,
@@ -46,8 +48,6 @@ def bootstrap(observation):
     command = Controls(*map(float, x[-8:-3]), *map(bool, x[-3:]))
     x[-8:] = 0.
     x[BASE_WIDTH-N:BASE_WIDTH] = 0.  # previous tactic, including continuity weighting
-    if x[13]:  # kickoff flag: the scripted spawn assignment is not a field observation
-        x[26] = 0.
     return x, command, 1.
 
 
@@ -80,18 +80,18 @@ class Adapter:
     def step(self, frame, assignment, proposal, *, key=None):
         if self.weights is None:
             return proposal, None
-        if self.direct:
-            # A neutral kickoff rank bypasses the fallback scripted spawn
-            # assignment in read(). Live rotation and field forecasts remain.
-            obs = _observation(frame, self.context, assignment, self.last, None,
-                               0 if frame.kickoff else None, self.previous, None)
-            self.held, record = match_freedom.sample(self.weights, obs, self.rng)
-            self.last, self.previous = frame, self.held
-            return self.held, record
+        # The rank describes spawn geometry only. Keep it fixed through
+        # the approach, including a team-relative left tie on either color.
         if not frame.kickoff:
             self.opening = None
         elif self.opening is None:
             self.opening = spawn_role(frame)
+        if self.direct:
+            obs = _observation(frame, self.context, assignment, self.last, None,
+                               self.opening, self.previous, None)
+            self.held, record = match_freedom.sample(self.weights, obs, self.rng)
+            self.last, self.previous = frame, self.held
+            return self.held, record
         obs = _observation(frame, self.context, assignment, self.last, self.key,
                            self.opening, self.previous, proposal)
         action, record = match_freedom.sample(self.weights, obs, self.rng)
@@ -116,11 +116,13 @@ class Adapter:
         self.previous = action
 
 
-def play(home, foundation, weights, size, side, start, seed, seconds, training):
+def play(home, foundation, weights, size, side, start, seed, seconds, training, *, kickoff_test=False):
     """Return per-seat training paths or a deterministic, record-free comparison."""
     ticks = round(seconds*MOTOR_HZ)
     if side not in (0, 1) or ticks < 1:
         raise ValueError("A match needs a valid team and at least one decision")
+    if kickoff_test and (training or start != "kickoff" or seconds != 6):
+        raise ValueError("Kickoff probes require a dedicated six-second test")
     exercise = start if isinstance(start, Exercise) else None
     direct = isinstance(weights, match_freedom.Direct)
     self_play = exercise is not None and exercise.rival == "self"
@@ -145,7 +147,7 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
     if not training and not sim.stable_pickups:
         raise RuntimeError("Cannot verify boost pickup order for the matched benchmark")
     teacher = None if direct else MatchTeam(home, foundation)
-    native = exercise is not None and exercise.rival == "Nexto"
+    native = kickoff_test or (exercise is not None and exercise.rival == "Nexto")
     shadow = None
     if self_play:
         rival_rotation = Rotation()
@@ -173,6 +175,15 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
     picked = Counter()
     sim._arena.set_boost_pickup_callback(_pickup, picked)
     score = [0, 0]
+    kickoffs = Counter()
+    # A training window's duration isn't the scoreboard. Include both full
+    # starts and later kickoffs. Keep time frozen until the first collision.
+    window_clock = seconds
+    paused_ticks = 0
+    if not clock and start == "kickoff":
+        timer = Random(seed ^ (1 << 127))
+        window_clock = (timer.randrange(12, REGULATION_SECONDS)
+                        if training and timer.randrange(2) else REGULATION_SECONDS)
 
     def refine(_, frames):
         # A fast bounce can leave the ground again before the next 15 Hz
@@ -185,6 +196,8 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
             teacher.correct(frames, side, commands)
         if not (native or self_play):
             opponent.correct(frames, 1-side, commands)
+            if challenger:
+                challenger.apply(frames, commands)
         if exchange:
             exchange.refine(frames)
         # Absolute commands on either team remain unchanged for this window.
@@ -225,11 +238,17 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
                 rival_rotation.clear()
                 rivals = [Adapter(exercise.weights, None) for _ in slots]
 
-        remaining = clock.remaining if clock else seconds-tick/MOTOR_HZ
+        remaining = clock.remaining if clock else window_clock-(tick-paused_ticks)/MOTOR_HZ
         frames = [replace(sim.neural_frame(i, remaining), scores=tuple(score))
                   for i in range(2*size)]
         ours = frames[side::2]
         first = ours[0]
+        if fresh:
+            opening = Opening(frames, side, tick) if first.kickoff else None
+            challenger = None
+            if (opening and exercise and exercise.source == "varied"
+                    and exercise.rival in ("standard", "protected")):
+                challenger = Challenger(frames, 1-side, seed+tick)
         references = teacher(ours, fresh) if teacher is not None else [None]*size
         if exchange:
             exchange.observe(sim, frames, tick, fresh, references)
@@ -270,6 +289,8 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
             counts["boosts"] += int(action.boost)
             counts["handbrakes"] += int(action.handbrake)
 
+        if challenger:
+            challenger.apply(frames, commands)
         picked.clear()
         if exchange:
             issued = tuple(commands)
@@ -284,6 +305,8 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
         score[1] += end.scores[1]
         if clock:
             clock.advance(end, score)
+        elif end.kickoff:
+            paused_ticks += 1
         finished = clock.done if clock else tick == ticks-1
         restart = clock.restart if clock else goal
         bonuses = outcomes.step(frames, after, keys, tick, counts, original=credit,
@@ -316,21 +339,28 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
             pickups, large = picked[car.id], picked["large", car.id]
             counts["boostPickups"] += pickups
             counts["largeBoostPickups"] += large
-            if (f.me.boost < 30. and a.me.boost > f.me.boost
+            # A low-boost detour, landing or empty boost press must not
+            # outweigh the result of the challenge on the opening approach.
+            if (not f.kickoff and f.me.boost < 30. and a.me.boost > f.me.boost
                     and not (seat.danger if seat is not None else goal_lane(f, 1-side))):
                 reward += .015*pickups + .04*large
             demo = a.me.demolished and not f.me.demolished
             if demo:
                 reward -= .14
-            if not direct and a.me.grounded and not f.me.grounded and f.me.pos[2] > 20 and hypot(*a.me.vel) > 850:
+            if (not direct and not f.kickoff and a.me.grounded and not f.me.grounded
+                    and f.me.pos[2] > 20 and hypot(*a.me.vel) > 850):
                 reward += .015
-            if not direct and a.me.boost < 1. and commands[slot].boost:
+            if not direct and not f.kickoff and a.me.boost < 1. and commands[slot].boost:
                 reward -= .001
             if paths:
                 paths[i].append((records[i], reward, restart or demo or finished))
             counts["reward"] += reward/size
             # Fractional braking can have changed the last physical input.
             drivers[i].executed(executed[slot] if exchange else Controls(*_values(car.get_controls())))
+        if opening and opening.step(tick, after, sim.opening_hits, kickoffs, credit):
+            opening = None
+            if kickoff_test:
+                break
         if finished:
             break
         fresh = restart
@@ -342,6 +372,8 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
     counts["games"] = 1
     counts["wins" if ours > theirs else "losses" if ours < theirs else "draws"] = 1
     result = dict(paths=paths, counts=counts)
+    if kickoffs:
+        result["kickoffs"] = kickoffs
     if exercise:
         result.update(source=exercise.source, rival=exercise.rival, mode=size)
     if clock:

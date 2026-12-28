@@ -126,6 +126,26 @@ function regulationPair(r, generation) {
   return pair;
 }
 
+function kickoffTests(test, foundation, generation, autonomous) {
+  const tested = test?.generation;
+  if (!count(tested) || tested < foundation || tested > generation) return;
+  const result = { generation: tested };
+  const keys = ["games", "wins", "neutral", "losses", "first", "unanswered"];
+  for (const key of ["reference", "candidate", "direct"]) {
+    if (key === "direct" && (!autonomous?.updates || tested <= autonomous.started)) continue;
+    const r = counts(test[key], keys);
+    // Each mode has one start per color. A first touch and an unanswered
+    // opponent touch are mutually exclusive, independent of the outcome.
+    if (Object.keys(r).length !== keys.length || r.games !== 6 ||
+        r.wins + r.neutral + r.losses !== r.games || r.first + r.unanswered > r.games) {
+      if (key === "direct") continue;
+      return;
+    }
+    result[key] = r;
+  }
+  return result;
+}
+
 function autonomousTraining(a, generation) {
   if (a?.version !== 1 || !count(a.started) || !count(a.updates) || a.started + a.updates > generation ||
       !count(a.initialTarget) || !a.initialTarget || !count(a.initialExamples) || a.initialExamples > a.initialTarget ||
@@ -149,6 +169,7 @@ function autonomousTraining(a, generation) {
       [6, 8].includes(s.starts) && [-1, 0, 1].includes(s.screen)) {
     result.selection = { generation: s.generation, starts: s.starts, screen: s.screen };
     if ([-1, 0, 1].includes(s.confirmation)) result.selection.confirmation = s.confirmation;
+    if (s.kickoffRegression === true) result.selection.kickoffRegression = true;
   }
   return result;
 }
@@ -173,6 +194,8 @@ function independentControls(row, generation) {
   const exchange = controlExchange(row.exchange, totals.games);
   if (exchange) result.exchange = exchange;
   const autonomous = autonomousTraining(row.autonomous, generation);
+  const kickoffs = kickoffTests(row.kickoffs, foundationGeneration, generation, autonomous);
+  if (kickoffs) result.kickoffs = kickoffs;
   if (autonomous) {
     result.autonomous = autonomous;
     const regulation = regulationPair(row.regulation, generation);

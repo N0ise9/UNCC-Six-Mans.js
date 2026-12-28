@@ -621,11 +621,14 @@ class Training:
         if pending:
             self.independent.report["exchange"]["returnedTactics"] += learned["discoverySamples"]
             if (self.independent.learner.steps % EVERY == 0 or
+                    (self.nexto and "kickoffs" not in self.independent.report) or
                     self.independent.autonomy.report["updates"] == 1 or
                     "buttons" not in (self.independent.report.get("benchmark") or {})):
                 self.independent.compare(submit, r["generation"])
                 if self.nexto and not self.stopped():
                     self.independent.compare_nexto(self.home, r["generation"])
+                    if not self.stopped():
+                        self.independent.compare_kickoffs(self.home, r["generation"])
                 if not self.stopped():
                     self.independent.select_driver(submit, r["generation"])
         self.save()

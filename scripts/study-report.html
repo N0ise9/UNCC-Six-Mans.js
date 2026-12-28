@@ -4899,7 +4899,8 @@ footer{margin:20px 3px;max-width:1030px}
     if(s){
       const verdict=n=>n===0?'tied':(n>0?'Autonomous':'Assisted')+' ahead';
       box.append(el('p','G'+fmt(s.generation)+' · '+fmt(s.starts)+' starts · '+verdict(s.screen)+
-        (number(s.confirmation)?' · Confirmation '+verdict(s.confirmation):'')+'. Next learner slot · '+
+        (number(s.confirmation)?' · Confirmation '+verdict(s.confirmation):'')+
+        (s.kickoffRegression?'. Kept the current driver after a sharp drop in kickoff performance':'')+'. Next learner slot · '+
         (a.selected?'Autonomous':'Assisted'),'blue'));
     }
   }
@@ -4948,7 +4949,7 @@ footer{margin:20px 3px;max-width:1030px}
         metric('Own goals',r=>fmt(r.ownGoalTouches)),metric('Touches',r=>fmt(r.touches)),
         metric('Shots / saves',r=>fmt(r.shots)+' / '+fmt(r.saves))]);
     }
-    if(f.nexto)comparison('Matched tests against Nexto',f.nexto,f.nexto.modes);
+    if(f.nexto)comparison('Open play against Nexto',f.nexto,f.nexto.modes);
     const title='Matched tests against frozen G'+fmt(f.foundationGeneration);
     if(b)comparison(title,b,[1,2,3]);
     else{
@@ -4958,6 +4959,19 @@ footer{margin:20px 3px;max-width:1030px}
     if(b||f.nexto)tests.append(el('p','The drivers play identical unseen starts on both team colors. '+
       (f.nexto?'Nexto results combine recent generations as modes rotate. ':'')+
       'Compare wins and goal difference over time. One goal can swing a small sample.','sub'));
+    const k=f.kickoffs;
+    if(k){
+      const heading='Kickoffs against simulated Nexto';
+      tests.append(el('h3',heading,'separate'),
+        el('p','G'+fmt(k.generation)+' · '+fmt(k.reference.games)+' kickoffs per driver · Both colors in 1v1, 2v2 and 3v3','sub'));
+      const drivers=[k.reference,k.candidate,...(k.direct?[k.direct]:[])];
+      aiTable(tests,['Kickoff','Protected',f.autonomous?'Assisted':'Learner',...(k.direct?['Autonomous']:[])],
+        [['Advantage','wins'],['Neutral','neutral'],['Disadvantage','losses'],['First touch','first'],['Unanswered','unanswered']]
+          .map(([label,key])=>[label,...drivers.map(r=>fmt(r[key]))]));
+      tests.lastChild.setAttribute('aria-label',heading);
+      tests.append(el('p','Norm checks who has the advantage 1.2 seconds after first contact or when a goal comes sooner. '+
+        'Unanswered means Nexto touched first and Norm’s team didn’t touch the ball within 150 ms.','sub'));
+    }
     grid.append(practice,tests);
     panel.append(grid);
   }
@@ -5309,7 +5323,7 @@ footer{margin:20px 3px;max-width:1030px}
       table.setAttribute('aria-label',title+' · Wins, draws, losses, goal difference and touches');
       for(const [i,name] of ['Wins','Draws','Losses'].entries())table.tHead.rows[0].cells[i+1].title=name;
     }
-    card('Against Nexto',f.nexto,true);
+    card('Open play against Nexto',f.nexto,true);
     card('Against protected G'+fmt(f.foundationGeneration),f.benchmark,false);
   }
   function showMatch(m,lessons){

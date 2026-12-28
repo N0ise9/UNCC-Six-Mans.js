@@ -79,7 +79,8 @@ class Independent:
         for i in range(2):
             mode = 1+(generation+i) % 3
             pool = STARTS if i == 0 else (*STARTS, *BUILD, *FINISHES)
-            field(mode, rng.randrange(2), rng.choice(pool), "varied",
+            opening = "kickoff" if i == 0 and generation % 4 == 2 else rng.choice(pool)
+            field(mode, rng.randrange(2), opening, "varied",
                   "standard" if i else "protected", SECONDS)
         if standard is None:
             return games
@@ -117,7 +118,8 @@ class Independent:
         # Native Nexto stays in the parent so workers never import Torch.
         if nexto and generation % 2 == 0:
             mode = 1+(generation//2) % 3
-            field(mode, rng.randrange(2), rng.choice(STARTS), "varied", "Nexto", 8)
+            opening = "kickoff" if generation % 4 == 0 else rng.choice(STARTS[1:])
+            field(mode, rng.randrange(2), opening, "varied", "Nexto", 8)
         return games
 
     def learn(self, futures, autonomous=()):
@@ -220,6 +222,24 @@ class Independent:
         self.report["nexto"] = dict(generation=generation, seconds=seconds,
                                     modes=sorted({r["mode"] for r in paired}), **totals)
 
+    def compare_kickoffs(self, home, generation):
+        """Separate from open play. All drivers face the same six fresh starts."""
+        from match_free_play import play
+        from match_openings import METRICS
+        base = (1 << 126)+4*generation
+        check = dict(generation=generation)
+        for name, actor in self._actors().items():
+            totals = Counter()
+            for mode in (1, 2, 3):
+                for side in (0, 1):
+                    game = play(home, self.reference, actor, mode, side, "kickoff", base+mode,
+                                6, False, kickoff_test=True)
+                    if game["paths"] or game.get("kickoffs", {}).get("games") != 1:
+                        raise ValueError("Incomplete Nexto kickoff test")
+                    totals.update(game["kickoffs"])
+            check[name] = {k: int(totals[k]) for k in METRICS}
+        self.report["kickoffs"] = check
+
     def select_driver(self, submit, generation):
         """Only affects the next LAN snapshot. All learners keep training."""
         from match_autonomy import advantage
@@ -254,5 +274,16 @@ class Independent:
                for row in confirmation.values()):
             raise ValueError("Incomplete learner comparison")
         result["confirmation"] = advantage(confirmation["direct"], confirmation["candidate"])
-        if result["confirmation"] == screen:
-            r.update(selected=screen > 0, switchedAt=generation)
+        if result["confirmation"] != screen:
+            return
+        # A pair on one spawn isn't enough to veto an otherwise better
+        # player. Only block a switch for a clear breakdown across modes.
+        check = self.report.get("kickoffs")
+        if check and check["generation"] == generation and "direct" in check:
+            challenger, incumbent = ((check["direct"], check["candidate"]) if screen > 0
+                                     else (check["candidate"], check["direct"]))
+            if (challenger["losses"] >= incumbent["losses"]+4
+                    and challenger["unanswered"] >= incumbent["unanswered"]+4):
+                result["kickoffRegression"] = True
+                return
+        r.update(selected=screen > 0, switchedAt=generation)

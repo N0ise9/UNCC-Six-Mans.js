@@ -53,6 +53,23 @@ def _parameters(output, tanh):
     return mean, log_std, logits
 
 
+def _opening_action(action):
+    """Precision around the calibrated run-up, full travel at either end.
+
+    Small unintentional yaw or roll during a speed flip can miss the ball
+    by hundreds of units. Leave a continuous path to both input limits.
+    Buttons retain their exact sampled edges.
+    """
+    out = action.copy()
+    axes = out[:5]
+    # Aerial rotation compounds all the way through the landing. Even a
+    # sustained .01 yaw bias can miss the offset kickoff after a speed flip.
+    full = np.sign(axes)*np.clip((np.abs(axes)-.85)/.15, 0., 1.)
+    axes[:2] = .02*axes[:2] + .98*full[:2]
+    axes[2:] = .002*axes[2:] + .998*full[2:]
+    return out
+
+
 def _controls(reference, action):
     # Scale toward the *farther* endpoint. Even a saturated reference can
     # reach either extreme, and its inward gradient doesn't vanish there.
@@ -93,6 +110,11 @@ def sample(weights, x, rng):
         record = _DirectRecord(x.copy(), action, output) if direct else (x.copy(), action, output)
     if direct:
         return Controls(*map(float, np.clip(action[:5], -1., 1.)), *map(bool, action[5:])), record
+    # Kickoff flag and team-relative spawn rank from match_policy.read.
+    # This is an environment action transform like clipping. PPO evaluates
+    # the original latent sample, including its unmodified exploration noise.
+    if x[13] and x[26] == 0.:
+        action = _opening_action(action)
     return _controls(x[-8:], action), record
 
 
@@ -272,19 +294,26 @@ class Learner:
             batch = torch.cat((x, states))
         n = len(x)
         lesson_count = len(batch)-n
+        # A few run-up decisions can be lost among thousands of open-play
+        # frames. Check their policy shift separately on either learner.
+        opening = np.flatnonzero((rows[0][:, 13] == 1.) & (rows[0][:, 26] == 0.))
+        opening = torch.as_tensor(opening, device=x.device, dtype=torch.long)
 
         def likelihood(dist):
             return dist[0].log_prob(action[:, :5]).sum(1) + dist[1].log_prob(action[:, 5:]).sum(1)
 
         def divergence(before, output):
             dist = self._distribution(output)
-            return sum(kl_divergence(a, b).sum(1) for a, b in zip(before, dist)).mean()
+            return sum(kl_divergence(a, b).sum(1) for a, b in zip(before, dist))
 
         def within_budget(output):
-            kl = divergence(previous, output[:n])
+            shifts = divergence(previous, output[:n])
+            kl = shifts.mean()
+            if opening.numel():
+                kl = torch.maximum(kl, shifts.index_select(0, opening).mean())
             if lesson_count:
                 # Never let one source dilute the other's trust region.
-                kl = torch.maximum(kl, divergence(lesson_prior, output[n:]))
+                kl = torch.maximum(kl, divergence(lesson_prior, output[n:]).mean())
             return kl.item() <= MAX_KL
 
         def imitation(output):

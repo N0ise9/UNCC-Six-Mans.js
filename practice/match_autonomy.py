@@ -62,7 +62,12 @@ class Autonomy:
                 mode, side = len(start.cars)//2, start.side
             else:
                 source = "varied"
-                start = rng.choice((*STARTS, *BUILD, *FINISHES) if index == 1 else STARTS)
+                if rival == "Nexto":
+                    start = "kickoff" if step % 8 == 0 else rng.choice(STARTS[1:])
+                elif index == 1 and step % 4 == 2:
+                    start = "kickoff"
+                else:
+                    start = rng.choice((*STARTS, *BUILD, *FINISHES) if index == 1 else STARTS)
             weights = actor if rival == "self" else standard if rival == "standard" else None
             exercise = Exercise(start, source, rival, weights)
             jobs.append(submit(reference, actor, mode, side, exercise, base+index,

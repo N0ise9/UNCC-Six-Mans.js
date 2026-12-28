@@ -1117,6 +1117,18 @@ test("control exchanges, deterministic button choices and paired Nexto tests sta
   assert.deepEqual(active.autonomous, autonomous);
   assert.deepEqual(active.benchmark.direct, record);
   assert.deepEqual(active.nexto.direct, short);
+  const kickoff = { games: 6, wins: 3, neutral: 1, losses: 2, first: 2, unanswered: 3 };
+  const kickoffs = { generation: 192, reference: kickoff, candidate: kickoff };
+  const openings = patch => read({ autonomous: { version: 1, ...autonomous },
+    kickoffs: { ...kickoffs, direct: { ...kickoff, raw: "private" }, ...patch } }).kickoffs;
+  assert.deepEqual(openings({ private: true, candidate: { ...kickoff, raw: 5 } }), { ...kickoffs, direct: kickoff });
+  assert.deepEqual(read({ kickoffs }).kickoffs, kickoffs);
+  assert.deepEqual(openings({ direct: { ...kickoff, first: -1 } }), kickoffs);
+  assert.deepEqual(openings({ generation: 180 }), { ...kickoffs, generation: 180 });
+  for (const invalid of [{ generation: 197 }, { generation: 139 }, { reference: null },
+    { reference: { ...kickoff, games: 5, losses: 1 } }, { candidate: { ...kickoff, wins: 4 } },
+    { candidate: { ...kickoff, unanswered: 5 } }, { candidate: { ...kickoff, first: .5 } }])
+    assert.equal(openings(invalid), undefined);
   const score = { goalsFor: 2, goalsAgainst: 1, kickoffs: 4, decisions: 13950, capped: false,
     touches: 37, overtimeTicks: 45 };
   const regulation = { games: 1, generation: 194, mode: 3, side: 1, rival: "standard", seconds: 300,

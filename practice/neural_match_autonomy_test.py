@@ -146,7 +146,8 @@ class AutonomyTraining(TestCase):
             self.assertEqual(update.call_args.kwargs["imitation"], strength)
             self.assertEqual(bool(rows), bool(strength))
             for x, command, weight in rows:
-                self.assertFalse(x[-8:].any() or x[BASE_WIDTH-N:BASE_WIDTH].any() or x[26])
+                self.assertFalse(x[-8:].any() or x[BASE_WIDTH-N:BASE_WIDTH].any())
+                self.assertEqual(x[26], 1.)  # keep observed kickoff rank
                 self.assertEqual((command, weight), label()[1:])
             report["generation"] += 1
             self.assertEqual(driver.report["totals"]["decisions"], 11*(step+1))
@@ -204,6 +205,53 @@ class DriverSelection(TestCase):
         driver = self.player.autonomy
         prime(driver)
         driver.learn([], [training(driver.learner.export())], [])
+
+    def test_held_out_kickoffs_require_consequences_and_consistent_failures_to_block_switch(self):
+        self.ready()
+        def opening(home, reference, actor, mode, side, start, seed, seconds, train, *, kickoff_test):
+            self.assertTrue(kickoff_test)
+            self.assertEqual((start, seconds, train), ("kickoff", 6, False))
+            self.assertIs(reference, self.player.reference)
+            self.calls[name(actor)].append((mode, side, seed))
+            missed = int(name(actor) == "direct")
+            return dict(paths=[], kickoffs=dict(games=1, losses=missed, unanswered=missed, neutral=1-missed))
+        with patch("match_free_play.play", opening):
+            self.player.compare_kickoffs(Path(), 81)
+        self.assertEqual(self.calls["candidate"], self.calls["reference"])
+        self.assertEqual(self.calls["candidate"], self.calls["direct"])
+        self.assertEqual({(m, s) for m, s, _ in self.calls["direct"]},
+                         {(m, s) for m in (1, 2, 3) for s in (0, 1)})
+        self.assertEqual(len({seed for _, _, seed in self.calls["direct"]}), 3)
+        self.assertFalse(self.player.matches)
+        self.assertEqual(self.player.report["kickoffs"]["direct"]["losses"], 6)
+        self.calls.clear()
+        self.player.compare(self.submit, 81)
+        self.player.select_driver(self.submit, 81)
+        report = self.player.autonomy.report
+        self.assertTrue(report["selection"]["kickoffRegression"])
+        self.assertFalse(report["selected"])
+        # Unanswered challenges alone may reflect deliberate back passes.
+        self.player.report["kickoffs"]["direct"].update(losses=1, neutral=5)
+        self.player.select_driver(self.submit, 81)
+        self.assertTrue(report["selected"])
+        self.assertNotIn("kickoffRegression", report["selection"])
+
+    def test_training_rotates_real_opponents_and_does_not_consume_held_out_seeds(self):
+        self.ready()
+        slots = defaultdict(list)
+        def submit(reference, actor, mode, side, start, seed, seconds, train):
+            self.assertTrue(train)
+            if start.rival == "Nexto":
+                slots[name(actor)].append((mode, start.start == "kickoff", seed))
+        for step in range(24):
+            self.player.autonomy.learner.steps = step
+            self.player.autonomy.practice(submit, self.player.reference, object(), 81+step, True)
+            self.player.practice(submit, 81+step, standard=object(), nexto=True)
+        for driver, n in (("direct", 6), ("candidate", 12)):
+            self.assertEqual(len(slots[driver]), n)
+            self.assertEqual(Counter((m, start) for m, start, _ in slots[driver]),
+                             {(m, k): n//6 for m in (1, 2, 3) for k in (True, False)})
+            self.assertTrue(all(seed < 1 << 124 for _, _, seed in slots[driver]))
 
     def test_nexto_excludes_history_missing_the_third_driver_and_pairs_both_colors(self):
         def play(case, reference, actor, *, home):

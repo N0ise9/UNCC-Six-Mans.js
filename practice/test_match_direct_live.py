@@ -99,7 +99,7 @@ class AutonomousLAN(unittest.TestCase):
 
     def test_uses_absolute_controls_from_kickoff_and_forwards_receipt(self):
         with patch("match_rollout.Seat", side_effect=AssertionError("unexpected tactic")), \
-                patch("match_free_play.spawn_role", side_effect=AssertionError("scripted spawn")), \
+                patch("match_free_play.spawn_role", return_value=1) as rank, \
                 patch("match_freedom.sample", wraps=sample) as policy:
             client = self.client()
             with patch.object(client.driver.direct, "refine", wraps=client.driver.direct.refine) as refine:
@@ -109,6 +109,8 @@ class AutonomousLAN(unittest.TestCase):
                     self.assertEqual((c.throttle, c.steer, c.pitch, c.yaw, c.roll), (1., -1., -1., 1., 1.))
                     self.assertTrue(c.jump and c.boost and c.handbrake)
                     self.assertEqual(client.get_output(p).pack(), c.pack())
+                rank.assert_called_once()
+                self.assertEqual(policy.call_args_list[0].args[1][26], .5)
                 self.assertEqual(policy.call_count, 2)
                 self.assertEqual(refine.call_count, 14)
                 self.assertTrue(all(call.args[1] is None for call in refine.call_args_list))

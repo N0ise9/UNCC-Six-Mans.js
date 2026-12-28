@@ -31,6 +31,20 @@ def episode(learner, n=256):
 
 
 class FreedomTests(unittest.TestCase):
+    def test_rare_kickoff_decisions_have_their_own_shift_budget(self):
+        for driver in (freedom.Learner, freedom.DirectLearner):
+            learner = driver("cpu")
+            actor, rng = learner.export(), np.random.default_rng(11)
+            x = np.zeros(freedom.INPUTS, np.float32)
+            open_play = freedom.sample(actor, x, rng)[1]
+            x[13] = 1.
+            stale = freedom.sample(actor, x, rng)[1]
+            stale[2][0] += .12  # large local shift hidden in the batch average
+            path = [(open_play, 0., False)]*512+[(stale, .1, True)]
+            with self.assertRaisesRegex(ValueError, "stale"):
+                learner.update([path])
+            self.assertEqual(learner.steps, 0)
+
     def test_numpy_only_worker(self):
         script = """
 import sys, numpy as np

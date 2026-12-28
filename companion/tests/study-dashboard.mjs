@@ -1702,7 +1702,10 @@ async function verify(firstVisit, skills) {
     const fullGame = { goalsFor: 3, goalsAgainst: 2, overtimeTicks: 15, kickoffs: 6, decisions: 4670, capped: false };
     const regulation = { generation: 94, games: 1, mode: 1, side: 0, rival: "protected", seconds: 300,
       interval: 16, assisted: fullGame, autonomous: { ...fullGame, overtimeTicks: 0 } };
-    Object.assign(window.matchLesson.freedom, { autonomous, regulation, benchmark: { ...trial, direct: result } });
+    const opening = { games: 6, wins: 3, neutral: 2, losses: 1, first: 4, unanswered: 1 };
+    const kickoffs = { generation: 95, reference: opening, candidate: { ...opening, first: 2 },
+      direct: { ...opening, wins: 0, losses: 4, first: 0, unanswered: 5 } };
+    Object.assign(window.matchLesson.freedom, { autonomous, regulation, kickoffs, benchmark: { ...trial, direct: result } });
     window.fastRevision++;
     byId("refresh").click();
     await until(() => scores.querySelectorAll("tbody tr").length === 5, "Missing third driver on matching starts");
@@ -1713,6 +1716,12 @@ async function verify(firstVisit, skills) {
     layout();
     check(shown("matchRegulation") && byId("matchRegulation").textContent.includes("OT 0:01") &&
       freedom.textContent.includes("Five-minute practice"), "Missing regulation or overtime results");
+    const openings = freedom.querySelector('table[aria-label="Kickoffs against simulated Nexto"]');
+    check(openings?.textContent.includes("Advantage330") && openings.textContent.includes("Unanswered115") &&
+      openings.textContent.includes("First touch420") && freedom.textContent.includes("G95") &&
+      freedom.textContent.includes("150 ms") && scores.textContent.includes("Open play against Nexto"),
+      "Kickoff outcomes mixed with open play or first touches");
+    delete window.matchLesson.freedom.kickoffs;
     delete window.matchLesson.freedom.regulation;
     delete window.matchLesson.freedom.autonomous;
     delete window.matchLesson.freedom.benchmark.direct;
@@ -1720,6 +1729,7 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => scores.querySelectorAll("table").length === 1, "Stale Nexto score");
+    check(!freedom.textContent.includes("Kickoffs against simulated Nexto"), "Stale kickoffs after refresh");
     check(shown("matchFreedom") && shown("matchForm") && !shown("matchRegulation") && !byId("matchTeams").open,
       "Auto-refresh changed the user's disclosures");
     delete window.matchLesson.freedom;
