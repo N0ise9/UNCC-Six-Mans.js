@@ -444,6 +444,84 @@ class TouchOutcomes(TestCase):
         self.assertEqual(self.counts["driveGoals"], 1)
         self.assertFalse(self.credit)
 
+    def test_native_own_goal_rewards_only_the_touch_at_contact_or_after_flight(self):
+        import RocketSim as rs
+        from simulation import Simulation
+        for side in (0, 1):
+            d = 1-2*side
+            for depth in (2600., 5100.):
+                with self.subTest(side=side, depth=depth):
+                    sim = Simulation(31, 1, reference=True)
+                    sim.reset("midfield")
+                    sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(0, -d*depth, 93)))
+                    sim._cars[side].set_state(rs.CarState(
+                        pos=rs.Vec(0, -d*(depth-160), 17), vel=rs.Vec(0, -1550*d, 0),
+                        rot_mat=rs.Angle(yaw=-d*pi/2).as_rot_mat()))
+                    sim._cars[1-side].set_state(rs.CarState(pos=rs.Vec(3000, 0, 17)))
+                    sim._observe()
+                    out, counts, credit = Outcomes(side), Counter(), []
+                    commands = [Controls(), Controls()]
+                    for tick in range(43):
+                        before = [sim.neural_frame(i) for i in range(2)]
+                        goal = sim.step_neural(*commands, refine=lambda t, f: commands)
+                        after = [sim.frame(i) for i in range(2)]
+                        r = out.step(before, after, ["defense"], tick, counts,
+                                     original=lambda *args: credit.append(args))
+                        if goal:
+                            break
+                        self.assertEqual(r, [0.])
+                        self.assertFalse(credit)
+                        self.assertFalse(counts["ownGoalTouches"])
+                    self.assertTrue(goal)
+                    self.assertEqual(tick == 0, depth == 5100.)
+                    self.assertEqual(after[side].scores[1-side], 1)
+                    self.assertEqual(counts, Counter(touches=1, openTouches=1, ownGoalTouches=1))
+                    self.assertEqual(r, [0.] if tick else [-.32])
+                    self.assertEqual(credit, [(0, 0, -.32)] if tick else [])
+
+    def test_own_goal_charges_final_cut_not_first_touch_once_within_credit_window(self):
+        for elapsed in (42, 43):
+            self.out, self.counts, self.credit = Outcomes(1), Counter(), []
+            first = field(520., -450., touched=(5,))
+            cut = field(580., 1950., touched=(5,))
+            self.play(field(530., 0.), first, 10)
+            self.play(first, cut, 11, delay=True)
+            goal = field(5220., 1600., scores=(1, 0))
+            for tick in (11+elapsed, 12+elapsed):
+                self.assertEqual(self.play(field(5170., 1610.), goal, tick, delay=True), [0., 0., 0.])
+            self.assertEqual(self.credit, [(2, 11, -.32)] if elapsed == 42 else [])
+            self.assertEqual(self.counts["ownGoalTouches"], int(elapsed == 42))
+
+    def test_own_goal_excludes_existing_shots_saves_kickoffs_and_ambiguous_impacts(self):
+        safe = field(-4740., 0.)
+        hit = field(-4780., -1800., touched=(2,))
+        goal = field(-5220., -1790., scores=(0, 1))
+        for before, after in (
+                (field(-4740., -1550.), hit),  # already on target
+                (field(-4740., -300.), hit),  # rolling in below the shot speed cutoff
+                (field(-4740., -1450.), field(-4780., 1300., touched=(2,))),
+                (field(0., 0., kickoff=True), field(-100., -2850., touched=(2,))),
+                (safe, field(-4780., -1800., touched=(0, 2))),
+                (safe, field(-4780., -1800., touched=(2, 3))),
+                (safe, field(-4780., -1800., touched=(2,), x=1800.))):
+            self.out, self.counts, self.credit = Outcomes(0), Counter(), []
+            self.play(before, after, 3)
+            self.play(after, goal, 9, delay=True)
+            self.assertFalse(self.counts["ownGoalTouches"])
+            self.assertFalse(self.credit)
+
+    def test_intervening_touch_rebound_or_reset_cancels_own_goal_attribution(self):
+        hit = field(-2600, -1700, touched=(4,))
+        for change in (dict(touched=(1,)), dict(touched=(0,)), dict(touched=(4,)),
+                       dict(touched=(0, 3)), dict(vy=400), dict(kickoff=True)):
+            self.out, self.counts, self.credit = Outcomes(0), Counter(), []
+            self.play(field(-2520., 0.), hit, 1)
+            update = field(**{"y": -2730., "vy": -1680., **change})
+            self.play(hit, update, 2, delay=True)
+            self.play(update, field(-5220., -1550., scores=(0, 1)), 24, delay=True)
+            self.assertFalse(self.counts["ownGoalTouches"])
+            self.assertFalse(self.credit)
+
     def test_carry_and_noisy_contacts_cannot_farm_rewards(self):
         prev = field(0, 0)
         for n in range(35):

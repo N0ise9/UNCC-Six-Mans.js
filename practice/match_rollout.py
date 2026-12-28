@@ -15,6 +15,7 @@ import match_attack
 from match_contact import Jump
 from match_anticipation import next_play, screen
 import match_creation
+from match_own_goal import protect
 import match_rehearsal
 import match_touch
 from match_finishing import FinishWindow
@@ -23,7 +24,7 @@ from match_outcomes import EXTRA_COUNTS, Outcomes
 from match_choices import choices
 from match_demonstrations import Demonstrations
 from match_plans import PLAN_WIDTH
-from match_routes import ROUTE_WIDTH, safe_detour
+from match_routes import ROUTE_WIDTH, quick_route, safe_detour
 from match_policy import WIDTH, decide, goal_lane
 from match_rotation import CONFLICT_COST, SIGNALS, Rotation
 from match_support import support_target
@@ -34,10 +35,10 @@ from simulation import Simulation
 MOTOR_HZ, CONTROL_HZ = 15, 120
 STARTS = ("kickoff", "attack", "defend", "midfield", "loft", "transition")
 COUNTS = ("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touches",
-          "shots", "saves", "boostPickups", "decisions", "actions", "chains", "openTouches",
+          "shots", "saves", "boostPickups", "largeBoostPickups", "decisions", "actions", "chains", "openTouches",
           "teamPlays", "doubleCommits", "driveGoals", "longDecisions",
           "controlTicks", "brakeRequests", "brakeTicks", "plansConsidered", "plannedDecisions",
-          "executionDecisions", "creationStarts", "finishingStarts", "finishingTouches", "finishingShots",
+          "executionDecisions", "ownGoalInterventions", "creationStarts", "finishingStarts", "finishingTouches", "finishingShots",
           "finishingGoals", "rotationSamples",
           "crowdedTicks", "extraChallengers", "yields", "supportDecisions", "preparedReceives",
           *match_touch.COUNTS, *EXTRA_COUNTS)
@@ -273,15 +274,26 @@ class Seat:
             if target is not None and self.adjustment is not None:
                 target = approach(f, target, self.adjustment)
         previous = self.motor.preview
-        action = self.motor.act(f, self.key, target=target, observed=context, adjustment=self.adjustment,
+        # Pick up a reachable pad along this drive without changing the
+        # policy's underlying assignment. Drop it the instant the race changes.
+        pickup = None
+        if (self.preview and not locked and not (danger or screening or emergency)
+                and self.key not in _PAD and self.key not in ("recovery", "avoid_demo")
+                and f.me.boost < 20. and (off_ball or target is None)):
+            pickup = quick_route(f, target, assignment)
+        motor_key = self.key
+        if pickup is not None:
+            motor_key = "boost" if any(big and (x, y) == pickup[:2] for x, y, big, _ in f.pads) else "small_pads"
+        action = self.motor.act(f, motor_key, target=pickup or target, observed=context,
+                                adjustment=self.adjustment if pickup is None else None,
                                 opening=self.opening, danger=danger or screening,
-                                destination=self.destination, support=off_ball,
+                                destination=pickup or self.destination, support=off_ball,
                                 attack=initiative, routing=self.routing, precise=self.precise, possession=self.preview,
                                 yielding=off_ball and assignment.yielding)
         sequence = self.motor.sequence
         if locked and prior is not None:
             self.proposal = prior.pending(sequence, f)
-        if (self.preview and not off_ball and not danger and not screening and not locked
+        if (self.preview and pickup is None and not off_ball and not danger and not screening and not locked
                 and (sequence is None or isinstance(sequence, Jump)) and self.motor.leap is None):
             self.proposal = match_touch.choose(f, self.key, action, self.destination,
                                                self.adjustment, self.weights[13], counts, jump=sequence,
@@ -291,6 +303,15 @@ class Seat:
                 self.motor.sequence = self.proposal.jump
                 if self.motor.sequence is None:
                     self.motor.preview = action
+        if self.preview and not locked and not shot:
+            safer = protect(f, action, self.motor.sequence)
+            if safer is not None:
+                # Cancel the abandoned forecast and all pending inputs. The
+                # 120 Hz loop must hold the replacement until we look again.
+                counts["ownGoalInterventions"] += 1
+                self.proposal = self.motor.sequence = self.motor.leap = None
+                self.motor.preview = self.motor.previous = action = safer
+                self.left = 0
         if self.precise and self.motor.sequence is not None:
             self.left = 0  # Replan on the first unlocked frame, even after an early exit.
         return action
@@ -371,6 +392,8 @@ class Opponent:
 
 def _pickup(arena, car, boost_pad, data):
     data[car.id] += 1
+    if boost_pad.is_big:
+        data['large', car.id] += 1
 
 
 def _potential(f):
@@ -520,9 +543,15 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
                 row = seat.rows[-1]
                 contacts[i, tick] = (row, row[6])
             if picked:
-                pickups = picked.get(sim._cars[2*i+side].id, 0)
+                car = sim._cars[2*i+side].id
+                pickups = picked.get(car, 0)
+                large = picked.get(("large", car), 0)
                 counts["boostPickups"] += pickups
-                delta += .015*pickups*(f.me.boost < 30 and not seat.danger)
+                counts["largeBoostPickups"] += large
+                # Distinguish a useful refill from burning fuel to farm pads.
+                # A full tank is worth more, but never as much as a save.
+                if not seat.danger and f.me.boost < 30. and a.me.boost > f.me.boost:
+                    delta += .015*pickups + .04*large
             if a.me.demolished and not f.me.demolished:
                 delta -= .14
             if a.me.grounded and not f.me.grounded and f.me.pos[2] > 20 and hypot(*a.me.vel)>850:

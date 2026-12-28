@@ -46,6 +46,45 @@ class OpenRun(unittest.TestCase):
                         replace(now, flip_available=False), replace(now, time=f.time+2.)):
             self.assertFalse(run.active(changed))
 
+    def test_open_support_run_keeps_cover_and_rejects_a_counter(self):
+        f = scene()
+        me = replace(f.me, pos=(0., -3800., 17.), vel=(0., 950., 0.), yaw=pi/2, boost=36.)
+        mate = Car(3, 0, (1100., 3300., 17.), (0., 300., 0.), pi/2, 15.)
+        f = replace(f, me=me, others=(mate,), ball=(1500., 3600., 93.))
+
+        def get(frame, target=(0., 150., 0.)):
+            return travel(frame, "positioning", intercepts(frame)[me.id], target=target, support=True)
+
+        self.assertIsNotNone(get(f))
+        self.assertIsNone(get(f, (0., 3300., 0.)))
+        self.assertIsNone(get(replace(f, velocity=(0., -2300., 0.))))
+        rival = Car(2, 1, (1500., 3700., 17.), (0., -650., 0.), -pi/2, 12.)
+        self.assertIsNone(get(replace(f, others=(mate, rival))))
+        self.assertIsNone(get(replace(f, prediction=((1., (0., -2310., 95.)),))))
+
+    def test_only_use_a_reachable_pad_with_an_uncontested_landing(self):
+        f = replace(scene(), pads=((1200., 800., False, 0.),), ball=(1000., 2600., 93.))
+
+        def get(frame, target=(1200., 800., 0.)):
+            return travel(frame, "small_pads", intercepts(frame)[f.me.id], target=target)
+
+        self.assertIsNotNone(get(f))
+        self.assertIsNone(get(f, None))
+        self.assertIsNone(get(replace(f, pads=((1200., 800., False, 3.),))))
+        self.assertIsNone(get(replace(f, pads=((100., 800., False, 0.),)), (100., 800., 0.)))
+        rival = Car(2, 1, (1000., 2650., 17.), (0., -200., 0.), -pi/2, 40.)
+        self.assertIsNone(get(replace(f, others=(rival,))))
+
+    def test_approach_does_not_override_an_aerial_challenge_or_wall(self):
+        f = scene()
+        hit = intercepts(f)[f.me.id]
+        self.assertIsNotNone(travel(f, "power_shot", hit))
+        self.assertIsNone(travel(f, "aerial", hit))
+        self.assertIsNone(travel(f, "speed", replace(hit, point=(1250., 800., 540.))))
+        self.assertIsNone(travel(f, "challenge", replace(hit, time=1.22)))
+        wall = replace(f, me=replace(f.me, pos=(1100., 800., 17.)), ball=(3950., 800., 93.))
+        self.assertIsNone(launch(wall))
+
     def test_distant_recovery_is_distinct_from_diving_into_a_threat(self):
         f = scene()
         me = replace(f.me, pos=(0., 3500., 17.), yaw=-pi/2, vel=(0., -1400., 0.))
@@ -142,11 +181,12 @@ class OpenRun(unittest.TestCase):
         self.assertLess(abs(f.me.pos[0]-x), 10.)
 
     def test_actual_fuel_free_dodge_and_landing(self):
-        for speed in (1100., 1400., 1600., 1775.):
+        for speed, fuel in ((860., 31.), (1300., 25.), (1100., 0.), (1400., 0.),
+                            (1600., 0.), (1775., 0.)):
             sim = Simulation(182)
             sim.reset("midfield")
             car, other = sim._cars
-            car.set_state(rs.CarState(pos=rs.Vec(-2300, 800, 17), vel=rs.Vec(speed, 0, 0), boost=0))
+            car.set_state(rs.CarState(pos=rs.Vec(-2300, 800, 17), vel=rs.Vec(speed, 0, 0), boost=fuel))
             other.set_state(rs.CarState(pos=rs.Vec(-1500, 3000, 17)))
             sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(1250, 800, 93)))
             sim._observe()
@@ -158,7 +198,7 @@ class OpenRun(unittest.TestCase):
                 if not run.active(f):
                     break
                 cmd = run.command(f)
-                self.assertFalse(cmd.boost)
+                self.assertEqual(cmd.boost, fuel > 0. and tick < 13)
                 if cmd.jump and not jumped:
                     presses.append(tick)
                 jumped = cmd.jump
@@ -171,5 +211,6 @@ class OpenRun(unittest.TestCase):
             self.assertTrue(f.me.grounded)
             self.assertLess(tick, 160)
             self.assertLess(abs(f.me.pitch), .15)
-            self.assertGreater(f.me.vel[0]-speed, 450.)
+            self.assertGreater(f.me.vel[0]-speed, 575. if fuel else 450.)
+            self.assertGreaterEqual(f.me.boost, fuel-4.)
             self.assertLess(abs(f.me.pos[1]-800.), 5.)

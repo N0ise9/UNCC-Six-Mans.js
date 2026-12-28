@@ -26,7 +26,7 @@ from match_support import settle_support
 from match_flight import local as _local
 from match_travel import travel
 from match_attack import STRIKE, diagonal, dodge_time
-from match_execution import _AIR, _FLIP, _HOLD, _PAD, _SAVE, _STOP, TIMING, BOOST, adjust, approach
+from match_execution import _AIR, _FLIP, _HOLD, _PAD, _SAVE, _STOP, TIMING, BOOST, PACE, adjust, approach
 from neural_features import INPUTS, OBJECTIVES, V3_WIDTH, commands
 from neural_intercept import intercepts
 from neural_kickoff import kickoff_role
@@ -421,6 +421,48 @@ def _graduation(root, mtime):
     return _status(root)
 
 
+def _accelerate(f, key, target, action, support, adjustment=None):
+    """Close open ground quickly while leaving a full braking distance."""
+    me = f.me
+    if (f.kickoff or f.touched or action.jump or action.handbrake or not me.grounded
+            or me.pos[2] > 35. or abs(me.pitch)+abs(me.roll) > .22
+            or key in _HOLD or key in ("fake_challenge", "avoid_demo", "recovery", "demo")
+            or key in _AIR and key not in _SAVE):
+        return action
+    x, y = me.pos[:2]
+    dx, dy = target[0]-x, target[1]-y
+    gap = hypot(dx, dy)
+    vx, vy = me.vel[:2]
+    speed = hypot(vx, vy)
+    park = key not in _PAD
+    # Leave challenges, shot timing and forward support to the policy.
+    # The extra acceleration is for refills and getting back into cover.
+    if park and (not support or dy*me.direction > -750.):
+        return action
+    if (gap < (max(725., 285.+.14*speed+speed*speed/7000.) if park else 715.)
+            or dx*cos(me.yaw)+dy*sin(me.yaw) < .93*gap
+            or abs(me.angular[2]) > 1.8 or abs(dx*vy-dy*vx) > gap*640.
+            or hypot(f.ball[0]-x, f.ball[1]-y) < 690.):
+        return action
+    # Avoid accelerating through a teammate or a crossing challenge.
+    for car in f.others:
+        if car.demolished or car.pos[2] > 300.:
+            continue
+        rx, ry = car.pos[0]-x, car.pos[1]-y
+        ux, uy = car.vel[0]-vx, car.vel[1]-vy
+        t = min(.42, max(0., -(rx*ux+ry*uy)/max(1., ux*ux+uy*uy)))
+        if hypot(rx+t*ux, ry+t*uy) < 290.:
+            return action
+    # Leave some fuel for receiving a pass. A long sprint back into
+    # coverage, a race to the ball or a refill can spend the reserve.
+    conserve = park and (gap < 1850. or dy*me.direction > -900.)
+    boost = adjustment[BOOST] if adjustment is not None else 0.
+    reserve = 18.-9.*boost if conserve else 0.
+    burn = me.boost > reserve and speed < (1660.+180.*boost if conserve else 2200.)
+    pedal = min(1., 1.+.28*adjustment[PACE]) if adjustment is not None else 1.
+    return Controls(pedal, action.steer, action.pitch, action.yaw, action.roll, boost=burn)
+
+
 class Skills:
     """One car per instance. Only frozen, read-only parameters are shared."""
 
@@ -513,6 +555,9 @@ class Skills:
         if self.leap is not None or self.sequence is not None:
             return action
         action = adjust(frame, action, self.adjustment)
+        if (self.possession and self.tracking and not self.danger and not self.yielding
+                and self.kickoff is None and (self.support or self.tracking[1] in _PAD)):
+            action = _accelerate(frame, self.tracking[1], self.tracking[2], action, self.support, self.adjustment)
         if not self.support or not frame.me.grounded or action.jump:
             return action
         # A newly displaced challenger may still be travelling directly
@@ -660,9 +705,11 @@ class Skills:
                 # the ball scores even if the ordinary race ETA is later.
                 hit = match_guard.intercept(me, shot)[2]
                 target = hit.point
-        if (self.precise and self.possession and self.support and target is not None
+        if self.precise and self.possession and key in _PAD and target is None:
+            target = destination
+        if (self.precise and self.possession and (self.support or key in _PAD) and target is not None
                 and self.leap is None and not self.danger and not self.yielding and not frame.kickoff):
-            self.sequence = travel(frame, key, hit, target=target, support=True)
+            self.sequence = travel(frame, key, hit, target=target, support=self.support)
             if self.sequence is not None:
                 return self.sequence.command(frame)
         a = _decode(_logits(w, np.concatenate((x, self.lag[0])))) if key != "driving" else Controls()

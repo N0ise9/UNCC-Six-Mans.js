@@ -2,11 +2,12 @@
 from dataclasses import dataclass
 from math import dist, hypot
 
+from match_guard import incoming
 from match_policy import goal_lane
 
 EXTRA_COUNTS = ("kickoffShots", "contestedTouches", "retained", "giveaways", "completedPasses",
                 "createdShots", "pressureWins", "followUps", "delayedGiveaways",
-                "buildupShots", "defendersBeaten", "sustainedAttacks")
+                "buildupShots", "defendersBeaten", "sustainedAttacks", "ownGoalTouches")
 
 PRESSURE_BONUS = .04
 
@@ -121,6 +122,18 @@ def on_target(frame, side):
         d*y >= 5120 and abs(x) <= 810 and z < 565 and d*frame.velocity[1] > 0)
 
 
+def _direct_own_path(frame):
+    """Reject paths needing a bank or a rebound to reach our net."""
+    x, y, _ = frame.ball
+    vx, vy, _ = frame.velocity
+    d = frame.me.direction
+    if d*vy >= 0:
+        return False
+    crossing = max(0., (-5120.*d-y)/vy)
+    return (abs(x+vx*crossing) <= 810. and
+            (on_target(frame, 1-frame.me.team) or bool(incoming(frame))))
+
+
 class Outcomes:
     """One touch can earn each outcome once. Windows are in 15 Hz motor ticks."""
     def __init__(self, side):
@@ -129,6 +142,7 @@ class Outcomes:
         self.prev = None
         self.opening = None
         self.kickoff_flight = None
+        self.own_goal = None
         self.recovery = None
         self.attack_paid = False
 
@@ -173,6 +187,7 @@ class Outcomes:
                 self.kickoff_flight = (release, y, False)
         if kickoff:
             self.prev = None
+            self.own_goal = None
             self.recovery = None
             self.attack_paid = False
             if len(ours) == 1 and not theirs:
@@ -200,6 +215,23 @@ class Outcomes:
                 rewards[slot] += value
             else:
                 original(slot, when, value)
+
+        # Keep the final touch separate from a carry's earlier reward anchor.
+        # Any new contact cancels attribution, even a teammate's failed save.
+        if ours or theirs:
+            self.own_goal = None
+            if (len(ours) == 1 and not theirs and
+                    dist(f.velocity[:2], a.velocity[:2]) >= 180. and _direct_own_path(a)
+                    and not on_target(f, them) and not incoming(f)):
+                self.own_goal = ours[0], tick
+        if self.own_goal is not None:
+            slot, when = self.own_goal
+            if tick-when > 42 or net > 0 or (tick != when and not _direct_own_path(a)):
+                self.own_goal = None
+            elif net < 0:
+                counts["ownGoalTouches"] += 1
+                pay(slot, when, -.32)
+                self.own_goal = None
 
         # A defender's first deflection alone is not proof of a turnover.
         # Allow the same opponent half a second to settle or take a second

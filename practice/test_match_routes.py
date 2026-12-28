@@ -8,6 +8,7 @@ from arena import Car, Frame
 from match_choices import choices
 from match_policy import INDEX
 from match_rotation import Rotation
+from match_routes import quick_route
 from neural_intercept import HORIZON, intercepts
 
 
@@ -73,3 +74,68 @@ class MatchRoutes(TestCase):
         self.no_route(f, replace(role, danger=True))
         waiting = replace(f.me, pos=(-630., -1720., 17.), vel=(0., 0., 0.))
         self.no_route(replace(f, me=waiting, pads=((-630., -1430., False, 0.),)), role)
+
+    def test_quick_pickup_does_not_need_a_pad_policy_decision(self):
+        for d in (-1, 1):
+            f = approach(d)
+            f = replace(f, me=replace(f.me, boost=19.))
+            pad = (0., -2816.*d, 0.)
+            self.assertEqual(quick_route(f, None), pad)
+            self.assertEqual(quick_route(f, f.ball), pad)
+            self.assertIsNone(quick_route(replace(f, me=replace(f.me, boost=20.)), None))
+            self.assertIsNone(quick_route(f, (-3000.*d, -3800.*d, 0.)))
+            self.assertIsNone(quick_route(replace(f, pads=((0., -2816.*d, False, .1),)), None))
+
+    def test_quick_pickup_respects_current_support_target_and_stopping_distance(self):
+        f = approach()
+        mate = replace(f.me, id=2, pos=(0., -240., 17.), vel=(0., 0., 0.))
+        f = replace(f, others=(*f.others, mate), ball=(0., 0., 93.))
+        role = Rotation().observe(f, False, Counter())[0][f.me.id]
+        target = (-200., -1850., 0.)
+        self.assertEqual(quick_route(f, target, role), (0., -2816., 0.))
+        for changed in (replace(role, danger=True), replace(role, yielding=True),
+                        replace(role, point=(0., -2450., 93.))):
+            self.assertIsNone(quick_route(f, target, changed))
+        self.assertIsNone(quick_route(f, f.me.pos, role))
+        fast = replace(f, me=replace(f.me, vel=(0., 2000., 0.)))
+        self.assertIsNone(quick_route(fast, (0., -2200., 0.), role))
+
+    def test_quick_route_releases_on_threat_race_or_stolen_pad(self):
+        f = approach()
+        rival = replace(f.others[0], pos=(510., -2816., 17.), vel=(-2200., 0., 0.))
+        closer = replace(rival, pos=(200., 720., 17.), vel=(0., -1300., 0.))
+        self.assertIsNone(quick_route(f, None, danger=True))
+        for changed in (replace(f, others=(rival,)), replace(f, others=(closer,)),
+                        replace(f, kickoff=True), replace(f, touched=True), replace(f, pads=()),
+                        replace(f, velocity=(0., -2600., 0.)),
+                        replace(f, ball=(0., -3140., 93.)),
+                        replace(f, me=replace(f.me, grounded=False)),
+                        replace(f, me=replace(f.me, demolished=True))):
+            self.assertIsNone(quick_route(changed, f.ball))
+
+    def test_quick_route_wont_hook_a_missed_pad_at_speed_or_break_a_free_run(self):
+        f = approach()
+        me = replace(f.me, pos=(220., -3500., 17.))
+        self.assertIsNotNone(quick_route(replace(f, me=me), None))
+        for vel in ((0., 2200., 0.), (0., -850., 0.), (1400., 0., 0.)):
+            self.assertIsNone(quick_route(replace(f, me=replace(me, vel=vel)), None))
+        yaw = pi/2+.15
+        roll = replace(f.me, yaw=yaw, vel=(1300.*cos(yaw), 1300.*sin(yaw), 0.))
+        self.assertIsNone(quick_route(replace(f, me=roll, pads=(*f.pads, (0., -1024., False, 0.))), None))
+
+    def test_full_tank_sweep_needs_existing_homeward_momentum_and_team_control(self):
+        for d in (-1, 1):
+            f = approach(d)
+            me = replace(f.me, pos=(3820.*d, 550.*d, 17.), vel=(0., -1200.*d, 0.), yaw=-d*pi/2)
+            mate = replace(f.me, id=2, pos=(200.*d, 860.*d, 17.), vel=(0., 0., 0.))
+            f = replace(f, me=me, others=(*f.others, mate), ball=(0., 1100.*d, 93.),
+                        pads=((3584.*d, 0., True, 0.),))
+            role = Rotation().observe(f, False, Counter())[0][me.id]
+            target = 630.*d, -620.*d, 0.
+            self.assertEqual(quick_route(f, target, role), (3584.*d, 0., 0.))
+            self.assertIsNone(quick_route(f, target, replace(role, advantage=0.)))
+            for changed in (replace(f, velocity=(0., -850.*d, 0.)),
+                            replace(f, pads=((3584.*d, 0., False, 0.),)),
+                            replace(f, me=replace(me, vel=(0., 0., 0.))),
+                            replace(f, me=replace(me, pos=(3820.*d, 1550.*d, 17.)))):
+                self.assertIsNone(quick_route(changed, target, role))

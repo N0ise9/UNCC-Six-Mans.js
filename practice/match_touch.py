@@ -74,14 +74,14 @@ class Field:
             self.refresh()
         self.uses += 1
         rs, arena = self.rs, self.arena
+        self.scores_before = arena.blue_score, arena.orange_score
         # New body for each run. set_state alone leaves residual wheel impulses.
         car = arena.add_car(rs.Team.BLUE)
         try:
             car.set_state(self.car)
             arena.ball.set_state(self.ball)
             start = arena.tick_count
-            if reject_goal:
-                goals = arena.blue_score + arena.orange_score
+            goals = sum(self.scores_before)
             for ticks, command in steps:
                 car.set_controls(rs.CarControls(throttle=command.throttle, steer=command.steer,
                                  pitch=command.pitch, yaw=command.yaw, roll=command.roll,

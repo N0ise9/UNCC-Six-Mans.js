@@ -4,7 +4,8 @@ from math import cos, hypot, sin
 import numpy as np
 
 from match_anticipation import next_play
-from match_policy import INDEX
+from match_guard import incoming
+from match_policy import INDEX, goal_lane
 from match_support import support_target
 from neural_intercept import intercepts
 
@@ -51,6 +52,91 @@ def _free_pickup(f, hit, facing, speed):
         if wait <= 0 and 0 < dx*c+dy*s < reach and abs(dy*c-dx*s) < 115.:
             return True
     return False
+
+
+def quick_route(f, target, assignment=None, *, danger=False):
+    """A live waypoint on the current drive, independent of the selected skill.
+
+    Reconsider every motor step. Do not wait for respawns or lock a car onto
+    a waypoint once a new touch, changed race or stolen pad invalidates it.
+    """
+    me = f.me
+    if (danger or f.kickoff or f.touched or not f.pads or me.boost >= 20.
+            or me.demolished or not me.grounded or me.pos[2] > 45.
+            or abs(me.roll)+abs(me.pitch) > .2
+            or assignment and (assignment.danger or assignment.yielding)):
+        return None
+    x, y = me.pos[:2]
+    bx, by = f.ball[:2]
+    d = me.direction
+    if (hypot(bx-x, by-y) < 1000. or incoming(f) or goal_lane(f, 1-me.team)
+            or d*by < -2000. or d*by < 0 and d*f.velocity[1] < -900.):
+        return None
+    support = assignment is not None and assignment.rank > 0
+    hits = intercepts(f)
+    hit = hits[me.id]
+    rival = min((h.time for h in hits.values() if h.car.team != me.team), default=4.)
+    if (hit.time < .95 or not support and (
+            rival < 1.1 or hit.time < 1.65 and rival-hit.time < .24)):
+        return None
+    play = next_play(f)
+    if play and play.team != me.team and play.shot:
+        return None
+    if target is None:
+        if support:
+            target = support_target(f, assignment.rank, assignment.leader, assignment.point)
+        elif rival < hit.time-.22:
+            return None  # A beaten first man may be turning back to defend.
+        else:
+            target = hit.point
+
+    vx, vy = me.vel[:2]
+    speed = hypot(vx, vy)
+    gx, gy = target[0]-x, target[1]-y
+    direct = hypot(gx, gy)
+    # Leave room to brake into the actual support lane or turn for contact.
+    reserve = 300.+speed*speed/7000. if support else 550.
+    if direct < reserve+200.:
+        return None
+    c, s = cos(me.yaw), sin(me.yaw)
+    if speed > 1050. and not support and _free_pickup(f, hit, (c, s), speed):
+        return None
+    # A support car already rotating home with a teammate winning the ball
+    # can sweep a full tank. Require the car to be moving toward it already.
+    rotating = (support and assignment.advantage > .1 and d*gy < -200.
+                and d*by > 500. and d*f.velocity[1] > -350. and rival > 1. and speed > 650.)
+    best, waypoint = float("inf"), None
+    for px, py, big, wait in f.pads:
+        if wait > 0.:
+            continue
+        dx, dy = px-x, py-y
+        length = hypot(dx, dy)
+        if not 125. < length < min(1750., direct-reserve):
+            continue
+        # A short first leg can still be a sharp turn or a dead end.
+        along = (dx*gx+dy*gy)/direct
+        sweep = big and rotating and d*dy < 0 and dx*vx+dy*vy > .9*speed*length
+        if along < (.60 if sweep else .90)*length or dx*c+dy*s < .82*length:
+            continue
+        across = abs(dx*gy-dy*gx)/direct
+        extra = length+hypot(gx-dx, gy-dy)-direct
+        if across > (650. if sweep else 360.) or extra > (300. if sweep else 105.-2.*me.boost):
+            continue
+        # At speed, bound the lateral correction by time remaining. Don't
+        # burn momentum trying to hook a pad we can no longer reach.
+        if speed > 250. and ((dx*vx+dy*vy) < .82*speed*length or
+                abs(dx*vy-dy*vx)/speed > 110.+850.*(length/speed)**2):
+            continue
+        pad = px, py, 0.
+        if support and not safe_detour(f, pad, assignment):
+            continue
+        arrival = length/max(750., speed)+.06
+        if any(_claimed(car, px, py, arrival) for car in f.others):
+            continue
+        cost = extra+.13*across+.025*length-120.*big
+        if cost < best:
+            best, waypoint = cost, pad
+    return waypoint
 
 
 def options(f, obs, plan, assignment):
@@ -118,7 +204,16 @@ def options(f, obs, plan, assignment):
         if not big and me.boost > 36:
             continue
         alignment = (dx*facing[0]+dy*facing[1])/distance
-        if alignment < (.6 if speed > 1200 else .15):
+        # Value a refill on rotation against time before the next threat.
+        # A route to a side tank can add distance to an arbitrary support
+        # waypoint yet still leave ample time to get goal-side.
+        refill = (big and support and wait <= 0. and me.boost < 37. and not defense
+                  and d*by > -500. and d*f.velocity[1] > -740.
+                  and (covered or (assignment.advantage > -.12 and d*by > 850.
+                                   and d*(by-py) > 1100.))
+                  and distance < (2450. if covered else 1850.)
+                  and alignment > (.48 if speed > 1120. else -.15))
+        if not refill and alignment < (.6 if speed > 1200 else .15):
             continue
         extra = distance+hypot(gx-px, gy-py)-direct
         turn = (1.-alignment)*(.2+speed/7000.)
@@ -134,6 +229,8 @@ def options(f, obs, plan, assignment):
         sweep = big and alignment > .72 and distance < 1700 and me.boost < 30.
         if sweep and (covered or ((support or behind) and (py-y)*d < -260)):
             budget = 1.4 if covered else .95
+        if refill:
+            budget = max(budget, 2.05 if covered else 1.32)
         if defense:
             budget = min(.18, budget)
         if cost > budget or (defense and (py-y)*d > 150):
@@ -150,6 +247,8 @@ def options(f, obs, plan, assignment):
             score += 1.4*need*max(0., 1.-cost/.24)
         if sweep:
             score += .65
+        if refill:
+            score += 1.35+.45*cost
         if big not in best or score > best[big][0]:
             best[big] = score, pad, alignment, cost, distance
     for big, (score, pad, alignment, cost, distance) in best.items():
