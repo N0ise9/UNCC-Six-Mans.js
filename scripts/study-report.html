@@ -698,6 +698,7 @@ footer{margin:20px 3px;max-width:1030px}
 #trainingViews{margin-top:16px}
 #matchPanel{overflow-wrap:anywhere}
 #matchPanel .matchGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+#matchPractice:has(>section[hidden])>section{grid-column:1/-1}
 #matchStage{background:linear-gradient(116deg,#153733,#122532 68%);border-color:#2c514f}
 #matchStage h2{font-size:24px;margin:4px 0}
 #matchGoal{color:var(--text);font-size:15px}
@@ -917,12 +918,16 @@ footer{margin:20px 3px;max-width:1030px}
         <details>
           <summary>How Norm advances</summary>
           <p>Checks run every 32 generations. Norm must meet the stage goal across 24 tests, pass at least 98% of an Academy recheck and break even or better against frozen Norm in wins and goal difference. At most 1% of motor updates can include a control calculation over 8.33 ms. Two consecutive passes unlock the next stage. Stage 7 keeps rotating modes.</p>
-          <p>Approval requires a passing Academy recheck, at least two more wins than losses and a positive goal difference in both the first 12 tests against frozen Norm and 24 fresh confirmation tests. Both versions then face Nexto on 24 identical starts. Norm must match or improve goal difference and wins minus losses.</p>
+          <p>Approval requires a passing Academy recheck, at least two more wins than losses and a positive goal difference in both the first 12 tests against frozen Norm and 24 fresh confirmation tests. Both versions then face full-strength Nexto on 24 identical starts. Norm must match or improve goal difference and wins minus losses.</p>
         </details>
         <div id="matchPath" aria-hidden="true"></div>
         <div class="row"><small id="matchProgress"></small><small id="matchDevice"></small></div>
       </section>
       <dl id="matchTotals" class="metrics block"></dl>
+      <div id="matchPractice" class="matchGrid block" hidden>
+        <section id="matchLadder" aria-label="Nexto practice" hidden></section>
+        <section id="matchChoices" aria-label="Planning and control" hidden></section>
+      </div>
       <div class="matchGrid block">
         <section aria-labelledby="matchRecentHeading">
           <div class="row"><h2 id="matchRecentHeading">Recent scrimmages</h2><span class="tag mint">Training</span></div>
@@ -932,7 +937,7 @@ footer{margin:20px 3px;max-width:1030px}
         </section>
         <section aria-labelledby="matchTestHeading">
           <div class="row"><h2 id="matchTestHeading">Benchmarks</h2><span class="tag blue">Evaluation</span></div>
-          <p>Short tests against frozen Norm, a scripted rival and Nexto when available. These results stay separate from training scrimmages.</p>
+          <p>Tests use frozen Norm, a scripted rival and full-strength Nexto when available. The practice delay never applies here.</p>
           <p id="matchNexto" class="amber" hidden>Nexto is unavailable. Model approval is on hold.</p>
           <p id="matchVerdict" class="blue"></p>
           <div id="matchTests"></div>
@@ -4586,8 +4591,48 @@ footer{margin:20px 3px;max-width:1030px}
     }
     container.append(labels,bar);
   }
+  function matchPractice(m){
+    const ladder=list('matchLadder'),choices=list('matchChoices'),l=m.ladder,r=m.training,o=m.optimizer;
+    ladder.hidden=!l||m.nexto===false;
+    choices.hidden=!number(r?.plannedDecisions);
+    $('matchPractice').hidden=ladder.hidden&&choices.hidden;
+    if(!ladder.hidden){
+      const head=el('div',null,'row'),w=l.window;
+      head.append(el('h2','Nexto practice · '+format(l.mode)),el('span','Tier '+l.tier+' of '+l.tiers,'tag mint'));
+      ladder.append(head,el('p',(l.delayMs?'Nexto’s controls have '+fmt(l.delayMs)+' ms of added delay.':'Nexto plays at full strength.')+
+        ' '+fmt(w.games)+' of '+fmt(l.windowSize)+' games in the current window.'));
+      if(w.games)matchRecord(ladder,w);
+      const details=el('details');
+      details.id='matchTierRules';
+      details.append(el('summary','How difficulty changes'),
+        el('p','Each mode has its own tier. Over the last 24 games at this tier, Norm needs at least 6 wins, 2 more wins than losses and a positive goal difference to move up. With 8 more losses than wins and a negative goal difference he moves down.'),
+        el('p','Every fifth scheduled encounter uses full strength. Those games count toward tier changes only at the top tier. Practice results never count toward approval.'));
+      ladder.append(el('small','Goals this window · '+fmt(w.goalsFor)+' scored, '+fmt(w.goalsAgainst)+' conceded'),
+        el('p',fmt(l.fullGames)+' of '+fmt(l.games)+' Nexto practice games at full strength across all modes.','sub'),details);
+    }
+    if(!choices.hidden){
+      const grid=el('dl',null,'pair');
+      grid.append(desc('Weighed options',pc(r.plannedDecisions,r.decisions),fmt(r.plannedDecisions)+' decisions'),
+        desc('Options per plan',r.plannedDecisions?fmt(r.plansConsidered/r.plannedDecisions,1):'—',fmt(r.plansConsidered)+' considered'),
+        desc('Fine control',pc(r.executionDecisions,r.decisions),fmt(r.executionDecisions)+' decisions'));
+      choices.append(el('h2','Planning and control'),
+        el('p','Across '+fmt(r.decisions)+' recent decisions, how often did Norm weigh possible plays or adjust how he used a skill?'),grid);
+      if(o){
+        const details=el('details'),stats=el('dl',null,'pair');
+        details.id='matchOptimizer';
+        stats.append(desc('Fine control',fmt(o.executionSamples),'Of '+fmt(o.examples)+' samples'),
+          desc('Adjustment size',o.executionSamples?fmt(o.executionRms,5):'—','Model output RMS'),
+          desc('Outside clip range',pc(o.clippedFraction,1),'Of action samples'));
+        details.append(el('summary','Latest training update'),stats,
+          el('p','These show the size of learned corrections and how often the action probability ratio fell outside the training range. Larger values do not mean better play.','sub'));
+        if(number(m.executionBaseline))details.append(el('small','Last generation before adaptive controls · G'+fmt(m.executionBaseline)));
+        choices.append(details);
+      }
+    }
+  }
   function matchTrend(m){
-    const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode).slice(-24);
+    const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode&&
+      (!number(m.executionBaseline)||row.generation>m.executionBaseline)).slice(-24);
     panel.hidden=rows.length<2;
     if(panel.hidden)return;
     const bars=el('div',null,'bars'),values=rows.map(row=>(row.goalsFor-row.goalsAgainst)/row.games);
@@ -4617,19 +4662,27 @@ footer{margin:20px 3px;max-width:1030px}
       const grid=el('dl',null,'pair');
       grid.append(desc('Goals',fmt(r.goalsFor)+' – '+fmt(r.goalsAgainst),'Scored – conceded'),
         desc('Win rate',pc(r.wins,r.games)),desc('Touches',fmt(r.touches)),
-        desc('Shots',fmt(r.shots)),desc('Saves',fmt(r.saves)),desc('Boost pickups',fmt(r.boostPickups)),
+        desc(number(r.kickoffShots)?'Open-play shots':'Shots (legacy)',fmt(r.shots)),desc('Saves',fmt(r.saves)),desc('Boost pickups',fmt(r.boostPickups)),
         desc('Decisions',fmt(r.decisions)),desc('Motor inference',num(r.decisionMs,' ms',2),'Average per update'),
         desc('Reward',fmt(r.reward,4),'Per scrimmage'));
       if(number(r.openTouches))grid.append(desc('Open play',fmt(r.openTouches),'Touches outside kickoff'));
       if(number(r.chains))grid.append(desc('Linked touches',fmt(r.chains),'Skill or player changed'));
       if(number(r.teamPlays))grid.append(desc('Team plays',fmt(r.teamPlays),'Linked by teammates'));
+      for(const [key,label] of [['kickoffShots','Kickoff shots'],['retained','Kept possession'],['giveaways','Giveaways'],
+          ['completedPasses','Completed passes'],['contestedTouches','Contested touches']]){
+        if(number(r[key]))grid.append(desc(label,fmt(r[key])));
+      }
       if(r.controlHz&&r.motorHz&&r.controlTicks&&number(r.brakeRequests)&&number(r.brakeTicks)){
         grid.append(desc('Car controls',num(r.controlHz,' Hz'),fmt(r.controlTicks)+' ticks across cars'),
           desc('Motor model',num(r.motorHz,' Hz'),'Base inputs'),
           desc('Partial braking',r.brakeRequests?pc(r.brakeTicks,r.brakeRequests)+' active':'No requests',
             r.brakeRequests?'Brake on for '+fmt(r.brakeTicks)+' of '+fmt(r.brakeRequests)+' ticks':null));
       }
-      form.append(grid,el('p','Shots and saves are estimated from the ball’s path.','sub block'));
+      form.append(grid,el('p',number(r.kickoffShots)?
+        'Open-play shots and saves require follow-through in the ball’s path. Possession counts a controlled carry or a useful next touch.':
+        'Earlier shot counts may include kickoffs.','sub block'));
+      if(r.finishingStarts)form.append(el('p',fmt(r.finishingStarts)+' scrimmages began with a cross or cutback. Those games account for '+
+        fmt(r.finishingShots)+' of '+fmt(r.shots)+' open-play shots. Benchmarks exclude these starts.','sub'));
       const o=r.observations;
       if(o?.decisions>0){
         const coverage=el('dl',null,'pair');
@@ -4659,7 +4712,8 @@ footer{margin:20px 3px;max-width:1030px}
       matchRecord(card,row);
       const line=el('dl',null,'pair');
       line.append(desc('Goals',fmt(row.goalsFor)+' – '+fmt(row.goalsAgainst),'Scored – conceded'),
-        desc('Shots',fmt(row.shots),fmt(row.touches)+' touches'),
+        number(row.kickoffShots)?desc('Open-play shots',fmt(row.shots),fmt(row.kickoffShots)+' kickoff shot'+(row.kickoffShots===1?'':'s')+' · '+fmt(row.touches)+' touches'):
+          desc('Touches',fmt(row.touches),'Earlier shots may include kickoffs'),
         desc('Saves',fmt(row.saves),num(row.decisionMs,' ms',2)+' per motor update'));
       card.append(line);
       const ref=m.pairedReference;
@@ -4721,6 +4775,7 @@ footer{margin:20px 3px;max-width:1030px}
     list('matchTotals').append(desc('Generation',fmt(m.generation),'Match training','mint'),
       desc('Frozen Norm',fmt(m.approvedGeneration),m.approvedGeneration===0?'Original baseline':'Approved generation','blue'),
       desc('Scrimmages',fmt(m.totals?.games),'All training stages'),desc('Decisions',fmt(m.totals?.decisions),'All training stages'));
+    matchPractice(m);
     matchForm(m);
     matchTests(m);
     matchSkills(m,lessons);
@@ -5306,14 +5361,15 @@ footer{margin:20px 3px;max-width:1030px}
     }
   }
   function showData(next){
+    const open=[...document.querySelectorAll('details[open][id]')].map(d=>d.id);
     if(practiceSnapshot?.practice?.academy){
       data=next;
       switchView();
       showPractice();
       $('report').hidden=false;
+      for(const id of open)if($(id))$(id).open=true;
       return;
     }
-    const open=[...document.querySelectorAll('details[open][id]')].map(d=>d.id);
     const x=scrollX,y=scrollY;
     rows=[...next.replays].sort((a,b)=>b.at-a.at);
     live=next.live.filter(r=>['live','history'].includes(r.source)).sort((a,b)=>Date.parse(b.start)-Date.parse(a.start));

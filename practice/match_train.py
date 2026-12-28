@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 import multiprocessing
 from random import Random
 
-from match_rollout import play, summarize, STARTS
+import match_opponents
+from match_rollout import play, summarize, FINISHES, STARTS
 from policy import HOME, save_snapshot
 from run import exclusive
 
@@ -24,7 +25,7 @@ STAGES = (
     (0, 45, "Continuous competition", "Rotate 1v1, 2v2 and 3v3. Keep testing against frozen opponents and Nexto."),
 )
 EVERY = 32
-FORMAT = 2
+FORMAT = 3
 SCRIPT = ("balanced", "patient", "rush")
 
 
@@ -53,14 +54,17 @@ def practice_jobs(home, r, pool, workers, nexto):
     duration = STAGES[stage-1][1]
     rand = Random(seed(g, 999))
     jobs = []
+    rivals = match_opponents.rivals(g, stage, workers, nexto, r.get("ladder"), mode)
     for i in range(workers):
         size = mode
         if mode > 1 and i and i % 7 == 0 and stage < 7:
             size = rand.randrange(1, mode)
         rival = rand.choice(pool) if rand.random() < min(.7, .2+stage*.1) else rand.choice(SCRIPT)
-        if i == 0 and nexto and (stage >= 3 or g % (5-stage) == 0):
-            rival = "Nexto"
+        rival = rivals.get(i, rival)
         start = STARTS[(i+g) % len(STARTS)]
+        # Extra open-play chances without changing ladder or benchmark starts.
+        if stage >= 2 and 1 <= i <= workers//6:
+            start = FINISHES[(i+g) % len(FINISHES)]
         # Include whole regulation clocks, real score changes and kickoff
         # resets. The other workers continue to sample short tactical plays.
         full = stage >= 4 and g % 16 == 0 and i == workers-1
@@ -72,7 +76,7 @@ def practice_jobs(home, r, pool, workers, nexto):
 def batch(executor, jobs):
     # Only the parent loads Nexto and Torch. Workers map immutable NumPy
     # motors and run bounded RocketSim windows without creating CUDA contexts.
-    work = [executor.submit(play, *j) if not isinstance(j[2], str) or j[2] != "Nexto" else None
+    work = [executor.submit(play, *j) if not match_opponents.is_nexto(j[2]) else None
             for j in jobs]
     result = {}
     for i, future in enumerate(work):
@@ -246,16 +250,17 @@ class Training:
         self.opt = torch.optim.AdamW(self.model.parameters(), lr=.00045)
         self.origin = self.champion = frozen(self.model)
         self.recent, self.league = [], []
+        self.pre_execution = None
         state = None
         if self.path.is_file():
             data = torch.load(self.path, map_location="cpu", weights_only=True)
-            if data["format"] not in (1, FORMAT) or data["report"]["academy"] != academy:
+            if data["format"] not in (1, 2, FORMAT) or data["report"]["academy"] != academy:
                 raise ValueError("Match checkpoint and Academy do not match")
             restore(self.model, self.opt, data)
             if data["format"] == 1:
                 # Reconstruct the original six-parameter G0 for verification
                 # of the earliest checkpoints which predate a stored origin.
-                self.origin = {k:v for k,v in self.origin.items() if k != "field.weight"}
+                self.origin = {k:v for k,v in self.origin.items() if k != "field.weight" and not k.startswith("execution.")}
             self.champion, self.league = data["champion"], data["league"]
             self.report, self.recent, state = data["report"], data["recent"], data["replays"]
             if "origin" in data:
@@ -270,6 +275,12 @@ class Training:
                 self.champion = self.origin
                 self.report.update(approvedGeneration=0, streak=0, stageProgress=0.,
                                    lastEvaluation="Restored G0 for expanded confirmation tests.")
+            self.pre_execution = data.get("pre_execution")
+            if data["format"] < FORMAT:
+                self.pre_execution = data["model"]
+                self.recent = []
+                self.report.update(executionBaseline=self.report["generation"], streak=0,
+                                   stageProgress=float(self.report["stage"] == len(STAGES)))
         self.nexto = available(self.home/"sparring"/"nexto")
         self.lessons = ReplayLessons(self.home, state)
         self.report.update(academy=academy, workers=self.workers, nexto=self.nexto,
@@ -281,7 +292,8 @@ class Training:
         from match_learn import frozen
         save(self.path, dict(format=FORMAT, model=frozen(self.model), optimizer=self.opt.state_dict(),
                              report=self.report, recent=self.recent, replays=self.lessons.state,
-                             champion=self.champion, league=self.league, origin=self.origin))
+                             champion=self.champion, league=self.league, origin=self.origin,
+                             pre_execution=self.pre_execution))
 
     def check(self, executor, baseline=False):
         from match_learn import export, frozen
@@ -308,7 +320,8 @@ class Training:
         if learned["replayUsed"] != len(examples):
             raise ValueError("Inconsistent replay lesson count")
         stats = summarize(games)
-        # Start the rolling sample with the first expanded observation.
+        r["ladder"] = match_opponents.update(r.get("ladder"), jobs, games)
+        # Keep the rolling sample within one stage, mode and scoring system.
         # Preserve the model, cumulative totals, stage progress and history.
         if (not r["stageUpdates"] or r["stage"] == 7 and r["stageUpdates"] % EVERY == 0
                 or self.recent and "fieldDecisions" not in self.recent[0]["counts"]):

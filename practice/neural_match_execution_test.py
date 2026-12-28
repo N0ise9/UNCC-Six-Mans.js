@@ -1,0 +1,110 @@
+"""Joint policy gradients, migration and controller application."""
+from dataclasses import replace
+import unittest
+
+import numpy as np
+import torch
+
+from arena import Controls
+from match_execution import AXES, SIGMA, STEER, PACE, PITCH, ROLL, TIMING, axes, draw, adjust
+from match_learn import network, export, frozen, restore, update
+from match_plans import plan
+from match_policy import decide, INDEX, read
+from neural_match_training_test import frame
+
+
+class Execution(unittest.TestCase):
+    def test_legacy_field_optimizer_migration(self):
+        m = network()
+        del m.execution
+        opt = torch.optim.AdamW(m.parameters(), lr=.00045)
+        obs = read(frame())
+        m(torch.from_numpy(obs.state)).sum().backward()
+        opt.step()
+        saved = dict(model=frozen(m), optimizer=opt.state_dict(), format=2)
+        new = network()
+        optimizer = torch.optim.AdamW(new.parameters())
+        restore(new, optimizer, saved)
+        self.assertEqual(len(export(saved["model"])), 7)
+        self.assertEqual(len(export(frozen(new))), 9)
+        self.assertTrue(torch.equal(new.field.weight, m.field.weight))
+        self.assertTrue(torch.equal(opt.state[m.field.weight]["exp_avg"],
+                                    optimizer.state[new.field.weight]["exp_avg"]))
+        self.assertNotIn(new.execution.weight, optimizer.state)
+        self.assertEqual(new.execution.weight.count_nonzero().item(), 0)
+        self.assertEqual(new.execution.bias.count_nonzero().item(), 0)
+        self.assertEqual(len(saved["optimizer"]["param_groups"][0]["params"]), 7)
+
+    def test_worker_actor_matches_trainer_and_sampling_log(self):
+        m = network()
+        with torch.no_grad():
+            m.execution.weight.uniform_(-.1, .1)
+            m.execution.bias.uniform_(-.1, .1)
+        f = frame()
+        state = read(f)
+        options = plan(f, state)
+        w = export(frozen(m))
+        i = INDEX["power_shot"]
+        hidden = decide(w, state)[3]
+        valid = axes(f, "power_shot")
+        _, predicted = m(torch.from_numpy(state.state), torch.tensor(i),
+                         torch.from_numpy(options.features))
+        mean = predicted.detach().numpy()
+        actual, record = draw(w, hidden, options.features, i, valid, None)
+        self.assertIsNone(record)
+        np.testing.assert_allclose(actual, np.tanh(mean)*valid, atol=1.e-6)
+        rng = np.random.default_rng(527)
+        noisy, (sample, mask, lp, _) = draw(w, hidden, options.features, i, valid, rng)
+        self.assertNotEqual(noisy, actual)
+        self.assertAlmostEqual(lp, -.5*((sample-mean)**2*mask).sum()/SIGMA**2, places=5)
+        self.assertFalse(mask[PITCH])
+        self.assertTrue(mask[TIMING])
+        self.assertFalse(axes(replace(f, kickoff=True), "kickoff").any())
+
+    def test_reward_teaches_correct_signed_steer_with_other_axes_masked(self):
+        # Identical observations and skill. Only steering and outcome differ.
+        m = network()
+        opt = torch.optim.AdamW(m.parameters(), lr=.00045)
+        f = frame()
+        obs = read(f)
+        choices = plan(f, obs)
+        w = export(frozen(m))
+        i, lp, v, hidden = decide(w, obs)
+        mask = np.zeros(AXES, np.float32)
+        mask[STEER] = 1.
+        paths = []
+        for sign in (-1, 1):
+            move = (mask*sign*SIGMA, mask, -.5, choices.features)
+            paths.append([[obs.state, obs.bias, i, lp, v, float(sign), 4, move]])
+        stats = update(m, opt, paths, [], epochs=1)
+        self.assertEqual(stats["executionSamples"], 2)
+        self.assertEqual(stats["clippedFraction"], 0.)
+        self.assertGreater(m.execution.bias[STEER], 0)
+        self.assertEqual(m.execution.weight[PACE].count_nonzero().item(), 0)
+        command, _ = draw(export(frozen(m)), hidden, choices.features, i, mask, None)
+        self.assertGreater(adjust(f, Controls(), command).steer, 0.)
+        self.assertEqual(float(w[-1][STEER]), 0.)
+
+    def test_control_bounds_and_protected_buttons(self):
+        f = frame()
+        c = Controls(.65, .99, .99, -.99, .99, False, True, True)
+        delta = [1.] * AXES
+        delta[PACE] = -1.
+        action = adjust(f, c, delta)
+        self.assertEqual(action.steer, 1.)
+        self.assertFalse(action.boost)
+        self.assertTrue(action.handbrake)
+        self.assertEqual(adjust(f, replace(c, jump=True), delta), replace(c, jump=True))
+        self.assertEqual(adjust(replace(f, kickoff=True), c, delta), c)
+        air = replace(f, me=replace(f.me, grounded=False))
+        mask = axes(air, "aerial")
+        self.assertTrue(mask[PITCH] and mask[ROLL])
+        self.assertFalse(mask[STEER] or mask[TIMING])
+        action = adjust(air, c, delta)
+        self.assertEqual(action.pitch, 1.)
+        self.assertEqual(action.roll, 1.)
+        self.assertGreater(action.yaw, c.yaw)
+
+
+if __name__ == "__main__":
+    unittest.main()

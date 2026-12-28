@@ -1,11 +1,10 @@
-"""Small categorical skill selector with an independent value estimate.
-
-Only this model is trained. Academy motors and frozen opponents are read-only.
-"""
+"""Joint tactical and motor learning on top of read-only Academy policies."""
 import numpy as np
 import torch
 from torch import nn
 
+from match_execution import AXES, HIDDEN_GAIN, PLAN_GAIN, SIGMA
+from match_plans import PLAN_WIDTH
 from match_policy import INDEX, N, BASE_WIDTH, HIDDEN, CONTEXT_WIDTH, CONTEXT_SCALE, read
 
 
@@ -19,15 +18,24 @@ class Selector(nn.Sequential):
         # The smaller scale keeps a wide field from overwhelming the original
         # state on the first few updates. Both actor and critic train it.
         self.field = nn.Linear(CONTEXT_WIDTH, HIDDEN, bias=False)
+        self.execution = nn.Linear(HIDDEN+N+PLAN_WIDTH, AXES)
         with torch.no_grad():
             self[4].weight.mul_(.05)
             self[4].bias.zero_()
             self.field.weight.zero_()
+            self.execution.weight.zero_()
+            self.execution.bias.zero_()
 
-    def forward(self, x):
+    def forward(self, x, ids=None, plans=None):
         base = self[0](x[..., :BASE_WIDTH])
         hidden = self[1](base + CONTEXT_SCALE * self.field(x[..., BASE_WIDTH:]))
-        return self[4](self[3](self[2](hidden)))
+        hidden = self[3](self[2](hidden))
+        output = self[4](hidden)
+        if ids is None:
+            return output
+        skills = nn.functional.one_hot(ids, N).to(hidden.dtype)
+        controls = self.execution(torch.cat((hidden*HIDDEN_GAIN, skills, plans*PLAN_GAIN), -1))
+        return output, controls.tanh()
 
 
 def network():
@@ -37,13 +45,15 @@ def network():
 def restore(model, opt, data):
     """Read the original checkpoint without modifying any stored tensors."""
     weights, optimizer = data["model"], data["optimizer"]
-    if data["format"] == 1:
-        if "field.weight" in weights:
-            raise ValueError("Unexpected field weights in legacy checkpoint")
-        weights = dict(weights, **{"field.weight": torch.zeros_like(model.field.weight)})
+    if data["format"] in (1, 2):
+        missing = 3 if data["format"] == 1 else 2
+        expected = model.state_dict()
+        if list(weights) != list(expected)[:-missing]:
+            raise ValueError("Unexpected legacy model layout")
+        weights = {k: weights[k] if k in weights else torch.zeros_like(v) for k, v in expected.items()}
         group, = optimizer["param_groups"]
         indices = opt.state_dict()["param_groups"][0]["params"]
-        if group["params"] != indices[:-1]:
+        if group["params"] != indices[:-missing]:
             raise ValueError("Unrecognized legacy optimizer layout")
         optimizer = dict(optimizer, param_groups=[dict(group, params=indices)])
     model.load_state_dict(weights)
@@ -59,6 +69,8 @@ def export(state):
     # Old frozen opponents continue to use precisely their original inputs.
     if "field.weight" in state:
         names.append("field.weight")
+    if "execution.weight" in state:
+        names.extend(("execution.weight", "execution.bias"))
     return tuple(state[k].detach().cpu().numpy().copy() for k in names)
 
 
@@ -67,7 +79,8 @@ def advantages(paths, gamma=.992, lam=.993):
     samples = []
     for rows in paths:
         following = trace = 0.
-        for obs, prior, key, old_log, value, reward, ticks in reversed(rows):
+        for row in reversed(rows):
+            obs, prior, key, old_log, value, reward, ticks = row[:7]
             if ticks <= 0:
                 raise ValueError("Empty tactical decision")
             trace = reward + gamma**ticks*following - value + (gamma*lam)**ticks*trace
@@ -109,19 +122,38 @@ def update(model, opt, paths, examples, epochs=4):
     x, bias, ids = tensor(x), tensor(bias), tensor(ids, torch.long)
     old, adv, targets = tensor(old), tensor(adv), tensor(targets)
     adv = (adv-adv.mean()) / adv.std(unbiased=False).clamp_min(.03)
+    # Same reverse order as advantages. The sampled pre-tanh controls and
+    # plan must be the ones used by the worker, never a replanned trajectory.
+    moves = [row[7] for rows in paths for row in reversed(rows) if len(row) > 7]
+    active = 0
+    if moves:
+        if len(moves) != len(ids):
+            raise ValueError("Incomplete motor rollout")
+        samples, valid, motor_old, plans = map(tensor, zip(*moves))
+        active = int(valid.any(1).sum().item())
+        old = old + motor_old
     replay, labels, weight = teaching_examples(examples)
     if replay:
         replay_x, replay_y, replay_w = tensor(replay), tensor(labels, torch.long), tensor(weight)
     for _ in range(epochs):
-        out = model(x)
+        if moves:
+            out, means = model(x, ids, plans)
+            # One joint action per tactical decision. The Gaussian constants
+            # and tanh Jacobian cancel for the same sample in the PPO ratio.
+            motor_log = -.5*((((samples-means)/SIGMA)**2)*valid).sum(1)
+        else:
+            out, motor_log = model(x), 0.
         values = out[:, N]
         logits = out[:, :N]+bias
         logp = torch.log_softmax(logits, 1)
-        ratio = torch.exp(logp.gather(1, ids[:, None]).squeeze(1) - old)
+        log_ratio = logp.gather(1, ids[:, None]).squeeze(1) + motor_log - old
+        ratio = torch.exp(log_ratio)
         policy = -torch.min(ratio*adv, ratio.clamp(.82, 1.18)*adv).mean()
         critic = nn.functional.smooth_l1_loss(values, targets)
         entropy = -(logp.exp()*logp).sum(1).mean()
         loss = policy + .6*critic - .012*entropy
+        if moves:
+            loss = loss + .002*(means.square()*valid).mean()
         if replay:
             # Supervise raw preferences, not the role and feasibility constraints.
             replay_loss = nn.functional.cross_entropy(model(replay_x)[:, :N], replay_y, reduction="none")
@@ -131,7 +163,10 @@ def update(model, opt, paths, examples, epochs=4):
         nn.utils.clip_grad_norm_(model.parameters(), .75, error_if_nonfinite=True)
         opt.step()
     return dict(loss=round(loss.item(), 6), entropy=round(entropy.item(), 6),
-                valueLoss=round(critic.item(), 6), examples=len(ids), replayUsed=len(replay))
+                valueLoss=round(critic.item(), 6), examples=len(ids), replayUsed=len(replay),
+                executionSamples=active, executionRms=round(float(
+                    ((means.detach().square()*valid).sum()/valid.sum().clamp_min(1)).sqrt().item()), 6)
+                if moves else 0., clippedFraction=round(float(((ratio-1.).abs() > .18).float().mean().item()), 5))
 
 
 def retention(root, generation, index):

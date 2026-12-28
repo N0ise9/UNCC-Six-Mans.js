@@ -1,7 +1,7 @@
 """Short, uninterrupted RocketSim scrimmages. The policies never receive the start type."""
 from collections import Counter
 from dataclasses import replace
-from math import dist, hypot
+from math import atan2, cos, dist, hypot, sin
 from time import perf_counter
 
 import numpy as np
@@ -10,7 +10,11 @@ from academy_suite import ORDER
 from arena import Controls
 from controller import Controller
 from match_context import measure
-from match_policy import WIDTH, choose, goal_lane, read
+from match_execution import axes, draw
+import match_opponents
+from match_outcomes import EXTRA_COUNTS, Outcomes
+from match_plans import plan
+from match_policy import WIDTH, decide, goal_lane, read
 from neural_kickoff import kickoff_role
 from simulation import Simulation
 
@@ -19,7 +23,87 @@ STARTS = ("kickoff", "attack", "defend", "midfield", "loft", "transition")
 COUNTS = ("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touches",
           "shots", "saves", "boostPickups", "decisions", "actions", "chains", "openTouches",
           "teamPlays", "doubleCommits", "driveGoals", "longDecisions",
-          "controlTicks", "brakeRequests", "brakeTicks")
+          "controlTicks", "brakeRequests", "brakeTicks", "plansConsidered", "plannedDecisions",
+          "executionDecisions", "finishingStarts", "finishingShots", *EXTRA_COUNTS)
+
+
+FINISHES = ("cutback", "cross")
+
+
+def _steering_room(dx, dy, vx, vy, angle, speed):
+    """Minimum miss distance for coasting or accelerating straight ahead.
+
+    Keep a margin around the hitboxes for drag, ground friction and the
+    difference between this quick screen and RocketSim's actual acceleration.
+    """
+    fx, fy = cos(angle), sin(angle)
+    margin = float("inf")
+    for i in range(1, 41):
+        t = i/15.
+        x, y = dx+vx*t, dy+vy*t
+        along, across = x*fx+y*fy, y*fx-x*fy
+        coast = min(t, speed/525.)
+        drift = coast*(speed-262.5*coast)
+        burn = min(t, (2300.-speed)/1450.)
+        boost = burn*(speed+725.*burn)+2300.*(t-burn)
+        margin = min(margin, hypot(along-drift, across), hypot(along-boost, across))
+    return margin
+
+
+def finishing_start(sim, side, start):
+    """Live scrimmage after a loose ball or cross. No forced shots or touches."""
+    import RocketSim as rs
+    sim._begin(False)
+    rand = sim._random
+    d = 1-2*side
+    wing = rand.choice((-1, 1))
+    cross = start == "cross"
+    # Ball travels across the face of goal or back toward the attacker.
+    # It cannot score straight from the initial velocity.
+    x = wing*rand.uniform(630 if cross else 50, 1880)
+    y = rand.uniform(1880., 3150.)
+    vx = -wing*rand.uniform(550., 1260.) if cross else rand.uniform(-275., 275.)
+    vy = rand.uniform(-230., 0.)
+    sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(d*x, d*y, rs.RLConst.BALL_REST_Z),
+                                            vel=rs.Vec(d*vx, d*vy, rand.uniform(0, 510 if cross else 90))))
+
+    def place(slot, px, py, tx, ty, angle, speed):
+        yaw = atan2(d*(ty-py), d*(tx-px)) + angle
+        sim._cars[slot].set_state(rs.CarState(pos=rs.Vec(d*px, d*py, 17),
+                                  vel=rs.Vec(speed*cos(yaw), speed*sin(yaw), 0.),
+                                  rot_mat=rs.Angle(yaw=yaw).as_rot_mat(), boost=rand.uniform(5., 90.)))
+
+    # Vary approach angle, speed, space and goal coverage independently.
+    # Place additional cars in support and pressure roles clear of the shot.
+    gap = rand.uniform(550., 1320.)
+    tx = x + vx*gap/1650.
+    px = tx + x*gap/(5120.-y) + rand.uniform(-330., 330.)
+    speed = rand.uniform(360., 1230.)
+    # Choose a randomized heading which requires steering. Keep the best
+    # alternative as a bounded fallback on awkward incoming crosses.
+    bearing = atan2(gap, tx-px)
+    best = -1.
+    for _ in range(24):
+        angle = rand.choice((-1, 1))*rand.uniform(.12, .62)
+        room = _steering_room(x-px, gap, vx, vy, bearing+angle, speed)
+        if room > best:
+            best, turn = room, angle
+        if room > 238.:
+            break
+    place(side, px, y-gap, tx, y, turn, speed)
+    place(1-side, rand.uniform(-1150., 1150.), rand.uniform(4040., 4740.),
+          x, y, rand.uniform(-.6, .6), rand.uniform(120., 850.))
+    if len(sim._cars) >= 4:
+        place(side+2, -wing*rand.uniform(2000., 2800.), rand.uniform(0., 800.),
+              x, y, rand.uniform(-.5, .5), rand.uniform(450., 1350.))
+        place(3-side, wing*rand.uniform(2400., 3100.), y+rand.uniform(120., 500.),
+              x, y, rand.uniform(-.5, .5), rand.uniform(600., 1460.))
+    if len(sim._cars) == 6:
+        place(side+4, rand.uniform(-600., 600.), rand.uniform(-1620., -1170.),
+              x, y, rand.uniform(-.4, .4), rand.uniform(450., 1350.))
+        place(5-side, -wing*rand.uniform(1900., 2500.), rand.uniform(3450., 4100.),
+              -wing*650., 4650., rand.uniform(-.4, .4), rand.uniform(600., 1600.))
+    sim._observe()
 
 
 def reset(sim, start):
@@ -48,6 +132,7 @@ class Seat:
     def clear(self):
         self.motor.reset(same_game=True)
         self.previous = self.key = self.opening = None
+        self.adjustment = self.destination = None
         self.left = 0
         self.danger = self.was_kickoff = False
 
@@ -66,18 +151,34 @@ class Seat:
         if not locked and (self.left <= 0 or self.was_kickoff != f.kickoff or danger and not self.danger
                            or f.touched or (self.previous and dist(f.velocity, self.previous.velocity) > 1250)):
             obs = read(f, self.key, self.opening, self.previous, context=context)
-            i, lp, v = choose(self.weights, obs, self.rng)
-            if self.rng is not None:
-                self.rows.append([obs.state, obs.bias, i, lp, v, 0., 0])
-                measure(counts, context, f.time-self.play_start)
+            choice = plan(f, obs) if len(self.weights) == 9 else None
+            if choice is not None:
+                available = obs.bias > -100
+                obs.bias[available] += choice.bias[available]
+                counts["plansConsidered"] += choice.count
+                counts["plannedDecisions"] += int(choice.count > 0)
+            i, lp, v, hidden = decide(self.weights, obs, self.rng)
             self.key = ORDER[i]
+            move = None
+            if choice is not None:
+                self.destination = choice.target(self.key)
+                valid = axes(f, self.key)
+                self.adjustment, move = draw(self.weights, hidden, choice.features, i, valid, self.rng)
+                counts["executionDecisions"] += int(valid.any())
+            if self.rng is not None:
+                row = [obs.state, obs.bias, i, lp, v, 0., 0]
+                if move is not None:
+                    row.append(move)
+                self.rows.append(row)
+                measure(counts, context, f.time-self.play_start)
             self.left = 3 if danger or f.touched else 5
             self.previous = f
             counts["decisions"] += 1
             skills[self.key] += 1
         self.left -= 1
         self.was_kickoff, self.danger = f.kickoff, danger
-        return self.motor.act(f, self.key, observed=context)
+        return self.motor.act(f, self.key, observed=context, adjustment=self.adjustment,
+                              destination=self.destination)
 
     def credit(self, value):
         if self.rows:
@@ -167,9 +268,10 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
     rng = np.random.default_rng(seed) if training else None
     team = MatchTeam(home, weights, rng)
     if isinstance(opponent, str):
-        if opponent == "Nexto":
-            from neural_sparring import NextoTeam
-            them = NextoTeam(home/"sparring"/"nexto", sim, range(1-side, size*2, 2))
+        if match_opponents.is_nexto(opponent):
+            if not training and opponent != "Nexto":
+                raise ValueError("Evaluation requires full-strength Nexto")
+            them = match_opponents.opponent(opponent, home, sim, range(1-side, size*2, 2))
         else:
             them = Opponent(opponent)
     else:
@@ -190,14 +292,31 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
     counts = team.counts
     picked = Counter()
     sim._arena.set_boost_pickup_callback(_pickup, picked)
-    fresh, last_team_touch = True, None
+    fresh = True
+    contacts = {}
+
+    def original(slot, tick, bonus):
+        # Assign delayed touch outcomes directly to the action at impact.
+        # The current action must not get the same bonus a second time.
+        if training:
+            row, elapsed = contacts[slot, tick]
+            row[5] += .992**elapsed * bonus
+        counts["reward"] += bonus/size
+
     score = [0, 0]
     ticks = seconds*MOTOR_HZ
     for tick in range(ticks):
         if fresh:
-            reset(sim, start if tick == 0 else "kickoff")
+            if tick == 0 and start in FINISHES:
+                if not training:
+                    raise ValueError("Finishing starts are for practice only")
+                finishing_start(sim, side, start)
+                counts["finishingStarts"] += 1
+            else:
+                reset(sim, start if tick == 0 else "kickoff")
             sim.brake_slots = controlled
-            last_team_touch = None
+            outcomes = Outcomes(side)
+            contacts.clear()
         frames = [replace(sim.neural_frame(i, seconds-tick/MOTOR_HZ), scores=tuple(score))
                   for i in range(size*2)]
         ours = frames[side::2]
@@ -215,34 +334,19 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
         net = end.scores[side]-end.scores[1-side]
         score[0] += end.scores[0]
         score[1] += end.scores[1]
-        their_touch = any(a.touched for a in after[1-side::2])
-        if their_touch:
-            last_team_touch = None
+        bonus = outcomes.step(frames, after, [seat.key for seat in team.seats], tick,
+                              counts, original=original)
         shared = net*4. + (_potential(end) if not goal else 0.) - _potential(first)
         if tick == ticks-1:
             shared += 1.25*((score[side] > score[1-side]) - (score[side] < score[1-side]))
         commit = sum(dist(c.me.pos, first.ball)<730 and not c.me.demolished for c in ours) > 1
         counts["doubleCommits"] += int(commit)
         for i, (seat, f, a) in enumerate(zip(team.seats, ours, after[side::2], strict=True)):
-            delta = shared - .008*commit
-            if a.touched:
-                counts["touches"] += 1
-                counts["openTouches"] += int(not f.kickoff)
-                shot = not their_touch and (net > 0 or (goal_lane(a, side) and
-                        (not goal_lane(f, side) or (a.velocity[1]-f.velocity[1])*f.me.direction > 180)))
-                save = goal_lane(f, 1-side) and not goal_lane(a, 1-side) and net >= 0
-                counts["shots"] += int(shot)
-                counts["saves"] += int(save)
-                delta += .24*shot + .32*save + .07*max(-1., min(1., a.velocity[1]*f.me.direction/1200))
-                if not f.kickoff and not their_touch:
-                    if last_team_touch and tick-last_team_touch[0] <= 42:
-                        earlier, slot, key = last_team_touch
-                        if tick-earlier >= 3 and (slot != i or seat.key != key):
-                            counts["chains"] += 1
-                            counts["teamPlays"] += int(slot != i)
-                            if (a.ball[1]-f.ball[1])*f.me.direction > 0:
-                                delta += .045
-                    last_team_touch = (tick, i, seat.key)
+            delta = shared - .008*commit + bonus[i]
+            contacts.pop((i, tick-42), None)
+            if training and a.touched and seat.rows:
+                row = seat.rows[-1]
+                contacts[i, tick] = (row, row[6])
             if picked:
                 pickups = picked.get(sim._cars[2*i+side].id, 0)
                 counts["boostPickups"] += pickups
@@ -255,11 +359,11 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
                 delta -= .001
             seat.credit(delta)
             counts["reward"] += delta/size
-        if net > 0 and last_team_touch and tick-last_team_touch[0] < 90:
-            counts["driveGoals"] += 1
         fresh = goal
     ours, theirs = score[side], score[1-side]
     counts["goalsFor"], counts["goalsAgainst"] = ours, theirs
+    if counts["finishingStarts"]:
+        counts["finishingShots"] = counts["shots"]
     counts["games"] = 1
     counts["wins" if ours > theirs else "losses" if ours < theirs else "draws"] = 1
     return dict(counts=dict(counts), skills=dict(team.skills),

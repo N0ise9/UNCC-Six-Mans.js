@@ -109,7 +109,7 @@ class Awareness(unittest.TestCase):
                                     upgraded.state[new[0].weight]["exp_avg"]))
         self.assertNotIn(new.field.weight, upgraded.state)
         before, after = export(saved["model"]), export(frozen(new))
-        self.assertEqual((len(before), len(after)), (6, 7))
+        self.assertEqual((len(before), len(after)), (6, 9))
         f = scene()
         obs = read(f)
         self.assertEqual(choose(before, obs), choose(after, obs))

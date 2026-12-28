@@ -18,6 +18,7 @@ import numpy as np
 from academy_suite import ORDER
 from arena import Controls
 from match_context import Context
+from match_execution import _AIR, _FLIP, _HOLD, _PAD, _SAVE, _STOP, TIMING, BOOST, adjust, approach
 from neural_features import INPUTS, OBJECTIVES, V3_WIDTH, commands
 from neural_intercept import intercepts
 from neural_kickoff import kickoff_role
@@ -324,16 +325,6 @@ def _heading(turn, spin):
     return _clip(4.*turn-.31*spin)
 
 
-_HOLD = {"catch", "control", "ground_dribble", "bounce_dribble", "pacing"}
-_SAVE = {"save", "low_boost_save", "squishy_save", "backboard_clear", "corner_clear", "reaction"}
-_AIR = _SAVE | {"aerial", "fast_aerial", "air_control", "reverse_aerial", "air_roll_shot",
-                "air_dribble", "ground_air", "redirect", "backboard", "wall_shot",
-                "air_bump", "double_touch", "triple_touch", "quad_touch"}
-_STOP = {"positioning", "defense", "fake_challenge", "driving"}
-_PAD = {"boost", "boost_steal", "small_pads"}
-_FLIP = {"challenge", "power_shot", "flip_shot", "kickoff", "ground", "save"}
-
-
 def _close_contact(frame, hit):
     """At high closing speed avoid a one-sample skip past a reachable ball.
 
@@ -358,7 +349,7 @@ def _close_contact(frame, hit):
     return bx, by, max(93., frame.ball[2]+vz*t-325*t*t)
 
 
-def _target(frame, key, hit, role):
+def _target(frame, key, hit, role, destination=None):
     """Translate match intent into an approach point in native coordinates."""
     from neural_coordination import support_lane
     from neural_pressure import protection
@@ -378,6 +369,8 @@ def _target(frame, key, hit, role):
         t = min(.87, (700. if key == "fake_challenge" else 1800.) / max(1., depth))
         return x*(1.-t), y*(1.-t)-d*5120*t, 0.
     if key in _PAD:
+        if destination is not None:
+            return destination
         pads = [p for p in frame.pads if p[3] <= 0 and
                 (key != "small_pads" or not p[2]) and
                 (key != "boost_steal" or p[2] and d*p[1] > 0)]
@@ -398,7 +391,8 @@ def _target(frame, key, hit, role):
             sign = -1 if (ry-me.pos[1])*cos(me.yaw) > (rx-me.pos[0])*sin(me.yaw) else 1
             return (me.pos[0]+750*cos(me.yaw)-sign*880*sin(me.yaw),
                     me.pos[1]+750*sin(me.yaw)+sign*880*cos(me.yaw), 0.)
-    if key in _HOLD or key in ("challenge", "kickoff", "speed", "pathing", "car_control", "driving"):
+    if destination is None and (key in _HOLD or key in (
+            "challenge", "kickoff", "speed", "pathing", "car_control", "driving")):
         return x, y, z
 
     # Stage behind the ball while far away. Close to contact shrink the
@@ -413,6 +407,11 @@ def _target(frame, key, hit, role):
             gx, gy = (outlet.pos[i]+.5*outlet.vel[i] for i in range(2))
     gap = hypot(x-me.pos[0], y-me.pos[1])
     behind = min(70., gap*.24) if key in _SAVE else min(90., gap*.08)
+    if destination is not None:
+        gx, gy = destination[:2]
+        # Keep a lateral contact offset right up to the hit. A long
+        # approach allows more room to line up with a planned lane.
+        behind = min(145., 46.+.10*gap) if key not in _HOLD else min(55., gap*.1)
     offset = behind / max(1., hypot(gx-x, gy-y))
     return x-(gx-x)*offset, y-(gy-y)*offset, z
 
@@ -443,7 +442,7 @@ class Skills:
         else:
             self.history = Context()
         self.base = self.previous = Controls()
-        self.tracking = self.second_jump = None
+        self.tracking = self.second_jump = self.adjustment = None
         self.lag = deque(maxlen=3)
         self.kickoff = None
         self.leap = None
@@ -454,7 +453,7 @@ class Skills:
         # the motor applies its task flags. Advance exactly once per 15 Hz step.
         return self.history.observe(frame, self.previous)
 
-    def act(self, frame, key, target=None, *, observed=None):
+    def act(self, frame, key, target=None, *, observed=None, adjustment=None, destination=None):
         if key not in _INDEX:
             raise ValueError(f"Unknown Academy motor {key}")
         if frame.me.demolished:
@@ -484,8 +483,15 @@ class Skills:
         self.lag.append(x)
         w = self.rows[_INDEX[key]] if self.rows is not None else _certificate(self.root, key)
         self.tracking = None
-        self.base = self.previous = self._act(frame, key, target, x, w, race[frame.me.id], role)
+        self.adjustment = None if frame.kickoff else adjustment
+        self.base = self._act(frame, key, target, x, w, race[frame.me.id], role, destination)
+        self.previous = self._correct(frame, self.base)
         return self.previous
+
+    def _correct(self, frame, action):
+        if self.leap is not None:
+            return action
+        return adjust(frame, action, self.adjustment)
 
     def refine(self, frame):
         """Close the control loop without consuming another Academy observation."""
@@ -523,8 +529,8 @@ class Skills:
         if frame.touched and action.boost:
             action = Controls(action.throttle, action.steer, action.pitch, action.yaw, action.roll,
                               action.jump, False, action.handbrake)
-        self.previous = action
-        return action
+        self.previous = self._correct(frame, action)
+        return self.previous
 
     def _ground(self, frame, key, target, w, a):
         me, base = frame.me, self.base
@@ -568,7 +574,7 @@ class Skills:
                 return Controls(1., pitch=0. if lift else -1., jump=True)
         return Controls(1.)
 
-    def _act(self, frame, key, target, x, w, hit, role):
+    def _act(self, frame, key, target, x, w, hit, role, destination=None):
         me = frame.me
         if self.kickoff == 0:
             action = _opening(w, x)
@@ -576,7 +582,11 @@ class Skills:
                 return action
         a = _decode(_logits(w, np.concatenate((x, self.lag[0])))) if key != "driving" else Controls()
         if target is None:
-            target = _target(frame, key, hit, role)
+            target = _target(frame, key, hit, role, destination)
+            if self.adjustment is not None:
+                target = approach(frame, target, self.adjustment)
+        timing = self.adjustment[TIMING] if self.adjustment is not None else 0.
+        burn = self.adjustment[BOOST] if self.adjustment is not None else 0.
         self.tracking = frame, key, target, hit.time, a, w
         dz = target[2]-me.pos[2]
         ahead, side, spin = _aim(me, target)
@@ -621,11 +631,11 @@ class Skills:
             throttle = _clip(.5*a.throttle + (desired-forward)/450.)
         boost = (not self.kickoff and nose and throttle > .55 and me.boost > 0 and speed < 2220
                  and (not stopping or gap > 1800)
-                 and (gap > (950 if key in _HOLD else 480) or a.boost and gap > 230))
+                 and (gap > (950 if key in _HOLD else 480)-290*burn or a.boost and gap > 230-95*burn))
         slide = abs(turn) > 1.36 and speed > 690 and (a.handbrake or abs(turn) > 1.84)
         if not self.kickoff and nose:
-            lift = key in _AIR and dz > 200 and (dz < 510 or me.boost > 5) and hit.time < 1.15
-            flip = (key in _FLIP and 130 < gap < 225+max(0., forward)*.13 and dz < 175
+            lift = key in _AIR and dz > 200 and (dz < 510 or me.boost > 5) and hit.time < 1.15+.22*timing
+            flip = (key in _FLIP and 130 < gap < 225+max(0., forward)*.13+110*timing and dz < 175
                     and abs(side) < 57 and abs(spin) < 1.7)
             if lift or flip:
                 self.leap = frame.time, lift

@@ -22,11 +22,25 @@ function counts(row, keys) {
 
 function record(row) {
   const fields = ["games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touches",
-    "shots", "saves", "boostPickups", "decisions", "openTouches", "chains", "teamPlays", "longDecisions"];
+    "shots", "saves", "boostPickups", "decisions", "openTouches", "chains", "teamPlays", "longDecisions",
+    "kickoffShots", "retained", "giveaways", "completedPasses", "contestedTouches"];
   const stats = counts(row, fields);
   if (!stats.games || stats.wins + stats.losses + stats.draws !== stats.games) return null;
   if (bounded(row.decisionMs) && row.decisionMs >= 0) stats.decisionMs = row.decisionMs;
   return stats;
+}
+
+function ladderMetrics(row) {
+  if (!mode(row?.mode)) return;
+  const { tier, tiers, delayMs, games, fullGames, windowSize } = row;
+  const window = counts(row.window, ["games", "wins", "draws", "losses", "goalsFor", "goalsAgainst"]);
+  if (![tier, tiers, delayMs, games, fullGames, windowSize].every(count) || tier < 1 || tier > tiers ||
+      tiers !== 7 || delayMs !== Math.round(1000 * (tiers - tier) / 15) || fullGames > games ||
+      windowSize !== 24 || Object.keys(window).length !== 6 || window.games > windowSize ||
+      window.games > (delayMs ? games - fullGames : fullGames) ||
+      window.wins + window.draws + window.losses !== window.games) return;
+  // Keep individual scores and inactive modes in the trainer.
+  return { mode: row.mode, tier, tiers, delayMs, games, fullGames, windowSize, window };
 }
 
 export function matchSnapshot(row) {
@@ -39,14 +53,32 @@ export function matchSnapshot(row) {
     totals: counts(row.totals, ["games", "decisions", "fullGames"]) };
   if (count(row.approvedGeneration) && row.approvedGeneration <= m.generation)
     m.approvedGeneration = row.approvedGeneration;
+  if (count(row.executionBaseline) && row.executionBaseline <= m.generation)
+    m.executionBaseline = row.executionBaseline;
   if (count(row.stage) && row.stage >= 1 && row.stage <= 7) m.stage = row.stage;
   if (mode(row.mode)) m.mode = row.mode;
   if (typeof row.nexto === "boolean") m.nexto = row.nexto;
   if (bounded(row.stageProgress) && row.stageProgress >= 0 && row.stageProgress <= 1)
     m.stageProgress = row.stageProgress;
+  const ladder = ladderMetrics(row.ladder);
+  if (ladder) m.ladder = ladder;
+  const { executionSamples, examples, executionRms, clippedFraction } = row.optimizer ?? {};
+  if (count(examples) && examples > 0 && count(executionSamples) && executionSamples <= examples &&
+      [executionRms, clippedFraction].every(n => bounded(n) && n >= 0 && n <= 1)) {
+    m.optimizer = { executionSamples, examples, executionRms, clippedFraction };
+  }
   const metrics = record(row.training);
   if (metrics) {
     m.training = { ...metrics, skills: counts(row.training.skills, [...skillIds]) };
+    const { plansConsidered, plannedDecisions, executionDecisions } = row.training;
+    if (metrics.decisions > 0 && [plannedDecisions, executionDecisions].every(n => count(n) && n <= metrics.decisions) &&
+        count(plansConsidered) && plansConsidered >= plannedDecisions && !!plansConsidered === !!plannedDecisions) {
+      Object.assign(m.training, { plansConsidered, plannedDecisions, executionDecisions });
+    }
+    const { finishingStarts, finishingShots } = row.training;
+    if (count(finishingStarts) && finishingStarts <= metrics.games && count(finishingShots) && finishingShots <= metrics.shots) {
+      Object.assign(m.training, { finishingStarts, finishingShots });
+    }
     if (bounded(row.training.reward)) m.training.reward = row.training.reward;
     const { controlHz, motorHz, controlTicks, brakeRequests, brakeTicks } = row.training;
     if ([controlHz, motorHz, controlTicks, brakeRequests, brakeTicks].every(count) &&

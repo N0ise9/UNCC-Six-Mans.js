@@ -1,0 +1,184 @@
+"""Touch outcome boundaries independent of the policy and RocketSim clock."""
+from collections import Counter
+from math import pi
+from unittest import TestCase
+
+from arena import Car, Controls, Frame
+from match_outcomes import Outcomes
+
+
+def field(y, vy, *, touched=(), close=(), kickoff=False, scores=(0, 0), x=0., vx=0.):
+    ball, velocity = (x, y, 93.), (vx, vy, 0.)
+    cars = [Car(n, n % 2, (x, y-140, 17.) if n in close else (2200., 0., 17.),
+                velocity if n in close else (0., 0., 0.), 0., 20.) for n in range(6)]
+    return [Frame(0., c, tuple(o for o in cars if o != c), ball, velocity, scores,
+                  c.id in touched, kickoff) for c in cars]
+
+
+class TouchOutcomes(TestCase):
+    def setUp(self):
+        self.out = Outcomes(0)
+        self.counts = Counter()
+        self.credit = []
+
+    def play(self, before, after, tick=0, *, delay=False, keys=("pass", "drive", "shoot")):
+        def record(*args):
+            self.credit.append(args)
+        return self.out.step(before, after, keys, tick, self.counts, original=record if delay else None)
+
+    def test_kickoff_goal_cannot_be_an_open_shot_or_drive(self):
+        hit = field(80, 2700, touched=(0,))
+        self.assertEqual(self.play(field(0, 0, kickoff=True), hit), [0., 0., 0.])
+        self.assertEqual(self.play(hit, field(5220, 2500, scores=(1, 0)), 30), [0., 0., 0.])
+        self.assertEqual(self.counts, Counter(touches=1, kickoffShots=1))
+
+    def test_second_kickoff_collision_is_still_a_kickoff(self):
+        first = field(-40, -900, touched=(1,))
+        self.play(field(0, 0, kickoff=True), first)
+        clash = field(40, 2800, touched=(0,))
+        self.play(first, clash, 1)
+        self.play(clash, field(500, 2750), 4)
+        self.assertEqual(self.counts, Counter(touches=1, kickoffShots=1))
+
+    def test_rocketsim_scores_real_shots_once_and_separates_kickoff_goals(self):
+        import RocketSim as rs
+        from simulation import Simulation
+        # The 5070 shot crosses the plane on contact, scoring next window.
+        # 5100 scores immediately. The slow kickoff exceeds the forecast.
+        for y in (0, 2600, 5070, 5100):
+            with self.subTest(y=y):
+                sim = Simulation(31, 1, reference=True)
+                sim.reset("kickoff" if not y else "attack")
+                sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(0, y, 93)))
+                sim._cars[0].set_state(rs.CarState(
+                    pos=rs.Vec(0, y-160, 17), vel=rs.Vec(0, 1550, 0),
+                    rot_mat=rs.Angle(yaw=pi/2).as_rot_mat()))
+                sim._cars[1].set_state(rs.CarState(pos=rs.Vec(3000, 0, 17)))
+                sim._observe()
+                counts, out = Counter(), Outcomes(0)
+                commands = [Controls(), Controls()]
+                reward = 0.
+                for tick in range(55):
+                    before = [sim.frame(0), sim.frame(1)]
+                    goal = sim.step_neural(*commands, refine=lambda t, frames: commands)
+                    after = [sim.frame(0), sim.frame(1)]
+                    reward += out.step(before, after, ["shoot"], tick, counts)[0]
+                    if goal:
+                        break
+                self.assertTrue(goal)
+                self.assertEqual(counts["kickoffShots"], int(not y))
+                self.assertEqual(counts["shots"], int(bool(y)))
+                self.assertEqual(counts["driveGoals"], int(bool(y)))
+                self.assertEqual(reward, .24 if y else 0.)
+
+    def test_shot_needs_follow_through_and_credits_original_orange_car(self):
+        self.out = Outcomes(1)
+        hit = field(-2400, -1800, touched=(5,))
+        path = field(-2800, -1780)
+        self.play(field(-2350, 0, scores=(1, 2)), hit, 11)
+        self.assertFalse(self.counts["shots"])
+        self.assertEqual(self.play(hit, path, 15, delay=True), [0., 0., 0.])
+        self.play(path, field(-3200, -1760), 18, delay=True)
+        self.play(path, field(-5230, -1650, scores=(0, 1)), 35, delay=True)
+        self.assertEqual(self.credit, [(2, 11, .24)])
+        self.assertEqual(self.counts, Counter(touches=1, openTouches=1, shots=1, driveGoals=1))
+
+    def test_wide_rebound_and_graze_on_seeded_path_never_earn_shots(self):
+        hit = field(2600, 1800, touched=(2,))
+        self.play(field(2550, 0), hit)
+        wide = field(2700, 1750, vx=1300)
+        self.play(hit, wide, 1)
+        self.play(wide, field(3200, 1700), 6)
+        self.play(field(3400, 1700), field(3500, 1710, touched=(0,)), 8)
+        self.play(field(3500, 1710), field(4000, 1700), 13)
+        self.assertEqual(self.counts["shots"], 0)
+
+    def test_short_shot_confirmed_by_goal_and_state_cleared(self):
+        hit = field(5040, 1200, touched=(0,))
+        self.play(field(5010, 0), hit)
+        across = field(5140, 1190)
+        self.play(hit, across, 1)
+        self.assertEqual(self.play(across, field(5220, 1180, scores=(1, 0)), 2), [.24, 0., 0.])
+        self.play(field(5100, 1200), field(5220, 1190, scores=(1, 0)), 13)
+        self.assertEqual(self.counts["driveGoals"], 1)
+        self.assertEqual(self.counts["shots"], 1)
+
+    def test_rebound_into_goal_cancels_save(self):
+        incoming = field(-3760, -1600)
+        blocked = field(-3800, 1100, touched=(2,))
+        self.play(incoming, blocked)
+        self.assertFalse(self.counts["saves"])
+        self.play(blocked, field(-3700, -1500), 2)
+        self.play(field(-3700, -1500), field(-3300, 1200), 5)
+        self.assertFalse(self.counts["saves"])
+
+    def test_clean_save_and_opponent_intercept_are_distinct(self):
+        blocked = field(-3800, 1100, touched=(2,))
+        self.play(field(-3760, -1600), blocked)
+        safe = field(-3430, 1080)
+        self.assertEqual(self.play(blocked, safe, 5), [0., .32, 0.])
+        self.play(safe, field(-3440, -1200, touched=(1,)), 6)
+        self.assertEqual(self.counts["saves"], 1)
+        self.assertFalse(self.counts["giveaways"])
+
+    def test_contested_contact_breaks_possession_without_blame(self):
+        hit = field(900, 1500, touched=(0,))
+        self.play(field(850, 0), hit)
+        clash = field(2200, 2200, touched=(2, 3))
+        self.assertEqual(self.play(field(2150, 1400), clash, 12), [0., 0., 0.])
+        self.play(clash, field(3500, 2150), 20)
+        self.assertEqual(self.counts, Counter(touches=2, openTouches=2, contestedTouches=1))
+
+    def test_giveaway_penalizes_passer_once_and_never_credits_follow_up(self):
+        self.play(field(-1000, 100), field(-950, 1400, touched=(4,)), 5)
+        lost = field(-300, -400, touched=(1,), close=(1,))
+        self.play(field(-290, 1380), lost, 12, delay=True)
+        self.play(lost, field(-320, -400, touched=(1,), close=(1,)), 13, delay=True)
+        self.play(field(-550, -390), field(-590, 1200, touched=(2,)), 20, delay=True)
+        self.assertEqual(self.credit, [(2, 5, -.12)])
+        self.assertEqual(self.counts, Counter(touches=2, openTouches=2, giveaways=1))
+
+    def test_completed_pass_rewards_both_cars_at_the_correct_time(self):
+        self.play(field(-1000, 0), field(-920, 1400, touched=(4,)), 8)
+        received = field(-100, 850, touched=(2,), close=(2,))
+        r = self.play(field(-140, 1380), received, 17, delay=True)
+        self.assertEqual(r, [0., .045, 0.])
+        self.assertEqual(self.credit, [(2, 8, .055), (2, 8, .065)])
+        self.assertEqual(self.counts, Counter(touches=2, openTouches=2, chains=1,
+                                             retained=1, teamPlays=1, completedPasses=1))
+
+    def test_redirect_scoring_on_contact_also_credits_passer(self):
+        self.play(field(5100, 0, x=-1000), field(5100, 0, x=-920, vx=1400, touched=(0,)))
+        goal = field(5220, 2250, touched=(4,), scores=(1, 0))
+        r = self.play(field(5100, 0, x=-100, vx=1370), goal, 9, delay=True)
+        self.assertEqual(self.credit, [(0, 0, .055), (0, 0, .065)])
+        self.assertAlmostEqual(r[2], .24+.045)
+        self.assertEqual(self.counts["shots"], 1)
+        self.assertEqual(self.counts["driveGoals"], 1)
+
+    def test_long_direct_goal_does_not_reach_back_to_expired_credit(self):
+        self.play(field(-1000, 0), field(-930, 1500, touched=(2,)), 1)
+        self.play(field(5150, 1270), field(5220, 1270, scores=(1, 0)), 71, delay=True)
+        self.assertEqual(self.counts["shots"], 1)
+        self.assertEqual(self.counts["driveGoals"], 1)
+        self.assertFalse(self.credit)
+
+    def test_carry_and_noisy_contacts_cannot_farm_rewards(self):
+        prev = field(0, 0)
+        for n in range(35):
+            hit = field(60*max(n-10, 0), 900 if n > 10 else 0, touched=(0,), close=(0,))
+            self.play(prev, hit, n, delay=True)
+            if n <= 10:
+                self.assertFalse(self.credit)
+            prev = hit
+        self.assertEqual(self.credit, [(0, 0, .055)])
+        self.assertEqual(self.counts, Counter(touches=35, openTouches=35, retained=1))
+
+    def test_no_rewards_for_harmless_contacts_or_ambiguous_teammate_pile(self):
+        self.play(field(0, 0), field(0, 0, touched=(0,)))
+        for n in range(1, 9):
+            self.assertEqual(self.play(field(0, 0), field(0, 0, touched=(2*(n%3),)),
+                                       n*5), [0., 0., 0.])
+        self.play(field(2900, 0), field(2950, 1500, touched=(2, 4)), 55)
+        self.play(field(2950, 1500), field(3350, 1490), 60)
+        self.assertEqual(self.counts, Counter(touches=11, openTouches=11))

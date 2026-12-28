@@ -1443,12 +1443,19 @@ async function verify(firstVisit, skills) {
     window.matchLesson = { phase: "evaluating", active: true, stage: 1, stageName: "First touches", mode: 1,
       stageGoal: "Take possession quickly and finish the play.", stageProgress: .3, stageUpdates: 4,
       generation: 5, approvedGeneration: 0, workers: 12, device: "NVIDIA GeForce RTX 5070 Ti", updatedAt: new Date().toISOString(),
+      ladder: { mode: 1, tier: 2, tiers: 7, delayMs: 333, games: 35, fullGames: 7, windowSize: 24,
+        window: { games: 4, wins: 1, draws: 1, losses: 2, goalsFor: 2, goalsAgainst: 4 } },
+      executionBaseline: 2, optimizer: { executionSamples: 400, examples: 500, executionRms: .062, clippedFraction: .14 },
       training: { ...scrimmages, skills: { driving: 200, powerslide: 120 }, reward: .045,
+        plannedDecisions: 1850, plansConsidered: 7400, executionDecisions: 2960,
+        finishingStarts: 2, finishingShots: 3,
+        kickoffShots: 2, retained: 7, giveaways: 2, completedPasses: 0, contestedTouches: 4,
         controlHz: 120, motorHz: 15, controlTicks: 28800, brakeRequests: 120, brakeTicks: 30,
         observations: { inputs: 805, decisions: 500, allPads: 500, playerHistory: 400, projected: 450, longestHistorySeconds: 12.5 } },
       totals: { games: 240, decisions: 100200 }, retention: { skill: "driving", checked: 5, passed: 4 },
       replays: { available: 1435, used: 640, archiveUsed: 500, ssl: 120, elite: 380, pro: 0 },
-      benchmarks: ["Frozen G0", "Balanced", "Nexto"].map(opponent => ({ ...scrimmages, generation: 4, opponent, mode: 1 })),
+      benchmarks: ["Frozen G0", "Balanced", "Nexto"].map(opponent => ({ ...scrimmages, generation: 4, opponent, mode: 1,
+        ...(opponent === "Nexto" && { kickoffShots: 1 }) })),
       streak: 1, nexto: true, pairedReference: { ...scrimmages, generation: 0, testedAt: 4, mode: 1 },
       history: [1, 2, 3, 4].map(generation => ({ ...scrimmages, stage: 1, generation, mode: 1, goalsFor: generation * 2 })) };
     window.fastRevision++;
@@ -1456,13 +1463,28 @@ async function verify(firstVisit, skills) {
     await until(() => byId("aiTrainingState").textContent === "Benchmark in progress", "Match training activity missing");
     check(byId("aiStart").disabled && !byId("aiStop").disabled && byId("matchStageName").textContent === "First touches" &&
       byId("matchMode").textContent === "1v1" && byId("matchTotals").textContent.includes("Original baseline") &&
-      byId("matchForm").textContent.includes("6 wins") && byId("matchTrend").querySelectorAll(".bars i").length === 4 &&
+      byId("matchForm").textContent.includes("6 wins") && byId("matchTrend").querySelectorAll(".bars i").length === 2 &&
+      byId("matchTrend").textContent.includes("G3") &&
       byId("matchTests").textContent.includes("Frozen G0") && byId("matchTests").textContent.includes("Nexto") &&
       byId("matchTests").textContent.includes("same Nexto starts") && byId("matchProgress").textContent.includes("1 of 2") &&
       byId("matchSkills").textContent.includes("120") && byId("matchRetention").textContent.includes("4 of 5") &&
       byId("matchReplays").textContent.includes("500"), "Match evidence missing");
     layout();
     const form = byId("matchForm");
+    const ladder = byId("matchLadder"), choices = byId("matchChoices");
+    check(visible("matchPractice") && ladder.textContent.includes("Tier 2 of 7") && ladder.textContent.includes("333 ms") &&
+      ladder.textContent.includes("4 of 24 games") && ladder.textContent.includes("7 of 35 Nexto practice games") &&
+      !byId("matchTests").textContent.includes("333 ms"), "Practice difficulty leaked into the benchmark");
+    check(choices.textContent.includes("Weighed options50%") && choices.textContent.includes("Options per plan4") &&
+      choices.textContent.includes("Fine control80%") && choices.textContent.includes("Outside clip range14%") &&
+      choices.textContent.includes("Adjustment size0.062") && choices.textContent.includes("Fine control400"),
+      "Match plans and fine controls mixed up recent batches and the latest update");
+    check(form.textContent.includes("Open-play shots5") && form.textContent.includes("Kickoff shots2") &&
+      form.textContent.includes("3 of 5 open-play shots") && form.textContent.includes("Kept possession7") && form.textContent.includes("Giveaways2") &&
+      form.textContent.includes("Completed passes0") && form.textContent.includes("Contested touches4") &&
+      byId("matchTests").textContent.includes("1 kickoff shot") && byId("matchTests").textContent.includes("Earlier shots"),
+      "Open-play outcomes and legacy kickoff counts mixed together");
+    byId("matchOptimizer").open = true;
     check(form.textContent.includes("120 Hz") && form.textContent.includes("15 Hz") &&
       form.textContent.includes("Motor inference") && form.textContent.includes("25% active") &&
       form.textContent.includes("Brake on for 30 of 120 ticks"), "Missing motor and partial braking measurements");
@@ -1471,17 +1493,23 @@ async function verify(firstVisit, skills) {
       form.textContent.includes("Predicted ball path90%") && form.textContent.includes("450 of 500 decisions"),
       "Missing observation coverage or the wrong decision count");
     Object.assign(window.matchLesson.training, { brakeRequests: 0, brakeTicks: 0 });
+    Object.assign(window.matchLesson.ladder, { tier: 7, delayMs: 0 });
     window.matchLesson.training.observations.playerHistory = 0;
     window.fastRevision++;
     byId("refresh").click();
     await until(() => form.textContent.includes("No requests"), "Missing zero braking state");
     check(form.textContent.includes("Player tendencies0%"), "Zero player history coverage did not refresh");
+    check(byId("matchOptimizer").open && ladder.textContent.includes("Nexto plays at full strength") &&
+      !ladder.textContent.includes("333 ms"), "Practice details or full-strength tier failed to refresh");
     window.matchLesson.training = { ...scrimmages };
+    delete window.matchLesson.ladder;
+    delete window.matchLesson.optimizer;
     window.fastRevision++;
     byId("refresh").click();
     await until(() => !form.textContent.includes("Partial braking"), "Legacy match invented braking data");
     check(!form.textContent.includes("120 Hz"), "Legacy match retained a stale control rate");
     check(!form.textContent.includes("What Norm could see"), "Legacy match retained stale observation coverage");
+    check(!visible("matchPractice") && !form.textContent.includes("Open-play shots"), "Legacy match invented plans or new shot scoring");
     byId("academyView").click();
     check(!visible("matchPanel") && visible("roadmap") && visible("academy") && byId("roadmapProgress").textContent.includes("84 of 84") &&
       byId("aiStop").textContent === "Stop match training" && !byId("aiStop").disabled, "Academy archive changed the active trainer");

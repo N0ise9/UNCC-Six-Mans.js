@@ -119,6 +119,34 @@ class Motors(unittest.TestCase):
         falling = replace(f, me=replace(f.me, pos=(10., -200., 350.), roll=1., grounded=False))
         self.assertAlmostEqual(self.slot.act(falling, "recovery").roll, -.5, places=5)
 
+    def test_execution_axes_change_motor_and_do_not_accumulate(self):
+        from match_execution import AXES, AIM, STEER, PACE, TIMING, PITCH, YAW, ROLL
+        f = frame()
+        delta = [0.] * AXES
+        delta[STEER], delta[PACE] = .8, -.65
+        neutral = self.slot.act(f, "challenge")
+        active = self.slot.act(f, "challenge", adjustment=tuple(delta))
+        self.assertGreater(active.steer, neutral.steer)
+        self.assertLess(active.throttle, neutral.throttle)
+        for i in range(1, 8):
+            self.assertEqual(self.slot.refine(replace(f, time=i/120)), active)
+        delta[AIM] = .9
+        self.slot.act(f, "ground", adjustment=tuple(delta), destination=(650., 5120., 155.))
+        self.assertLess(self.slot.tracking[2][0], -50.)
+        delta = [0.] * AXES
+        close = replace(f, me=replace(f.me, pos=(0., -315., 17.)))
+        self.assertFalse(self.slot.act(close, "challenge").jump)
+        delta[TIMING] = .85
+        self.assertTrue(self.slot.act(close, "challenge", adjustment=tuple(delta)).jump)
+        self.slot.reset()
+        delta[PITCH], delta[YAW], delta[ROLL] = .35, -.25, .7
+        air = replace(f, me=replace(f.me, grounded=False, pos=(0., -500., 405.)))
+        base = self.slot.act(air, "recovery")
+        active = self.slot.act(air, "recovery", adjustment=tuple(delta))
+        self.assertGreater(active.pitch, base.pitch)
+        self.assertLess(active.yaw, base.yaw)
+        self.assertGreater(active.roll, base.roll)
+
     def test_feedback_corrects_steering_without_advancing_history(self):
         f = frame()
         original = self.slot.act(f, "ground")

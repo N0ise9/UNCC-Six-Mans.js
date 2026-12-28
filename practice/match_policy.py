@@ -271,20 +271,28 @@ def read(f, previous=None, opening=None, last=None, *, context=None):
     return Read(state, bias, role, danger, point, race)
 
 
-def predict(weights, obs):
+def infer(weights, obs):
     """CPU inference equivalent of the trainable two-layer actor and critic."""
     x = weights[0] @ obs.state[:BASE_WIDTH] + weights[1]
-    if len(weights) == 7:
+    if len(weights) >= 7:
         x += CONTEXT_SCALE * (weights[6] @ obs.state[BASE_WIDTH:])
     x = np.tanh(x)
     x = np.tanh(weights[2] @ x + weights[3])
     out = weights[4] @ x + weights[5]
-    return out[:N]+obs.bias, float(out[N])
+    return out[:N]+obs.bias, float(out[N]), x
+
+
+def predict(weights, obs):
+    return infer(weights, obs)[:2]
 
 
 def choose(weights, obs, rng=None):
-    logits, value = predict(weights, obs)
+    return decide(weights, obs, rng)[:3]
+
+
+def decide(weights, obs, rng=None):
+    logits, value, hidden = infer(weights, obs)
     probs = np.exp(logits - logits.max())
     probs /= probs.sum()
     i = int(np.argmax(probs)) if rng is None else int(rng.choice(N, p=probs))
-    return i, float(np.log(max(probs[i], 1e-20))), value
+    return i, float(np.log(max(probs[i], 1e-20))), value, hidden

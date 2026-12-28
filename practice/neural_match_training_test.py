@@ -12,7 +12,7 @@ import torch
 from arena import Car, Frame, Controls
 from match_learn import advantages, teaching_examples, export, frozen, network, update
 from match_policy import INDEX, WIDTH, N, goal_lane, choose, predict, read
-from match_rollout import play, summarize
+from match_rollout import FINISHES, play, summarize
 from match_train import Training, beats, describe, evaluate, initial, practice_jobs, progression, stage_test, trial
 
 
@@ -130,6 +130,16 @@ class Benchmarks(unittest.TestCase):
         progression(r, True)
         self.assertEqual(r["stage"], 2)
 
+    def test_finishing_starts_are_only_for_practice(self):
+        r = initial()
+        r.update(stage=4, generation=31)
+        describe(r)
+        jobs = practice_jobs(Path(), r, ["weights"], 12, True)
+        self.assertEqual({j[5] for j in jobs if j[5] in FINISHES}, set(FINISHES))
+        self.assertEqual(sum(j[5] in FINISHES for j in jobs), 2)
+        self.assertNotIn(jobs[0][5], FINISHES)
+        self.assertFalse(any(j[5] in FINISHES for j in trial(Path(), "candidate", "balanced", 1, 32, 16, 12, 0)))
+
     def test_promotion_uses_fresh_confirmation_and_paired_nexto_seeds(self):
         r = initial()
         r.update(generation=32, evaluations=1)
@@ -176,7 +186,11 @@ class Benchmarks(unittest.TestCase):
             self.assertEqual(fake.return_value.refine.call_count, 630)
             self.assertEqual(stats["decisions"], sum(map(len, game["trajectories"])))
             self.assertEqual(stats["games"], stats["wins"]+stats["draws"]+stats["losses"])
-            update(one.model, one.opt, game["trajectories"], [])
+            self.assertGreater(stats["plansConsidered"], stats["plannedDecisions"])
+            self.assertGreater(stats["executionDecisions"], 0)
+            learned = update(one.model, one.opt, game["trajectories"], [])
+            self.assertEqual(learned["executionSamples"], stats["executionDecisions"])
+            self.assertGreater(learned["executionRms"], 0.)
             one.report["generation"] = 3
             one.lessons.state["offset"] = 4
             one.save()
@@ -186,6 +200,9 @@ class Benchmarks(unittest.TestCase):
             self.assertEqual(two.lessons.state["offset"], 4)
             self.assertTrue(torch.equal(frozen(one.model)["0.weight"], frozen(two.model)["0.weight"]))
             self.assertTrue(two.opt.state)
+            self.assertTrue(torch.equal(one.model.execution.weight, two.model.execution.weight))
+            self.assertTrue(torch.equal(one.opt.state[one.model.execution.weight]["exp_avg"],
+                                        two.opt.state[two.model.execution.weight]["exp_avg"]))
             self.assertFalse(torch.equal(two.champion["0.weight"], frozen(two.model)["0.weight"]))
             self.assertFalse(play(home, w, "rush", 2, 0, "midfield", 7, 3, False)["trajectories"])
 

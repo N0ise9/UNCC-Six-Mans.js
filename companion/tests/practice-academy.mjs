@@ -990,6 +990,38 @@ test("match observation coverage reports only measured, bounded decisions", () =
   assert.equal(read(null).observations, undefined);
 });
 
+test("match telemetry keeps Nexto practice separate and drops private or inconsistent details", () => {
+  const window = { games: 3, wins: 2, draws: 1, losses: 0, goalsFor: 3, goalsAgainst: 1 };
+  const ladder = { mode: 1, tier: 2, tiers: 7, delayMs: 333, games: 20, fullGames: 4, windowSize: 24, window };
+  const optimizer = { executionSamples: 12, examples: 18, clippedFraction: .11, executionRms: .14 };
+  const training = { ...window, decisions: 100, plannedDecisions: 80, plansConsidered: 450, executionDecisions: 60,
+    shots: 4, kickoffShots: 0, finishingStarts: 2, finishingShots: 1, retained: 8, giveaways: 1, completedPasses: 0, contestedTouches: 5 };
+  const read = overrides => matchSnapshot({ version: 1, phase: "learning", pid: 72, updatedAt: new Date().toISOString(),
+    mode: 1, generation: 33, executionBaseline: 21, training, optimizer, ladder, ...overrides }).metrics;
+  const snapshot = read({ ladder: { ...ladder, modes: { private: "private" }, window: { ...window, private: true } },
+    optimizer: { ...optimizer, private: "private" },
+    benchmarks: [{ ...training, mode: 1, generation: 28, opponent: "Nexto" },
+      { ...window, mode: 1, generation: 20, opponent: "Nexto", shots: 6 }] });
+  assert.deepEqual(snapshot.ladder, ladder);
+  assert.deepEqual(snapshot.optimizer, optimizer);
+  assert.deepEqual(snapshot.training, { ...training, skills: {} });
+  assert.equal(snapshot.executionBaseline, 21);
+  assert.equal(snapshot.benchmarks[0].kickoffShots, 0);
+  assert.equal(snapshot.benchmarks[0].finishingStarts, undefined);
+  assert.equal(read({ training: { ...training, finishingShots: 6 } }).training.finishingShots, undefined);
+  assert.equal(snapshot.benchmarks[1].kickoffShots, undefined);
+  assert.equal(read({ executionBaseline: 34 }).executionBaseline, undefined);
+  for (const invalid of [{ fullGames: 21 }, { tier: 0 }, { delayMs: 0 }, { window: { ...window, draws: 5 } },
+    { window: { ...window, games: 25, wins: 24 } }, { games: 6 }, { window: null }])
+    assert.equal(read({ ladder: { ...ladder, ...invalid } }).ladder, undefined);
+  for (const invalid of [{ executionSamples: 19 }, { clippedFraction: 1.01 }, { executionRms: -1 }, { examples: NaN }])
+    assert.equal(read({ optimizer: { ...optimizer, ...invalid } }).optimizer, undefined);
+  for (const invalid of [{ plansConsidered: 10 }, { plannedDecisions: 101 }, { executionDecisions: 101 }])
+    assert.equal(read({ training: { ...training, ...invalid } }).training.plannedDecisions, undefined);
+  const zero = { ...window, decisions: 10, plansConsidered: 0, plannedDecisions: 0, executionDecisions: 0 };
+  assert.equal(read({ training: zero }).training.plannedDecisions, 0);
+});
+
 test("completed Academy unlocks match control without changing the Academy or resuming the old trainer", async t => {
   const { folder, academy, read, save, live } = setup(t);
   const match = path.join(folder, "match");
