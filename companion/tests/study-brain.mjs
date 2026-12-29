@@ -43,6 +43,16 @@ test("league traces preserve zero and reject impossible or mislabeled driver ide
   assert.equal(read("lan").sample, null);
 });
 
+test("the precision input layout follows the selected training or LAN driver", t => {
+  const { save, read } = home(t);
+  for (const source of ["training", "lan"]) {
+    for (const precision of [true, false, "yes"]) {
+      save({ ...trace(source), precision });
+      assert.equal(read(source).sample.precision, typeof precision === "boolean" ? precision : undefined);
+    }
+  }
+});
+
 test("each feed exposes only bounded, numerical observations and activations", t => {
   const { save, read } = home(t);
   for (const source of ["training", "lan"]) {

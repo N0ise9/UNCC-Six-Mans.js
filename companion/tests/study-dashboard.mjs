@@ -1616,7 +1616,10 @@ async function verify(firstVisit, skills) {
     byId("leagueModes").children[3].click();
     check(byId("leagueBreakdown").children.length===1&&byId("leagueBreakdown").textContent.includes("3v3")&&
       byId("leagueBreakdown").textContent.includes("32–52"),"League filter lost touch results");
-    check(!visible("leagueSignals")&&!visible("leagueRules"), "Old snapshots invented adaptive practice data");
+    check(!visible("leagueSignals")&&!visible("leagueRules")&&!visible("leagueLearning"), "Old snapshots invented adaptive practice data");
+    Object.assign(window.competitiveLesson,{precision:true,fineDecisions:567,exploration:.32,anchorWeight:.002,
+      explorationReason:"Exploring more approaches.",memory:{sequences:12,capacity:128,accepted:129,
+        byKind:{shot:2,save:3,aerial:2,recovery:4,challenge:1}}});
     const allocation = { self:40, champion:30, nexto:25, history:5 };
     const leagueObserved = { ticks:18000, possessionTicks:10, opposingPossessionTicks:90,
       touches:8, opposingTouches:12, challenges:8, challengeWins:4, kickoffs:10, kickoffWins:3,
@@ -1633,6 +1636,10 @@ async function verify(firstVisit, skills) {
     await until(()=>visible("leagueSignals")&&byId("leagueChanges")?.textContent.includes("Update 45"),
       "Allocation changes and practice measurements missing");
     const details = byId("leagueBreakdown"), signals = byId("leagueSignalTable");
+    const learning = byId("leagueLearning");
+    check(visible("leagueLearning")&&["30 Hz","567 extra decisions","0.32×","0.002","Exploring more approaches.",
+      "12 / 128","129 accepted","Aerials 2","Recoveries 4","Challenges 1"].every(text=>learning.textContent.includes(text)),
+      "League precision, exploration or memory missing");
     check(visible("leagueRules")&&details.textContent.includes("Nexto → Champion")&&details.textContent.includes("57.1%")&&
       details.textContent.includes("Giving Norm more contests.")&&details.textContent.includes("32.5%")&&
       details.textContent.includes("35%")&&byId("leagueSampleStatus").textContent.includes("in progress"),
@@ -2012,10 +2019,21 @@ async function verify(firstVisit, skills) {
       byId("brainRewardNote").textContent.includes("immediate") && !byId("brainHelp").textContent.includes("learner"),
       "Wrong league driver, opponent or reward timing");
     layout();
+    const inspect = i => {
+      const grid = byId("brainInputs"), rect = grid.getBoundingClientRect();
+      grid.onpointermove({clientX:rect.left+(i%42+.5)*rect.width/42, clientY:rect.top+(Math.floor(i/42)+.5)*rect.height/21});
+      return byId("brainInspect").textContent;
+    };
+    check(inspect(113).includes("Previous skill indicator"),"Legacy Brain layout unexpectedly changed");
     training.leagueUpdate = 68;
+    training.precision = true;
     training.generation = 191;
     byId("refresh").click();
     await until(() => byId("brainGeneration").textContent === "League update 68", "Brain missed the newer GPU trace");
+    for(const [i,text] of [[113,"Ball velocity change X"],[118,"Ball spin change Z"],[119,"Ball bearing"],
+      [124,"Relative ball velocity"],[125,"Teammate 1"],[174,"Rival 3"],[175,"2s trend"],[192,"Rival pressure"],
+      [193,"Mid-step decision"],[196,"Car velocity change"],[197,"Match state"]])
+      check(inspect(i).includes(text),"Wrong precision input label at "+i);
     byId("brainLan").click();
     await until(() => visible("brainScene") && byId("brainRival").textContent.includes("on LAN"), "League blocked LAN traces");
     check(!visible("brainRewardBox") && !byId("brainGeneration").textContent.includes("League") &&

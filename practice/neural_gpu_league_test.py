@@ -198,6 +198,12 @@ class Native(TestCase):
                 self.assertEqual(int(game.learners[seat]), 2*mode*field+side*mode)
                 self.assertEqual(len(packet["frames"]), 8)
                 b = league.graphs[mode].batch
+                self.assertTrue(packet["precision"])
+                self.assertGreater(result["fineDecisions"], 0)
+                self.assertEqual(result["fineDecisions"], int(b.mid_active.sum()))
+                self.assertFalse((b.mid_active & (~b.policy | ~b.learner)).any())
+                self.assertTrue((b.mid_x[..., 193] == 1.).all())
+                torch.testing.assert_close(b.mid_x[..., -17:-9], b.executed)
                 for frame in packet["frames"]:
                     tick = frame["tick"]
                     self.assertEqual(frame["cars"][0][0], side)

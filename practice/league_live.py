@@ -28,7 +28,7 @@ def _array(t):
     return t.copy() if isinstance(t, np.ndarray) else t.detach().cpu().numpy().copy()
 
 
-def _actor(arrays):
+def _actor(arrays, precision=False):
     weights = tuple(arrays[:len(SHAPES)])
     _validate(weights)
     if len(arrays) != len(SHAPES) + MOVE_ARRAYS:
@@ -36,7 +36,7 @@ def _actor(arrays):
     moves = _moves(arrays[len(SHAPES):])
     for w in weights:
         w.flags.writeable = False
-    return Direct(weights, moves)
+    return Direct(weights, moves, precision=precision)
 
 
 def publish(folder, snapshot, generation, academy):
@@ -49,7 +49,10 @@ def publish(folder, snapshot, generation, academy):
         raise ValueError("Invalid league champion metadata")
     arrays = [_array(snapshot["model"][k]) for k in LAYERS] + [_array(v) for v in snapshot["moves"]]
     _actor(arrays)
-    header = np.asarray((1, *metadata), np.int64)
+    fast = snapshot.get("precision", False)
+    if type(fast) is not bool:
+        raise ValueError("Invalid champion control cadence")
+    header = np.asarray((2 if fast else 1, *metadata), np.int64)
     digest = np.frombuffer(sha256((folder/"champion.pt").read_bytes()).digest(), np.uint8)
     handle = tempfile.NamedTemporaryFile(dir=folder, delete=False)
     temporary = Path(handle.name)
@@ -71,7 +74,7 @@ def load(home, generation):
     try:
         with np.load(BytesIO((folder/FILE).read_bytes()), allow_pickle=False) as archive:
             header, digest = archive["header"], archive["digest"]
-            if (header.dtype != np.int64 or header.shape != (6,) or header[0] != 1
+            if (header.dtype != np.int64 or header.shape != (6,) or header[0] not in (1, 2)
                     or (header < 0).any() or header[5] != N or header[1] > generation
                     or int(header[1])+int(header[2]) >= 2**63 or digest.dtype != np.uint8
                     or digest.shape != (32,) or len(archive.files) != len(SHAPES)+MOVE_ARRAYS+2):
@@ -82,7 +85,7 @@ def load(home, generation):
         motors = Skills(home/"academy", export=home/"match/skills").rows
         if header[3] != motors["run"][0] or header[4] != motors["generation"][-1]:
             raise ValueError("League champion and Academy do not match")
-        return int(header[1]), int(header[2]), _actor(arrays)
+        return int(header[1]), int(header[2]), _actor(arrays, precision=bool(header[0] == 2))
     except (OSError, KeyError, IndexError, TypeError, AttributeError, BadZipFile, EOFError, OverflowError) as exc:
         raise ValueError("League champion unavailable") from exc
 

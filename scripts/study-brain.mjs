@@ -47,6 +47,7 @@ function project(row, source) {
     frames.push(sample);
   }
   return { version, source, driver, generation, updated, rival, side, mode, frames,
+    ...(typeof row.precision === "boolean" ? { precision: row.precision } : {}),
     ...(league === undefined ? {} : { leagueUpdate: league }) };
 }
 

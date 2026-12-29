@@ -145,6 +145,7 @@ namespace
     }
 
     // Contiguous cars, balls, pads, scores, touches and final throttle.
+    template <bool midpoint = false>
     __global__ void read_state(DeviceView view, int n, int c, Driver *drivers,
                                float *dst, bool initial, const uint8_t *reset, float *touch_tick)
     {
@@ -165,7 +166,7 @@ namespace
         row[16] = car.is_on_ground;
         row[17] = car.HasFlipOrJump();
         row[18] = car.is_demoed;
-        if (initial || reset || car.is_demoed)
+        if (!midpoint && (initial || reset || car.is_demoed))
             drivers[i].brake = 0.f;
         float *balls = dst + n * c * 19;
         float *pads = balls + n * 9;
@@ -173,14 +174,19 @@ namespace
         float *touches = scores + n * 2;
         float *executed = touches + n * c;
         executed[i] = initial || reset ? 0.f : drivers[i].pedal;
-        if (initial || reset)
-            drivers[i] = Driver{~0ULL, 0.f, 0.f, 0};
-        else
-            drivers[i].observe(car.ball_hit_info, ticks);
-        touches[i] = drivers[i].first_tick != 0;
+        // A midpoint is a read-only sample. The next drive kernel observes
+        // the same tick-4 contact and keeps the first touch across both halves.
+        Driver sample = initial || reset ? Driver{~0ULL, 0.f, 0.f, 0} : drivers[i];
+        if (!initial && !reset)
+            sample.observe(car.ball_hit_info, midpoint ? ticks / 2 : ticks);
+        touches[i] = sample.first_tick != 0;
         if (touch_tick)
-            touch_tick[i] = drivers[i].first_tick;
-        drivers[i].first_tick = 0;
+            touch_tick[i] = sample.first_tick;
+        if (!midpoint)
+        {
+            sample.first_tick = 0;
+            drivers[i] = sample;
+        }
         if (i % c)
             return;
         auto &ball = view.ball_states[env];
@@ -267,18 +273,32 @@ API norm_bind_touch_tick(Fields *f, float *touch_tick)
     return nullptr;
 }
 
-API norm_step(Fields *f, float *dst, const float *inputs, cudaStream_t stream)
+static const char *advance(Fields *f, float *dst, const float *inputs, cudaStream_t stream, int start, int end)
 {
     return guard([&]
                  {
         int total = f->cars * f->count;
         int blocks = (total+127) / 128;
-        for (int t = 0; t < ticks; ++t) {
+        for (int t = start; t < end; ++t) {
             drive<<<blocks,128,0,stream>>>(total, f->sim.device_view(), inputs, f->drivers.ptr, f->controls.ptr, t);
             f->sim.step_with_device_controls(f->controls.ptr, 1, total, stream);
         }
-        read_state<<<blocks,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
-            f->drivers.ptr, dst, false, nullptr, f->touch_tick); });
+        if (end == ticks)
+            read_state<<<blocks,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
+                f->drivers.ptr, dst, false, nullptr, f->touch_tick);
+        else
+            read_state<true><<<blocks,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
+                f->drivers.ptr, dst, false, nullptr, f->touch_tick); });
+}
+
+API norm_step(Fields *f, float *dst, const float *inputs, cudaStream_t stream)
+{
+    return advance(f, dst, inputs, stream, 0, ticks);
+}
+
+API norm_half_step(Fields *f, float *dst, const float *inputs, int second, cudaStream_t stream)
+{
+    return advance(f, dst, inputs, stream, second ? ticks / 2 : 0, second ? ticks : ticks / 2);
 }
 
 // One host call between rollouts. All supplied poses are fresh grounded

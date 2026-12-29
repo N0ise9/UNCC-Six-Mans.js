@@ -85,7 +85,7 @@ class Trace:
                 read=[round(float(cars[me, 15]), 1), round(hypot(*cars[me, 3:6])),
                       round(float(y[21])*3, 3), round(float(y[21])*3+float(y[25])*4, 3),
                       int(y[27]), int(y[13]), round(float(y[26])*2)]))
-        return dict(version=1, source="training", driver="autonomous", updated=round(time()*1000),
+        return dict(version=1, source="training", precision=True, driver="autonomous", updated=round(time()*1000),
                     generation=self.base+self.update, leagueUpdate=self.update, rival="Nexto",
                     side=side, mode=size, frames=frames)
 

@@ -12,6 +12,7 @@ from time import monotonic
 
 from competitive_checks import driver, freeze
 from competitive_train import _restore, _state
+import league_exploration
 from league_schedule import Schedule
 from policy import HOME, save_snapshot
 from run import academy_complete, exclusive
@@ -139,6 +140,27 @@ class Training:
         if not self.history:
             self.history.append(self.champion)
         self.pick_history(0)
+        self.prepare_controls()
+
+    def prepare_controls(self):
+        """Upgrade only the mutable learner. Every snapshot owns its cadence."""
+        import torch
+        r = self.report
+        if type(r.get("precision", False)) is not bool:
+            raise ValueError("Invalid learner control cadence")
+        if not r.get("precision"):
+            # These columns formerly represented a permanently empty skill
+            # mask. Their random initial values must have no effect at import.
+            weight = self.model.model[0].weight
+            with torch.no_grad():
+                weight[:, 113:197].zero_()
+                for buf in self.model.optimizer.state.get(weight, {}).values():
+                    if torch.is_tensor(buf) and buf.shape == weight.shape:
+                        buf[:, 113:197].zero_()
+            r.update(precision=True, precisionSince=r["updates"], fineDecisions=0)
+        self.model.precision = True
+        r["memory"] = self.model.memory.report()
+        league_exploration.initialize(r)
 
     def pick_history(self, index):
         self.index = index % len(self.history)
@@ -169,6 +191,7 @@ class Training:
                     not r["championUpdate"] < result["candidateUpdate"] <= r["updates"]):
                 raise ValueError("League assessment belongs to a different update")
             driver(self.test["candidate"])
+        self.prepare_controls()
 
     def open(self):
         import torch
@@ -182,7 +205,8 @@ class Training:
         from neural_sparring import available
 
         torch.set_num_threads(1)
-        if not (torch.cuda.is_available() and LIBRARY.is_file() and hasattr(_load(), "norm_load_device")):
+        if not (torch.cuda.is_available() and LIBRARY.is_file() and hasattr(_load(), "norm_load_device")
+                and hasattr(_load(), "norm_half_step")):
             raise RuntimeError("The league requires CUDA and the current GPU simulator")
         if (not academy_complete(json.loads((self.home / "academy/status.json").read_bytes())) or
                 not available(self.home / "sparring/nexto")):
@@ -220,7 +244,7 @@ class Training:
         from academy_train import save
         save(path, dict(generation=self.report["parentGeneration"], academy=self.report["academy"],
                         leagueUpdate=snapshot["update"], foundation=self.foundation,
-                        model=snapshot["model"], moves=snapshot["moves"]))
+                        model=snapshot["model"], moves=snapshot["moves"], precision=snapshot.get("precision", False)))
 
     def export_champion(self):
         from league_live import publish
@@ -251,6 +275,7 @@ class Training:
             self.champion = tested
             r["championUpdate"] = tested["update"]
             r["promotions"] += 1
+            league_exploration.initialize(r, reset=True)
         else:
             self.history.append(tested)
         # Keep a diverse, bounded pool on disk. Every champion is archived.
@@ -293,8 +318,13 @@ class Training:
             r["workers"] = available_workers(self.pool, _lan_playing(self.home))
             self.examiner.schedule(self.test, r["workers"])
         mode = 1+r["waves"] % 3
+        self.gpu.exploration = r["exploration"]
+        self.gpu.actor.anchor_weight = r["anchorWeight"]
         result = self.gpu.train(self.model, mode, r["updates"])
         record(r, result)
+        r["fineDecisions"] += result.get("fineDecisions", 0)
+        r["memory"] = self.model.memory.report()
+        league_exploration.observe(r, result)
         self.schedule.observe(result)
         if result["updates"]:
             self.model.steps += 1

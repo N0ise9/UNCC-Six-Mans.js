@@ -7,7 +7,9 @@ import torch
 
 from simulation import write_field
 
-LIBRARY = Path(__file__).resolve().parent / ".local/rgbuild/norm_gpu.dll"
+LIBRARY = Path(__file__).resolve().parent / ".local/rgbuild/norm_gpu_v2.dll"
+if not LIBRARY.is_file():
+    LIBRARY = LIBRARY.with_name("norm_gpu.dll")
 
 
 def _load():
@@ -17,6 +19,9 @@ def _load():
     ptr = ct.c_void_p
     dll.norm_create.argtypes = (ct.POINTER(ptr), ct.c_char_p, ct.c_int, ct.c_int, ct.c_uint64, ptr, ptr)
     dll.norm_step.argtypes = (ptr,) * 4
+    if hasattr(dll, "norm_half_step"):
+        dll.norm_half_step.argtypes = (ptr, ptr, ptr, ct.c_int, ptr)
+        dll.norm_half_step.restype = ct.c_char_p
     dll.norm_reset.argtypes = (ptr,) * 5
     if hasattr(dll, "norm_load"):
         dll.norm_load.argtypes = (ptr, ptr, ptr, ct.c_uint64, ptr)
@@ -59,6 +64,7 @@ class Fields:
         self.touch_tick = torch.zeros_like(self.touched) if hasattr(self.dll, "norm_bind_touch_tick") else None
         self._probe = None
         self._screen = None
+        self._midpoint = False
         self.handle = ct.c_void_p()
         with TemporaryDirectory() as tmp:
             mesh = write_field(tmp)
@@ -77,17 +83,39 @@ class Fields:
 
     def step(self, controls):
         """Advance eight 120 Hz ticks. Read the views before issuing a restart."""
+        self._require_boundary()
         ptr = self._pointer(controls, torch.float32, (self.n, self.c, 8))
         _check(self.dll.norm_step(self.handle, self._buffer.data_ptr(), ptr, self.stream.cuda_stream))
 
+    def _require_boundary(self):
+        if self._midpoint:
+            raise RuntimeError("Finish the second half of the control interval first")
+
+    def half_step(self, controls, second: bool):
+        """Advance four physics ticks. Pair False then True, including in a graph.
+
+        Read the midpoint before issuing the second command. The final views
+        retain touches and first-contact timing across all eight ticks.
+        """
+        if not hasattr(self.dll, "norm_half_step"):
+            raise RuntimeError("Rebuild the GPU simulator for four-tick controls")
+        if type(second) is not bool or second != self._midpoint:
+            raise ValueError("Use half_step(..., False) then half_step(..., True)")
+        ptr = self._pointer(controls, torch.float32, (self.n, self.c, 8))
+        _check(self.dll.norm_half_step(self.handle, self._buffer.data_ptr(), ptr,
+                                       second, self.stream.cuda_stream))
+        self._midpoint = not second
+
     def reset(self, commands, seeds):
         """0 continues, 1 restarts after a goal, 2 starts a new match."""
+        self._require_boundary()
         ptr = self._pointer(commands, torch.uint8, (self.n,))
         keys = self._pointer(seeds, torch.int64, (self.n,))
         _check(self.dll.norm_reset(self.handle, self._buffer.data_ptr(), ptr, keys, self.stream.cuda_stream))
 
     def load(self, starts, seed):
         """Replace all arenas from fresh, grounded CPU starts between CUDA graph replays."""
+        self._require_boundary()
         if not self.handle or torch.cuda.current_stream() != self.stream:
             raise RuntimeError("Use open fields on their creating CUDA stream")
         if not hasattr(self.dll, "norm_load"):
@@ -103,6 +131,7 @@ class Fields:
 
     def load_device(self, starts, seed):
         """Install generated GPU starts on this stream without a host round trip."""
+        self._require_boundary()
         if not hasattr(self.dll, "norm_load_device"):
             raise RuntimeError("Rebuild the GPU simulator for device-generated starts")
         if type(seed) is not int or seed < 0 or not torch.is_tensor(starts):

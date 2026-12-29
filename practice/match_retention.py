@@ -10,11 +10,14 @@ from arena import Controls
 from match_policy import BASE_WIDTH, N
 
 
-LIMIT = 64
+LIMIT = 128
 LENGTH = 8       # one proposal lasts just over half a second at 15 Hz
 LEAD = 3         # include the approach, not just the last car-ball contact
 FOLLOW = 42      # same delayed attribution horizon as match_outcomes
-QUALITY = {"save": 1.4, "shot": 1.35, "pass": 1.15, "control": .9, "pressure": .7}
+EVENTS = {"save": 1.4, "shot": 1.35, "pass": 1.15, "control": .9, "pressure": .7}
+# These additional outcomes require telemetry from both sides of a live
+# practice play. An event name in an imported game is insufficient evidence.
+QUALITY = {**EVENTS, "aerial": 1.25, "challenge": 1.1, "recovery": .95}
 FAILURES = ("giveaway", "ownGoal", "conceded")
 SOURCES = ("assisted", "autonomous", "teacher")
 CHECKS = 4
@@ -157,7 +160,7 @@ def _windows(game, width):
     # One shot can also win a challenge. Keep the strongest verified label.
     used = set()
     for tick, seat, kind in sorted(events, key=lambda e: -QUALITY.get(e[2], 0.)):
-        if kind not in QUALITY or not isinstance(seat, int) or not 0 <= seat < len(paths):
+        if kind not in EVENTS or not isinstance(seat, int) or not 0 <= seat < len(paths):
             continue
         end = tick-offset
         path = paths[seat]

@@ -224,21 +224,27 @@ function kickoffTests(test, foundation, generation, autonomous) {
   return result;
 }
 
-function retainedControls(row, generation, decisions) {
+export function retainedMemory(row, generation) {
   if (!row) return;
   const { sequences, capacity, labels, accepted, strength, streak, assessedAt } = row;
-  if (!count(sequences) || capacity !== 64 || sequences > capacity || labels !== 8 * sequences ||
+  if (!count(sequences) || ![64, 128].includes(capacity) || sequences > capacity || labels !== 8 * sequences ||
       !count(accepted) || accepted < sequences || !count(streak) || streak > 4 || strength !== 1 - streak / 4 ||
       !count(assessedAt) || assessedAt > generation) return;
   const result = { sequences, capacity, labels, accepted, strength, streak, assessedAt };
   // The checkpoint contains observations and control sequences. Expose only
   // counts for known categories, including sparse groups in a new bank.
-  for (const [key, names] of [["byKind", ["shot", "save", "pass", "control", "pressure"]],
+  for (const [key, names] of [["byKind", ["shot", "save", "pass", "control", "pressure", "aerial", "challenge", "recovery"]],
     ["bySource", ["autonomous", "assisted", "teacher"]]]) {
     const groups = counts(row[key], names);
     if (Object.values(groups).reduce((n, value) => n + value, 0) !== sequences) return;
     result[key] = groups;
   }
+  return result;
+}
+
+function retainedControls(row, generation, decisions) {
+  const result = retainedMemory(row, generation);
+  if (!result) return;
   const keys = ["launches", "offered", "chosen", "runUps", "openPlay", "decisions", "interrupted"];
   const usage = counts(row, keys);
   const academy = row.academy ?? 0;

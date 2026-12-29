@@ -708,6 +708,10 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueReport .row+p{margin:6px 0 10px}
 #leagueReport .inline{gap:5px 12px}
 #leagueReport .leagueMeta{margin-top:12px}
+#leagueLearning{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
+#leagueLearning dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px;margin:0}
+#leagueLearning dd{font-size:17px;font-weight:650;overflow-wrap:anywhere}
+#leagueLearning p{margin:6px 0 0}
 #leaguePracticeNotes{margin:12px 0 0}
 .leagueMix{display:flex;height:6px;gap:2px;border-radius:4px;overflow:hidden;margin:12px 0 6px}
 .leagueMix i,.leagueName:before{background:var(--rival)}
@@ -1179,6 +1183,7 @@ footer{margin:20px 3px;max-width:1030px}
           <div class="row"><h2>Full matches on the GPU</h2><span id="leagueDevice" class="tag"></span></div>
           <dl class="metrics" id="leagueMetrics"></dl>
           <div id="leagueMeta" class="inline leagueMeta"></div>
+          <div id="leagueLearning" hidden></div>
         </section>
         <section class="block">
           <div class="row">
@@ -1324,7 +1329,7 @@ footer{margin:20px 3px;max-width:1030px}
           <summary>How to read the brain</summary>
           <p>Each square shows one neural input or activation. Brighter colors mean a larger magnitude. Purple is negative and mint is positive. The display rounds to hundredths and clips at ±1. Signed values don't measure importance or explain intent.</p>
           <p>The model predicts a discounted total of future rewards. This estimate can be negative and does not give a win probability. <span id="brainRewardNote"></span></p>
-          <p>The model chooses new commands 15 times a second. White marks show the model's center for each axis before exploration. Button percentages are the model's chances of pressing each button. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
+          <p>The model makes 15 main decisions per second. <span id="brainPrecisionNote" hidden>Between main decisions, the driver can adjust direct controls once. Those adjustments are not shown in this view. </span> White marks show the model's center for each axis before exploration. Button percentages are the model's chances of pressing each button. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
           <p>Norm attacks to the right. The dashed path projects up to three seconds without another touch. The time estimates assume the ball stays on this path. A new hit changes the forecast.</p>
         </details>
       </div>
@@ -5195,10 +5200,12 @@ footer{margin:20px 3px;max-width:1030px}
       show('brainAge',!sample?'':lan&&ms<1000?ms+' ms ago':ms<60000?Math.floor(ms/1000)+'s ago':date(sample.updated));
       show('brainHelp',offline?'The study watcher is unavailable. Reopen the dashboard from the practice launcher.':
         lan?(!sample||old?'Waiting for Norm in a balanced, bot-only LAN match.':
-          'One Norm in a bot-only match. Up to 15 decisions per second. Pause to review recent inputs.'):
+          'One Norm in a bot-only match. '+(sample.precision?'The feed shows up to 15 main decisions per second. Direct controls can update at 30 Hz.':
+            'Up to 15 decisions per second. Pause to review recent inputs.')):
         gpu?(league&&(!league.running||league.stopping)?'Start or resume the Autonomous League for new decisions against Nexto.':
           !sample||old?'Waiting for a new sample from a GPU league game against Nexto.':
-          'Follow one car against Nexto. Each clip finishes before the newest available clip plays. Pause to inspect a decision and its immediate team reward.'):
+          'Follow one car against Nexto. '+(sample.precision?'The clip samples main decisions. Direct controls can update at 30 Hz. ':
+            '')+'Each clip finishes before the newest available clip plays. Pause to inspect a decision and its immediate team reward.'):
         !sample||old?'Waiting for the next Autonomous update. The first sample can take a full training cycle.':
           'One Autonomous car in a full simulation. Each new update brings the latest decisions and their rewards.');
       $('brainPause').textContent=paused?'Resume':'Pause';
@@ -5227,6 +5234,16 @@ footer{margin:20px 3px;max-width:1030px}
         if(i<32)return fields[i];
         if(i<97)return group(32,13,seats)+' · '+['Present','Offset X','Offset Y','Height','Velocity X','Velocity Y','Vertical speed','Heading X','Heading Y','Boost','Grounded','Demolished','Time to ball'][(i-32)%13];
         if(i<113)return 'Nearby boost pad '+(1+Math.floor((i-97)/4));
+        if(sample.precision&&i<197){
+          if(i<119)return (i<116?'Ball velocity change ':'Ball spin change ')+'XYZ'[(i-113)%3];
+          if(i<125)return (i<122?'Ball bearing':'Relative ball velocity')+' · '+['Forward','Right','Up'][(i-119)%3];
+          if(i<175)return group(125,10,seats)+' · '+['Ball bearing right','Ball bearing up','Turning toward ball',
+            'Time to closest ball approach','Projected ball miss right','Projected ball miss up','Closing speed toward Norm',
+            'Facing Norm','Time to nearest pass by Norm','Projected proximity to Norm'][(i-125)%10];
+          if(i<193)return group(175,9,['2s trend','30s trend'])+' · '+['Evidence weight','Ball upfield position',
+            'High ball','Fast ball','Norm near control','Team near control','Rivals near control','Team pressure','Rival pressure'][(i-175)%9];
+          return i===193?'Mid-step decision':'Car velocity change since main decision '+'XYZ'[i-194];
+        }
         if(i<197)return 'Previous skill indicator';
         if(i<206)return 'Match state';
         if(i<216)return 'Ball · '+['Offset X','Offset Y','Offset Z','Velocity X','Velocity Y','Vertical speed','Spin X','Spin Y','Spin Z','Spin available'][i-206];
@@ -5378,6 +5395,7 @@ footer{margin:20px 3px;max-width:1030px}
       }
       show('brainCommandHint','Button percentages show press probability. Negative throttle brakes or reverses.');
       $('brainAssistedNote').hidden=s.driver!=='assisted';
+      $('brainPrecisionNote').hidden=!s.precision;
       show('brainRewardLabel',leagueTrace(s)?'Team reward':'Decision reward');
       show('brainRewardNote',leagueTrace(s)?
         'Team reward is the immediate change credited to Norm’s team at this decision. It can reflect a change in danger even when the score stays the same.':
@@ -5726,6 +5744,25 @@ footer{margin:20px 3px;max-width:1030px}
     }
     history.hidden=!history.children.length;
   }
+  function memoryKinds(kinds,includeEmpty=false){
+    const names={save:'Saves',shot:'Shots',pass:'Passes',control:'Control',pressure:'Pressure',
+      aerial:'Aerials',challenge:'Challenges',recovery:'Recoveries'};
+    return Object.entries(names).filter(([k])=>includeEmpty||kinds[k])
+      .map(([k,label])=>label+' '+fmt(kinds[k]??0)).join(' · ');
+  }
+  function leagueLearning(c){
+    const panel=list('leagueLearning'),stats=el('dl'),m=c.memory;
+    if(typeof c.precision==='boolean')stats.append(desc('Direct controls',c.precision?'Up to 30 Hz':'15 Hz',
+      number(c.fineDecisions)?fmt(c.fineDecisions)+' extra decisions so far':null));
+    if(number(c.exploration))stats.append(desc('Exploration scale',fmt(c.exploration,3)+'×','Variation in practice inputs'));
+    if(number(c.anchorWeight))stats.append(desc('Champion penalty',fmt(c.anchorWeight,5),'Weight on matching the champion'));
+    if(m)stats.append(desc('Saved sequences',fmt(m.sequences)+' / '+fmt(m.capacity),fmt(m.accepted)+' accepted so far'));
+    panel.hidden=!stats.children.length;
+    if(panel.hidden)return;
+    panel.append(stats);
+    if(c.explorationReason)panel.append(el('p',c.explorationReason,'sub'));
+    if(m?.sequences)panel.append(el('p',memoryKinds(m.byKind),'sub'));
+  }
   function showLeague(c){
     const scrolls=[...$('leagueBreakdown').querySelectorAll('.leagueTable')].map(table=>table.scrollLeft);
     const metrics=list('leagueMetrics'),meta=list('leagueMeta'),breakdown=list('leagueBreakdown');
@@ -5749,6 +5786,7 @@ footer{margin:20px 3px;max-width:1030px}
     if(number(c.moveUpdates))notes.push(fmt(c.moveUpdates)+' movement updates');
     if(number(c.parentGeneration))notes.push('Starting generation '+fmt(c.parentGeneration));
     for(const text of notes)meta.append(el('small',text));
+    leagueLearning(c);
     $('leagueRules').hidden=!c.allocation;
     $('leagueGuide').textContent=c.allocation&&leagueMode?
       'Norm reviews the mix after three practice intervals. A review can shift five percentage points between opponents as games finish.':
@@ -6195,8 +6233,7 @@ footer{margin:20px 3px;max-width:1030px}
         (number(r.launches)?' · '+fmt(r.launches)+' verified kickoffs':'')),
       el('p','Autonomous '+fmt(source.autonomous??0)+' · Assisted '+fmt(source.assisted??0)+
         ' · Instructor '+fmt(source.teacher??0),'sub'),
-      el('p','Saves '+fmt(kinds.save??0)+' · Shots '+fmt(kinds.shot??0)+' · Passes '+fmt(kinds.pass??0)+
-        ' · Control '+fmt(kinds.control??0)+' · Pressure '+fmt(kinds.pressure??0),'sub'));
+      el('p',memoryKinds(kinds,true),'sub'));
     if(r.offered){
       box.append(el('p',(number(r.academy)?'Norm chose a proposed move on ':'Norm chose a saved move on ')+fmt(r.chosen)+' of '+fmt(r.offered)+
         ' decisions with an option. He can change his mind on the next decision.'),

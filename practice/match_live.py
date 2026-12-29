@@ -274,6 +274,8 @@ class Driver:
             frame = replace(f, touched=self.touch)
             action = None if self.autonomous else self.seat.motor.refine(frame)
             if self.direct is not None:
+                if tick % 8 >= 4 and self.direct.fast_obs is not None:
+                    self.direct.midpoint(frame)
                 action = self.direct.refine(frame, action)
 
         if me.grounded and not (action.boost or action.jump or action.handbrake):

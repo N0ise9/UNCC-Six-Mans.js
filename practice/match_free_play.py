@@ -77,6 +77,10 @@ class Adapter:
         self.weights, self.rng = weights, rng
         self.direct = isinstance(weights, match_freedom.Direct)
         self.context = Context()
+        self.senses = self.fast_obs = None
+        if self.direct and weights.precision:
+            from league_senses import Senses
+            self.senses = Senses()
         self.sequence = self.move = None
         self.academy = None
         if self.direct and weights.moves is not None and home is not None and foundation is not None:
@@ -93,8 +97,11 @@ class Adapter:
             self.opening = None
         elif self.opening is None:
             self.opening = spawn_role(frame)
-        return _observation(frame, self.context, assignment, self.last, self.key,
-                            self.opening, self.previous, None if self.direct else proposal)
+        x = _observation(frame, self.context, assignment, self.last, self.key,
+                         self.opening, self.previous, None if self.direct else proposal)
+        if self.senses is not None:
+            self.senses.write(x, frame)
+        return x
 
     def step(self, frame, assignment, proposal, *, key=None, prepared=None):
         if self.weights is None:
@@ -130,6 +137,8 @@ class Adapter:
                             self.sequence.run = 0
             else:
                 self.held, record = match_freedom.sample(self.weights, obs, self.rng)
+            if self.senses is not None:
+                self.fast_obs = obs if self.move is None or not self.move.taken else None
             self.last, self.previous = frame, self.held
             return self.held, record
         action, record = match_freedom.sample(self.weights, obs, self.rng)
@@ -140,6 +149,16 @@ class Adapter:
         # its original precision instead of round-tripping through float32.
         self.previous = proposal if self.delta is None else action
         return self.previous, record
+
+    def midpoint(self, frame):
+        """Refresh raw controls exactly once, without advancing the move clock."""
+        obs, self.fast_obs = self.fast_obs, None
+        if obs is not None and not frame.me.demolished:
+            from league_precision import midpoint
+            x = midpoint(obs, frame, self.held)
+            self.held, _ = match_freedom.sample(self.weights, x, self.rng)
+            self.previous = self.held
+        return self.held
 
     def refine(self, frame, proposal):
         if self.direct:
@@ -305,7 +324,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
                     events=events, commands=issued_controls,
                     reviews=review.finish() if review is not None else [])
 
-    def refine(_, frames):
+    def refine(tick, frames):
         # A fast bounce can leave the ground again before the next 15 Hz
         # decision. Stop physics on that exact frame, before any later goal.
         if clock and clock.live_zero and frames[0].ball[2] <= FLOOR:
@@ -323,7 +342,14 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
                 challenger.apply(frames, commands)
         if exchange:
             exchange.refine(frames)
-        # Absolute commands on either team remain unchanged for this window.
+        if direct and tick == 4:
+            for slot, driver in zip(slots, drivers):
+                if driver.fast_obs is not None:
+                    commands[slot] = driver.midpoint(frames[slot])
+            if self_play:
+                for slot, rival in zip(range(1-side, 2*size, 2), rivals):
+                    if rival.fast_obs is not None:
+                        commands[slot] = rival.midpoint(frames[slot])
         if not direct:
             for slot, driver in zip(slots, drivers):
                 commands[slot] = driver.refine(frames[slot], commands[slot])

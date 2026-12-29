@@ -1,0 +1,126 @@
+"""Synthetic training waves. No simulation, network or exam is required."""
+import json
+from unittest import TestCase
+
+import league_exploration as schedule
+
+
+def initial(step=300):
+    report = dict(updates=step, championUpdate=0)
+    schedule.initialize(report)
+    return report
+
+
+def wave(report, mode, *, ready=True, accepted=True, completed=True, outcome="even",
+         measures=True, goals=2, rival_games=True):
+    report["updates"] += int(accepted)
+    game = int(completed)
+    champ = dict(games=game, wins=game*int(outcome == "win"), draws=game*int(outcome == "even"),
+                 touchesFor=20, touchesAgainst=20, goalsFor=1, goalsAgainst=1)
+    nexto = dict(games=game*int(rival_games), wins=0, draws=0, touchesFor=5, touchesAgainst=45,
+                 goalsFor=0, goalsAgainst=goals)
+    result = dict(mode=mode, updates=int(accepted), championReady=ready,
+                  opponents=dict(champion=champ, nexto=nexto, self={}, history={}))
+    if measures:
+        result["measures"] = {k: dict(ticks=3000) for k in ("champion", "nexto")}
+    schedule.observe(report, result)
+
+
+def sample(report, count=1, **kwargs):
+    for _ in range(schedule.WAVES*count):
+        for mode in range(1, 4):
+            wave(report, mode, **kwargs)
+
+
+class ExplorationTest(TestCase):
+    def test_warmup_and_old_checkpoint_never_use_prior_results(self):
+        report = initial(0)
+        self.assertEqual(report["exploration"], .4)
+        for step, scale in ((128, .29), (256, .18)):
+            report["updates"] = step-1
+            wave(report, 1)
+            self.assertAlmostEqual(report["exploration"], scale)
+        self.assertEqual(report["explorationState"]["collecting"]["1"]["waves"], 0)
+        old = dict(updates=5000, championUpdate=901, examHistory=[dict(promote=False)]*10)
+        schedule.initialize(old)
+        self.assertEqual(old["exploration"], .18)
+        self.assertEqual(old["anchorWeight"], .01)
+        sample(old, 2, measures=False)
+        self.assertEqual(old["exploration"], .18)
+        sample(old, measures=False)
+        self.assertEqual(old["exploration"], .21)
+        self.assertLess(old["anchorWeight"], .01)
+
+    def test_all_three_modes_require_both_opponents_and_actual_updates(self):
+        report = initial()
+        for _ in range(3*schedule.WAVES):
+            wave(report, 1)
+            wave(report, 2, accepted=False)
+            wave(report, 3, rival_games=False)
+        state = report["explorationState"]
+        self.assertEqual(state["windows"], [])
+        for _ in range(schedule.WAVES):
+            wave(report, 2)
+        self.assertEqual(state["windows"], [])
+        for _ in range(schedule.GAMES):
+            wave(report, 3)
+        self.assertEqual(len(state["windows"]), 1)
+
+    def test_no_change_during_improvement_or_noisy_reversals(self):
+        for second, third in (("win", "win"), ("win", "loss"), ("even", "win")):
+            report = initial()
+            sample(report)
+            sample(report, outcome=second)
+            sample(report, outcome=third)
+            self.assertEqual(report["exploration"], .18)
+        report = initial()
+        sample(report)
+        sample(report, 2, goals=1)
+        self.assertEqual(report["exploration"], .18)
+        self.assertIn("improving", report["explorationReason"])
+
+    def test_persistent_decline_reverses_a_change_after_cooldown(self):
+        report = initial()
+        sample(report, 3)
+        self.assertEqual(report["exploration"], .21)
+        for _ in range(schedule.COOLDOWN):
+            for mode in (1, 2, 3):
+                wave(report, mode, outcome="loss")
+        self.assertEqual(report["explorationState"]["collecting"]["2"]["waves"], 0)
+        sample(report)
+        sample(report, outcome="loss")
+        self.assertEqual(report["exploration"], .21)
+        sample(report, outcome="loss")
+        self.assertEqual(report["exploration"], .18)
+        self.assertEqual(report["anchorWeight"], .01)
+
+    def test_promotion_restarts_evidence_and_skips_transition_wave(self):
+        report = initial()
+        sample(report, 2)
+        report["championUpdate"] = 500
+        schedule.initialize(report, reset=True)
+        state = report["explorationState"]
+        self.assertFalse(state["windows"])
+        wave(report, 1, ready=False)
+        wave(report, 1, ready=True)
+        self.assertEqual(state["collecting"]["1"]["waves"], 0)
+        wave(report, 1)
+        self.assertEqual(state["collecting"]["1"]["waves"], 1)
+        report["championUpdate"] = 501
+        wave(report, 1)
+        self.assertEqual(report["explorationState"]["collecting"]["1"]["waves"], 0)
+
+    def test_save_resume_and_extreme_plateau_stay_bounded(self):
+        report = initial()
+        sample(report, 2)
+        wave(report, 1, ready=False)
+        wave(report, 2, measures=False)
+        saved = json.loads(json.dumps(report, allow_nan=False))
+        schedule.initialize(saved)
+        self.assertEqual(saved, report)
+        for r in (report, saved):
+            sample(r, 32)
+            self.assertEqual(r["exploration"], .36)
+            self.assertEqual(r["anchorWeight"], .002)
+            self.assertLessEqual(len(r["explorationState"]["windows"]), 2)
+        self.assertEqual(saved, report)

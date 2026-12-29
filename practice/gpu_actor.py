@@ -101,6 +101,8 @@ class Actor:
         # Captured rollouts read this same address after every schedule change.
         self._scale = self.driver.bias.new_ones(())
         self.exploration = 1.0
+        self.anchor_weight = 0.05
+        self.legacy_parent = False
 
     @staticmethod
     def _check_scale(scale):
@@ -305,6 +307,7 @@ class Actor:
         movements=None,
         first_play_only=False,
         learner_mask=None,
+        midpoint=None,
         epochs=4
     ):
         """Train on one on-policy [time, ..., feature] window, in memory only.
@@ -339,6 +342,13 @@ class Actor:
                     or movements.device != value.device):
                 raise ValueError("Expected matching movement samples and control mask")
             movements = movements.reshape(n, Choices.width)
+        if midpoint is not None:
+            mx, ma, ml, enabled = midpoint
+            if (mx.shape != x.shape or ma.shape != action.shape or ml.shape != log_prob.shape
+                    or enabled.shape != value.shape or enabled.dtype != torch.bool
+                    or any(t.device != value.device for t in midpoint)):
+                raise ValueError("Invalid midpoint dimensions")
+            mx, ma, ml, enabled = mx.reshape(n, INPUTS), ma.reshape(n, 8), ml.flatten(), enabled.flatten()
         model, optim = self.driver.model, self.driver.optimizer
         with torch.no_grad():
             last = self.values(next_x)
@@ -376,6 +386,8 @@ class Actor:
                 targets, adv, raw = select(targets), select(adv), select(raw)
                 if movements is not None:
                     movements = movements.index_select(0, indices)
+                if midpoint is not None:
+                    mx, ma, ml, enabled = (t.index_select(0, indices) for t in (mx, ma, ml, enabled))
                 n = len(indices)
             count = n if policy_mask is None else int(raw.sum().item())
             choices = None
@@ -440,6 +452,19 @@ class Actor:
                     | ~raw
                 ).all()
             )
+            # Conditional on the first command, the second action is part
+            # of the same policy decision. Use one return, one joint ratio
+            # and one KL budget. Timed moves and rival seats have no second
+            # likelihood. Never give them gradient or entropy credit.
+            if midpoint is not None:
+                def mid_distribution():
+                    return self._distribution(torch.cat([model(t) for t in mx.split(self.chunk)]))
+                prior_mid = mid_distribution()
+                valid = (valid & ~(enabled & ~raw).any()
+                         & torch.isfinite(torch.linalg.vector_norm(mx))
+                         & (mx[:, -8:] == 0.).all() & torch.isfinite(ma).all() & torch.isfinite(ml).all()
+                         & ((ma[:, 5:] == 0.) | (ma[:, 5:] == 1.)).all()
+                         & (torch.isclose(_log_prob(prior_mid, ma), ml, atol=0.005) | ~enabled).all())
             if not valid.item():
                 raise ValueError("Stale or invalid direct control rollout")
             opening = ((x[:, 13] == 1.0) & (x[:, 26] == 0.0)).float()
@@ -447,8 +472,15 @@ class Actor:
                 log_prob = choices.likelihood(slice(None), choices.dist(slice(None), old=True), log_prob)
             else:
                 opening *= raw
+            if midpoint is not None:
+                log_prob = log_prob + ml * enabled
             if self.parent is not None:
-                reference = torch.cat([self.parent(batch) for batch in batches])
+                def reference_policy(batch):
+                    if self.legacy_parent:
+                        batch = batch.clone()
+                        batch[:, 113:197] = 0.
+                    return self.parent(batch)
+                reference = torch.cat([reference_policy(batch) for batch in batches])
             if self._lessons is not None:
                 states, labels, scale = self._lessons
                 lesson_prior = self._distribution(model(states))
@@ -461,6 +493,10 @@ class Actor:
                 branch = choices.dist(rows)
                 ll = choices.likelihood(rows, branch, ll)
                 entropies = choices.entropy(rows, branch, entropies)
+            if midpoint is not None:
+                second = self._distribution(model(mx[rows]))
+                ll = ll + enabled[rows] * _log_prob(second, ma[rows])
+                entropies = entropies + enabled[rows] * sum(d.entropy().sum(-1) for d in second)
             ratio = (ll - log_prob[rows]).clamp(-16.0, 16.0).exp()
             policy = -(
                 policy_weight[rows]
@@ -500,7 +536,7 @@ class Actor:
                     model(batch), slice(start, start + len(batch))
                 )
                 (
-                    (policy + 0.5 * critic - 0.001 * entropy + 0.05 * drift)
+                    (policy + 0.5 * critic - 0.001 * entropy + self.anchor_weight * drift)
                     * (len(batch) / n)
                 ).backward()
             if self._lessons is not None:
@@ -526,6 +562,11 @@ class Actor:
                     if choices is not None:
                         shift = choices.divergence(shift)
                         proposal_kl = (shift*choices.available).sum()/choices.offered
+                    if midpoint is not None:
+                        shift = shift + enabled * sum(
+                            torch.distributions.kl_divergence(a, b).sum(-1)
+                            for a, b in zip(prior_mid, mid_distribution())
+                        )
                     change = torch.maximum(
                         (shift * policy_weight).mean(),
                         (shift * opening).sum() / opening.sum().clamp_min(1),
@@ -567,6 +608,7 @@ class Actor:
             return dict(
                 decisions=n,
                 rawDecisions=count,
+                fineDecisions=int(enabled.sum().item()) if midpoint is not None else 0,
                 epochs=accepted,
                 exploration=self.exploration,
                 expectedButtonMismatchPct=100.0 * (mismatch * weight).mean().item(),

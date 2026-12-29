@@ -1,5 +1,7 @@
 // Project only the local, aggregate outcomes. Internal errors, paths, model
 // files, process ids and per-attempt training data stay off the dashboard.
+import { retainedMemory } from "./practice-match.mjs";
+
 const runningPhases = ["starting", "learning", "placement", "exam", "retention"];
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const record = value => !!value && typeof value === "object" && !Array.isArray(value);
@@ -113,8 +115,16 @@ function leagueSnapshot(row) {
   if (label(row.device)) metrics.device = row.device;
   if (!count(row.updates) || !count(row.championUpdate) || row.championUpdate > row.updates) return metrics;
   for (const key of ["updates", "championUpdate", "historyUpdate", "historyAcademyUpdate", "workers", "nextExam",
-    "sessions", "promotions", "fields", "window", "waves", "decisions", "moveUpdates", "moveChosen", "moveOffered"])
+    "sessions", "promotions", "fields", "window", "waves", "decisions", "fineDecisions", "moveUpdates", "moveChosen", "moveOffered"])
     if (count(row[key])) metrics[key] = row[key];
+  if (typeof row.precision === "boolean") metrics.precision = row.precision;
+  if (Number.isFinite(row.exploration) && row.exploration >= .1 && row.exploration <= 1)
+    metrics.exploration = row.exploration;
+  if (Number.isFinite(row.anchorWeight) && row.anchorWeight >= 0 && row.anchorWeight <= 1)
+    metrics.anchorWeight = row.anchorWeight;
+  if (label(row.explorationReason)) metrics.explorationReason = row.explorationReason;
+  const memory = retainedMemory(row.memory, (metrics.parentGeneration ?? 0) + row.updates);
+  if (memory) metrics.memory = memory;
   if ([1, 2, 3].includes(row.mode)) metrics.mode = row.mode;
   for (const key of ["seconds", "fieldSeconds", "fieldSecondsPerSecond"])
     if (Number.isFinite(row[key]) && row[key] >= 0) metrics[key] = row[key];

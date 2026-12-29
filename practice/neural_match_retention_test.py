@@ -156,7 +156,7 @@ class RetentionTests(TestCase):
         state = r.state()
         data = BytesIO()
         torch.save(state, data)
-        self.assertLess(data.tell(), 1_000_000)
+        self.assertLess(data.tell(), 2_000_000)
         data.seek(0)
         other = Retention(torch.load(data, weights_only=True, map_location="cpu"))
         self.assertEqual(r.report(), other.report())
@@ -170,6 +170,30 @@ class RetentionTests(TestCase):
             Retention(state)
         self.assertEqual(r.export()[0][0, -1], 0.)
         self.assertEqual(Retention(Retention().state()).report()["labels"], 0)
+
+    def test_v1_champion_keeps_its_rows_when_the_bank_grows(self):
+        from gpu_moves import restore
+        from match_moves import SPAWNS, STEPS, Strategy
+        from match_retention import nearby
+
+        memory = Retention()
+        memory.collect([example(i) for i in range(64)], direct=True)
+        state = memory.state()
+        self.assertEqual((state["version"], len(state["tags"])), (1, 64))
+        restored = Retention(state)
+        restored.collect([example(65)], direct=True)
+        self.assertEqual(restored.report()["sequences"], 65)
+        for old, new in zip(memory.export(), restored.export()):
+            np.testing.assert_array_equal(old, new[:64])
+        restored.collect([example(i) for i in range(66, LIMIT+1)], direct=True)
+        planner = Strategy("cpu")
+        for bank in (memory, restored):
+            launch = np.zeros((len(SPAWNS), STEPS, 8), np.float32)
+            launch[:, 0, 0] = 1.
+            moves = planner.export(launch, bank)
+            loaded = restore([torch.tensor(a) for a in moves.arrays()])
+            self.assertEqual(nearby(loaded.starts, loaded.starts[-1]), len(bank.entries)-1)
+            np.testing.assert_array_equal(loaded.actions, moves.actions)
 
     def test_duplicate_ground_approaches_do_not_evict_a_rare_aerial_in_the_same_group(self):
         memory = Retention()

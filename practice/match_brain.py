@@ -63,7 +63,8 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
 
 
 def snapshot(source, weights, generation, rival, side, mode, frames):
-    return dict(version=1, source=source, driver="autonomous" if isinstance(weights, Direct) else "assisted",
+    return dict(version=1, source=source, precision=getattr(weights, "precision", False),
+                driver="autonomous" if isinstance(weights, Direct) else "assisted",
                 updated=round(time()*1000), generation=int(generation), rival=rival,
                 side=int(side), mode=int(mode), frames=list(frames))
 

@@ -37,6 +37,7 @@ class Direct:
     """An absolute-control actor. A plain tuple still denotes a residual actor."""
     weights: tuple[np.ndarray, ...]
     moves: object = None
+    precision: bool = False
 
 
 class _DirectRecord(NamedTuple):
@@ -450,7 +451,7 @@ class DirectLearner(Learner):
 
     def export(self):
         moves = self.strategy.export(self.launches, self.memory) if self.strategy is not None else None
-        return Direct(super().export(), moves)
+        return Direct(super().export(), moves, precision=getattr(self, "precision", False))
 
     def update(self, paths, *, lessons=(), imitation=1.):
         if (not isinstance(imitation, Real) or isinstance(imitation, bool)

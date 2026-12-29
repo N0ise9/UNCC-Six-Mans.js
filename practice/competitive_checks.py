@@ -13,7 +13,7 @@ def freeze(model, update):
     """Own every byte. A detached tensor may still alias its optimizer's weights."""
     import torch
     moves = model.export().moves
-    return dict(update=update,
+    return dict(update=update, precision=getattr(model, "precision", False),
                 model={k: v.detach().to("cpu", copy=True) for k, v in model.model.state_dict().items()},
                 moves=[torch.from_numpy(a.copy()) for a in moves.arrays()])
 
@@ -23,7 +23,10 @@ def driver(snapshot):
     from match_freedom import Direct, DirectLearner
     copy = DirectLearner("cpu")
     copy.model.load_state_dict(snapshot["model"])
-    return Direct(copy.export().weights, restore(snapshot["moves"]))
+    fast = snapshot.get("precision", False)
+    if type(fast) is not bool:
+        raise ValueError("Invalid league control cadence")
+    return Direct(copy.export().weights, restore(snapshot["moves"]), precision=fast)
 
 
 def pin(trainer):

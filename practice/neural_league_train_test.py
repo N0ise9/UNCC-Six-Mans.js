@@ -161,6 +161,30 @@ class Checkpoints(TestCase):
         self.assertEqual(u.schedule.report()["1"]["sample"]["nexto"]["ticks"], 0)
         torch.testing.assert_close(u.model.model[0].weight, t.model.model[0].weight)
 
+    def test_upgrade_preserves_legacy_logits_and_does_not_clear_new_learning_on_resume(self):
+        from competitive_checks import driver
+        t = self.trainer
+        self.assertFalse(driver(t.champion).precision)
+        self.assertTrue(driver(freeze(t.model, 0)).precision)
+        x = torch.randn(7, INPUTS)
+        legacy = x.clone()
+        legacy[:, 113:197] = 0.
+        first = t.model.model[0]
+        original = t.champion["model"]["0.weight"]
+        self.assertTrue(original[:, 113:197].any())
+        torch.testing.assert_close(first(x), torch.nn.functional.linear(legacy, original, first.bias))
+        moments = t.model.optimizer.state[first.weight]
+        self.assertFalse(moments["exp_avg"][:, 113:197].any())
+        self.assertTrue(moments["exp_avg"][:, :113].any())
+        t.advance()
+        t.checkpoint()
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.assertTrue(u.model.precision)
+        self.assertTrue(u.model.model[0].weight[:, 113:197].any())
+        torch.testing.assert_close(u.model.model[0].weight, first.weight)
+        torch.testing.assert_close(u.champion["model"]["0.weight"], original)
+
     def test_gpu_field_count_uses_headroom_on_each_resume(self):
         status = self.home/"academy/status.json"
         status.parent.mkdir()
@@ -262,6 +286,7 @@ class Checkpoints(TestCase):
             skills.return_value.rows = {"run": [ACADEMY["run"]], "generation": [ACADEMY["generation"]]}
             generation, update, exported = league_live.load(self.home, 128)
         self.assertEqual((generation, update), (128, 1))
+        self.assertTrue(exported.precision)
         self.assertTrue((exported.weights[0] == t.champion["model"]["0.weight"].numpy()).all())
         self.assertEqual(len(t.history), 8)
         self.assertEqual(len(t.report["examHistory"]), 12)

@@ -54,6 +54,25 @@ test("autonomous league reports preserve protected and live identities, separate
   assert.equal(competitiveSnapshot({ ...row, version:3 }),null);
 });
 
+test("league control and exploration telemetry exposes only verified memory counts", () => {
+  const row = leagueReport(), project = () => competitiveSnapshot(row).metrics;
+  const memory = { sequences:128, capacity:128, labels:1024, accepted:243, strength:.5, streak:2,
+    assessedAt:16100, byKind:{ shot:32, save:12, aerial:30, challenge:35, recovery:19 }, bySource:{ autonomous:128 } };
+  assert.equal(project().precision, undefined);
+  Object.assign(row, { precision:true, fineDecisions:720000, exploration:.36, anchorWeight:.002,
+    explorationReason:"Testing a wider range of controls.", memory:{ ...memory, states:["private"] } });
+  const metrics = project();
+  for (const key of ["precision", "fineDecisions", "exploration", "anchorWeight", "explorationReason"])
+    assert.equal(metrics[key], row[key]);
+  assert.deepEqual(metrics.memory, memory);
+  Object.assign(row, { precision:1, fineDecisions:-10, exploration:Infinity, anchorWeight:-.02,
+    explorationReason:"C:/private/file", memory:{ ...memory, capacity:129 } });
+  for (const key of ["precision", "fineDecisions", "exploration", "anchorWeight", "explorationReason", "memory"])
+    assert.equal(project()[key], undefined);
+  row.memory = { ...memory, byKind:{ shot:111, secret:17 } };
+  assert.equal(project().memory, undefined);
+});
+
 test("earlier trainer snapshots support a safe stop without publishing obsolete drills", () => {
   const row = { version:1, pid:71, phase:"placement", updatedAt:new Date().toISOString(),
     parentGeneration:16257, skills:[{name:"old test"}], gpuPractice:{starts:2300} };

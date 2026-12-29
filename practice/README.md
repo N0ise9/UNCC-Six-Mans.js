@@ -26,9 +26,19 @@ The learner controls throttle, braking, reverse, steering, pitch, yaw, roll, jum
 - Letting an opponent take uncontested control for three consecutive decisions costs 0.18 once per takeover. A single deflection or shared challenge carries no automatic penalty.
 - Smaller rewards track changes in field position, control and goal threats. Holding the same position does not accumulate points.
 
-The trainer rotates modes every 128 decisions per car at 15 decisions per second. These batches let the learner update during play. The same games continue across updates, including kickoffs after goals, five minutes of regulation, live play at zero and up to five minutes of sudden-death overtime. A tie at the cap counts as a draw.
+The trainer rotates modes every 128 tactical decisions per car at 15 decisions per second. These batches let the learner update during play. The same games continue across updates, including kickoffs after goals, five minutes of regulation, live play at zero and up to five minutes of sudden-death overtime. A tie at the cap counts as a draw.
+
+### Precision control and movement memory
+
+The learner can correct direct inputs every four physics ticks, up to 30 times per second. Halfway through each tactical decision it reads the new car and ball state, the previous command and the change in velocity. Both commands share one reward and one policy update constraint. Accepted timed launches and saved moves keep their original eight-tick duration. Nexto and legacy champions keep their original timing.
+
+The driver tracks ball motion and spin changes, nearby cars' orientations and closest-approach estimates, and short and long trends in pressure and field position. The trends use two-second and thirty-second half-lives and clear on restarts. These inputs reuse empty previous-skill slots in the autonomous model. The upgrade starts their learned influence at zero and preserves it on future resumes. An older frozen driver continues to see its original observations.
+
+Up to 128 short movement sequences can inform future decisions. The trainer checks the outcome of shots, saves, aerial touches, challenges and recoveries before offering them again. It skips control changes that cannot be represented reliably at the movement library's original cadence. The learner can reject a proposal or modify its controls. These are examples of useful movements, not proofs of skill mastery.
 
 ### Adaptive practice
+
+The league starts with a lighter penalty for drifting from the champion. After the first 256 accepted updates, exploration can rise from 0.18 to 0.36 in steps of 0.03. The penalty can fall from 0.010 to 0.002. A change requires evidence across three practice windows, each with at least 64 accepted batches per mode and 24 completed games per mode against each of the champion and Nexto. A sustained decline can reverse a step. Changes have a cooldown. A promotion starts a fresh comparison. The trainer never uses the independent evaluation scores to adjust exploration.
 
 Choose a mode under **Practice results** to see the current and target field shares, share of learner decisions, recent changes and performance against each opponent. Self-play contributes twice as many learner decisions per field because both teams learn.
 
