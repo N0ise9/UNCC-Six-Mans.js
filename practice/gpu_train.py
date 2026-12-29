@@ -14,7 +14,8 @@ import torch
 
 from gpu_actor import Actor
 from gpu_fields import Fields
-from gpu_match import EVENTS, HZ, Matches, Transition
+from gpu_match import TRAINING_EVENTS, HZ, Matches, Transition
+from gpu_moves import freeze
 from policy import HOME
 
 
@@ -44,11 +45,15 @@ class Rollout:
         self.collect()
         split = perf_counter()
         b = self.batch
-        metrics = self.game.actor.update(*b[:-1], self.game.x)
-        counts = dict(zip(EVENTS, (int(n) for n in b.events.sum(0).tolist())))
+        metrics = self.game.actor.update(*b[:6], self.game.training_rows(self.game.x),
+                                         policy_mask=b.policy_mask)
+        learners = metrics.pop("decisions")
+        fields = self.game.f.n * self.window
+        metrics.update(decisions=fields*self.game.f.c, learnerDecisions=learners,
+                       movementDecisions=learners-metrics["rawDecisions"])
+        counts = dict(zip(TRAINING_EVENTS, (int(n) for n in b.events.sum(0).tolist()), strict=True))
         self.stream.synchronize()
         elapsed = perf_counter() - start
-        fields = self.game.f.n * self.window
         return dict(metrics, **counts, seconds=elapsed, rolloutSeconds=split-start,
                     fieldSecondsPerSecond=fields / HZ / elapsed,
                     carDecisionsPerSecond=metrics["decisions"] / elapsed)
@@ -91,7 +96,8 @@ def run(args):
     stream = torch.cuda.Stream(device=device)
     with torch.cuda.stream(stream):
         base = 0
-        totals = dict.fromkeys((*EVENTS, "decisions", "seconds"), 0)
+        totals = dict.fromkeys((*TRAINING_EVENTS, "decisions", "learnerDecisions",
+                                "movementDecisions", "rawDecisions", "seconds"), 0)
         if args.resume:
             if not (folder / "parent.pt").is_file():
                 raise ValueError("Missing frozen parent")
@@ -101,7 +107,15 @@ def run(args):
             if parent["generation"] != actor.generation:
                 raise ValueError("Candidate and frozen parent do not match")
             base = data["gpuUpdates"]
-            totals.update(data["totals"])
+            totals.update({key: value for key, value in data["totals"].items() if key in totals})
+            # Early league trials recorded first-contact intervals under
+            # names that could be confused with the settled kickoff result.
+            for rival_name in ("vsNexto", "vsParent"):
+                for old, new in (("Won", "FirstContactFor"), ("Lost", "FirstContactAgainst"),
+                                 ("Tied", "SameInterval")):
+                    totals[rival_name+new] += data["totals"].get(rival_name+"Kickoffs"+old, 0)
+            if "learnerDecisions" not in data["totals"]:
+                totals["learnerDecisions"] = totals["rawDecisions"] = totals["decisions"]
         else:
             if args.parent:
                 parent = torch.load(args.parent, map_location="cpu", weights_only=True)
@@ -109,32 +123,47 @@ def run(args):
                 actor.model.load_state_dict(parent["model"])
             else:
                 actor = Actor.from_checkpoint(HOME, device)
-                parent = dict(generation=actor.generation, model=actor.model.state_dict())
+                parent = dict(generation=actor.generation, model=actor.model.state_dict(),
+                              moves=freeze(actor.movement), foundation=actor.foundation)
+                if actor.movement:
+                    parent["lessons"] = {key: actor.movement["memory"][key]
+                                         for key in ("states", "actions")}
             # Start fresh Adam moments for the different observation and
             # reward distributions. Resumes keep this run's own moments.
             actor.optimizer.state.clear()
             actor.driver.steps = 0
         actor.anchor(parent["model"])
+        actor.rehearse(parent.get("lessons"))
+        moves = parent.get("moves")
+        rival = getattr(args, "rival", None) or (data.get("rival", "self") if args.resume else "mixed")
+        if args.resume and rival != data.get("rival", "self"):
+            raise ValueError("Resumes must keep the recorded opponent mix")
         seed = args.seed + base
         torch.manual_seed(seed)
         details = dict(device=torch.cuda.get_device_name(device), parent=actor.generation,
                        fields=args.fields, teamSize=args.team_size, window=args.window,
-                       seed=seed, run=args.run)
+                       seed=seed, run=args.run, rival=rival, movements=moves is not None,
+                       initialRetention=actor.retention_metrics())
         print(json.dumps(details), flush=True)
         with Fields(args.fields, args.team_size, seed) as f:
-            game = Matches(f, actor, seed)
+            actor.schedule_exploration(base)
+            game = Matches(f, actor, seed, moves=moves, rival=rival)
             trial = Rollout(game, args.window)
             if folder and not args.resume:
                 folder.mkdir(parents=True)
-                save(folder / "parent.pt", dict(generation=actor.generation, model=actor.model.state_dict()))
+                save(folder / "parent.pt", dict(generation=actor.generation, model=actor.model.state_dict(),
+                                                moves=moves, foundation=parent.get("foundation"),
+                                                lessons=parent.get("lessons")))
             for update in range(base + 1, base + args.updates + 1):
+                actor.schedule_exploration(update-1)
                 result = dict(update=update, **trial.train())
                 for key in totals:
                     totals[key] += result[key]
                 print(json.dumps(result, allow_nan=False), flush=True)
                 if folder:
                     checkpoint = dict(actor.driver.state(), generation=actor.generation,
-                                      gpuUpdates=update, totals=totals)
+                                      gpuUpdates=update, totals=totals, moves=moves, rival=rival,
+                                      foundation=parent.get("foundation"))
                     save(folder / "candidate.pt", checkpoint)
                     save(folder / "status.json", dict(details, **result, totals=totals))
 
@@ -146,6 +175,9 @@ if __name__ == "__main__":
     parser.add_argument("--window", type=int, default=128)
     parser.add_argument("--updates", type=int, default=3)
     parser.add_argument("--seed", type=int, default=4491)
+    parser.add_argument("--rival", choices=("mixed", "self", "parent", "league", "nexto"),
+                        help="Mixed splits self-play and frozen-parent opponents. League replaces "
+                             "half the parent fields with the locally installed Nexto opponent.")
     parser.add_argument("--parent", type=Path, help="Start from a frozen GPU parent instead of the live driver")
     parser.add_argument("--run", help="Save a separate candidate in the practice data directory")
     parser.add_argument("--resume", action="store_true", help="Resume candidate weights with fresh matches")

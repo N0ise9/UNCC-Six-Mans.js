@@ -1,6 +1,7 @@
 """Exercise autonomous self-play inputs without requiring native GPU physics."""
+from collections import Counter
 from dataclasses import astuple
-from math import cos, sin
+from math import cos, pi, sin
 import unittest
 
 import numpy as np
@@ -9,9 +10,11 @@ import torch
 from arena import Car, Controls, Frame
 from gpu_observations import History, PADS, _contact_cones, _flight, observe, spawn_role
 from match_context import Context
+from match_forecast import forecast
 from match_free_play import _observation
 from match_freedom import INPUTS
-from match_policy import BASE_WIDTH, WIDTH
+from match_policy import BASE_WIDTH, WIDTH, goal_lane
+from match_rotation import Rotation, SIGNALS
 from neural_features import FIELD, V3_WIDTH, V4_WIDTH, V5_WIDTH
 from neural_intercept import Intercept
 from neural_pressure import read_play
@@ -46,6 +49,59 @@ def opening(size, device="cpu"):
 
 
 class GPUObservationsTest(unittest.TestCase):
+    def test_long_ground_race_plans_rotation_and_pad_choices(self):
+        # Reaching this rolling-height ball near the forecast horizon does
+        # not require an immediate jump or spending boost on vertical lift.
+        pads = tuple((x, y, i >= 28, 0.) for i, (x, y) in enumerate(PADS))
+        for size in (1, 2, 3):
+            lineup = []
+            for i in range(2*size):
+                side = int(i >= size)
+                d = 1-2*side
+                x, y = ((0, -3600), (200, -4300), (3000, -400))[i % size]
+                lineup.append(Car(i, side, (d*x, d*y, 17), (0, 800*d, 0), d*pi/2, 15.))
+            cars = torch.tensor([[car_state(car) for car in lineup]])
+            ball = torch.tensor([[0., 650., 93., 0., 0., 0., 0., 0., 0.]])
+            previous = torch.zeros((1, 2*size, 8))
+            history = History(cars)
+            rows = observe(cars, ball, torch.zeros(1, 34), previous, history=history)
+            roles = {}
+            frames = [Frame(0., c, tuple(o for o in lineup if o != c), (0., 650., 93.),
+                            (0., 0., 0.), flip_available=True, pads=pads, remaining=300.,
+                            spin=(0., 0., 0.)) for c in lineup]
+            if size > 1:
+                for side in (0, 1):
+                    first = forecast(frames[side*size])
+                    assignments, _ = Rotation().observe(first, goal_lane(first, 1-side), Counter())
+                    roles.update(assignments)
+            for i, f in enumerate(frames):
+                cpu = _observation(f, Context(), roles.get(i), None, None, None, Controls(), None)
+                # Traffic around a support pad is approximated. Compare
+                # route scores/choices on the first car's unobstructed run.
+                stop = -17 if i == 0 else WIDTH+SIGNALS+29
+                np.testing.assert_allclose(rows[0, i, :stop].numpy(), cpu[:stop], atol=.02,
+                                           err_msg=f"{size}v{size} seat {i}")
+            self.assertEqual(rows[0, 0, -29], 1.)  # small pickup on the approach
+            if size > 1:
+                second = observe(cars, ball, torch.zeros(1, 34), previous, history=history)
+                self.assertTrue(second[..., WIDTH+7].all())  # retained leader
+                history.reset(torch.tensor([True]))
+                fresh = observe(cars, ball, torch.zeros(1, 34), previous, history=history)
+                torch.testing.assert_close(rows, fresh)
+            else:
+                self.assertFalse(rows[..., WIDTH:WIDTH+SIGNALS].any())
+
+    def test_moving_ball_does_not_create_car_progress(self):
+        cars, ball, pads, previous = opening(3)
+        history = History(cars)
+        ball[:, 1] = 250.
+        observe(cars, ball, pads, previous, history=history)
+        ball[:, 1] += 600.
+        rows = observe(cars, ball, pads, previous, history=history)
+        end = BASE_WIDTH+V4_WIDTH
+        self.assertFalse(rows[..., end-5:end].any())
+        self.assertTrue(rows[..., 31].abs().gt(.01).all())
+
     def test_parity_with_cpu_driver(self):
         cars = [Car(0, 0, (106, -670, 17), (-90, 520, 0), 1.69, 30, angular=(.5, -.1, .8)),
                 Car(1, 1, (230, 760, 207), (400, -800, -200), -1.05, 16,

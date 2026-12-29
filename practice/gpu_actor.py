@@ -1,18 +1,28 @@
 """Tensor-only rollouts and PPO for an isolated copy of Norm's direct driver.
 
-The movement selector, Academy, promotion state and live trainer are outside
-this experiment. Only the raw eight-control policy and its critic are trained.
+The movement selector is frozen. Only the raw eight-control policy and
+its critic are trained. The live trainer and promotion state are untouched.
 """
 
 from copy import deepcopy
 from io import BytesIO
+from numbers import Real
 from pathlib import Path
 from typing import NamedTuple
 
 import torch
 from torch.nn import functional as F
 
-from match_freedom import DirectLearner, INPUTS, MAX_KL, _parameters
+from arena import Controls
+from match_freedom import (
+    DirectLearner,
+    INPUTS,
+    MAX_KL,
+    _imitation,
+    _lesson_batch,
+    _parameters,
+)
+from match_retention import LENGTH, LIMIT
 
 
 class Sample(NamedTuple):
@@ -86,6 +96,63 @@ class Actor:
         self.generation = generation
         self.driver = DirectLearner(device, state)
         self.parent = None
+        self.movement = None
+        self.foundation = None
+        self._lessons = None
+        # Captured rollouts read this same address after every schedule change.
+        self._scale = self.driver.bias.new_ones(())
+        self.exploration = 1.0
+
+    @staticmethod
+    def _check_scale(scale):
+        if (
+            isinstance(scale, bool)
+            or not isinstance(scale, Real)
+            or not 0.10 <= scale <= 1.0
+        ):
+            raise ValueError("Exploration must be between 0.10 and 1.0")
+
+    def set_exploration(self, scale):
+        """Change only between complete rollout/update pairs, on the rollout stream."""
+        self._check_scale(scale)
+        self.exploration = float(scale)
+        self._scale.fill_(self.exploration)
+        return self.exploration
+
+    def schedule_exploration(self, update, *, start=0.40, end=0.18, decay=256):
+        """Linear annealing by completed GPU updates, including those before resume."""
+        self._check_scale(start)
+        self._check_scale(end)
+        if (
+            type(update) is not int
+            or update < 0
+            or type(decay) is not int
+            or decay <= 0
+        ):
+            raise ValueError("Expected a nonnegative update and positive decay length")
+        scale = end if update >= decay else start + (end - start) * (update / decay)
+        return self.set_exploration(scale)
+
+    def _distribution(self, output):
+        """Use the same behavior law for sampling, PPO ratios, entropy and step KL.
+
+        Reduce analog noise around the original mean. Sharpen each button's
+        preference while retaining some of its original probability so even
+        rare jump and release actions stay available. The deterministic
+        threshold stays at zero. Full scale preserves the driver's exact logits.
+        """
+        axes, buttons = self.driver._distribution(output)
+        logits = buttons.logits
+        probability = torch.lerp(
+            torch.sigmoid(logits / self._scale), buttons.probs, 0.5 * self._scale
+        )
+        mixed = torch.where(self._scale == 1.0, logits, torch.logit(probability))
+        return (
+            torch.distributions.Normal(
+                axes.loc, axes.scale * self._scale, validate_args=False
+            ),
+            torch.distributions.Bernoulli(logits=mixed, validate_args=False),
+        )
 
     def anchor(self, parent):
         """Limit cumulative policy drift across a long self-play run."""
@@ -93,6 +160,68 @@ class Actor:
         self.parent.load_state_dict(parent)
         for group in self.optimizer.param_groups:
             group["lr"] = min(group["lr"], 3e-5)
+
+    def rehearse(self, memory):
+        """Prepare immutable, previously verified commands once before training.
+
+        Preserve all rows, including releases between consecutive jumps. The
+        live driver's lesson encoder uses each row's executed input history
+        to weight button edges and mask mechanically unavailable controls.
+        """
+        if memory is None:
+            return 0
+        x, y = memory.get("states"), memory.get("actions")
+        if (
+            not torch.is_tensor(x)
+            or not torch.is_tensor(y)
+            or x.ndim not in (2, 3)
+            or x.shape[-1] != INPUTS
+            or x.numel() > LIMIT * LENGTH * INPUTS
+            or y.shape != (*x.shape[:-1], 8)
+            or not x.is_floating_point()
+            or not y.is_floating_point()
+        ):
+            raise ValueError("Invalid retained driver lessons")
+        if not x.numel():
+            return 0
+        states = x.detach().cpu().float().reshape(-1, INPUTS).numpy()
+        commands = y.detach().cpu().float().reshape(-1, 8).tolist()
+        lessons = [
+            (s, Controls(*a), 1.0) for s, a in zip(states, commands, strict=True)
+        ]
+        rows = _lesson_batch(lessons, direct=True, limit=LIMIT * LENGTH)
+        self._lessons = tuple(
+            torch.as_tensor(row, device=self.driver.bias.device) for row in rows
+        )
+        return len(lessons)
+
+    @torch.no_grad()
+    def retention_metrics(self):
+        """Training-set diagnostics. Quiet means no press was requested or held."""
+        if self._lessons is None:
+            return dict(retentionSamples=0, retentionLoss=0.0)
+        x, y, scale = self._lessons
+        output = self.model(x)
+        mean, _, shift = _parameters(output, torch.tanh)
+        was, wanted = x[:, -12:-9] > 0.5, y[:, 5:] > 0.5
+        matched = ((shift + self.driver.bias >= 0.0) == wanted) & (scale[:, 5:] > 0.0)
+        steer = scale[:, 1] > 0.0
+        error = (mean[:, 1].clamp(-1.0, 1.0) - y[:, 1]).abs()
+        stats = dict(
+            retentionLoss=_imitation(output, self.driver.bias, y, scale),
+            retentionSteerMAE=(error * steer).sum() / steer.sum().clamp_min(1),
+        )
+        for name, suffix, mask in (
+            ("Press", "Presses", ~was & wanted),
+            ("Release", "Releases", was & ~wanted),
+            ("Quiet", "Quiet", ~was & ~wanted),
+        ):
+            valid = mask & (scale[:, 5:] > 0.0)
+            for prefix, selected in (("retention", slice(None)), ("retentionJump", 0)):
+                stats[prefix + suffix] = valid[:, selected].sum()
+                stats[prefix + name + "Matches"] = (valid & matched)[:, selected].sum()
+        values = torch.stack(tuple(stats.values())).tolist()
+        return dict(retentionSamples=len(x), **dict(zip(stats, values, strict=True)))
 
     @property
     def model(self):
@@ -118,7 +247,10 @@ class Actor:
                 and info["ready"] is True
                 and 0 <= state["steps"] == info["updates"] <= generation
             ):
-                return cls(generation, device, state)
+                actor = cls(generation, device, state)
+                actor.movement = state.get("movement")
+                actor.foundation = data["independent"].get("foundation")
+                return actor
         except (KeyError, TypeError) as exc:
             raise ValueError("Missing autonomous driver checkpoint") from exc
         raise ValueError("No consistent stage 7 autonomous driver checkpoint")
@@ -136,7 +268,7 @@ class Actor:
     @torch.no_grad()
     def sample(self, x, *, generator=None):
         output = self.driver.model(x)
-        dist = self.driver._distribution(output)
+        dist = self._distribution(output)
         axes, buttons = dist
         noise = torch.randn(
             axes.loc.shape, device=x.device, dtype=x.dtype, generator=generator
@@ -160,12 +292,15 @@ class Actor:
         *,
         timeout=None,
         timeout_value=None,
+        policy_mask=None,
         epochs=4
     ):
         """Train on one on-policy [time, ..., feature] window, in memory only.
 
         next_x is the following observation per car. The done flag is only for
-        true terminals. Keep windows short enough to fit observation storage.
+        true terminals. A false policy_mask entry means a frozen movement
+        drove the car. Include that reward in the return and value loss, but
+        never attribute the action or its entropy to the trainable driver.
         """
         n = value.numel()
         if (
@@ -178,6 +313,12 @@ class Actor:
             or log_prob.shape != value.shape
         ):
             raise ValueError("Invalid PPO window dimensions or update budget")
+        if policy_mask is not None and (
+            policy_mask.dtype != torch.bool
+            or policy_mask.shape != value.shape
+            or policy_mask.device != value.device
+        ):
+            raise ValueError("Expected a boolean policy mask matching the value tensor")
         model, optim = self.driver.model, self.driver.optimizer
         with torch.no_grad():
             last = self.values(next_x)
@@ -185,9 +326,41 @@ class Actor:
                 rewards, value, done, last, timeout=timeout, timeout_value=timeout_value
             )
             targets = (adv + value).reshape(n)
-            adv = (
-                (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(0.03)
-            ).reshape(n)
+            raw = (
+                torch.ones_like(value, dtype=torch.bool)
+                if policy_mask is None
+                else policy_mask
+            )
+            count = n if policy_mask is None else int(raw.sum().item())
+            if not count:
+                return dict(
+                    decisions=n,
+                    rawDecisions=0,
+                    epochs=0,
+                    exploration=self.exploration,
+                    policyLoss=0.0,
+                    valueLoss=0.0,
+                    entropy=0.0,
+                    kl=0.0,
+                    parentKL=0.0,
+                    clipPct=0.0,
+                    expectedButtonMismatchPct=0.0,
+                    deterministicJumpPct=0.0,
+                    sampledJumpPct=0.0,
+                    **self.retention_metrics(),
+                )
+            if count == n:
+                adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(0.03)
+            else:
+                centered = (adv - (adv * raw).sum() / count) * raw
+                adv = centered / (centered.square().sum() / count).sqrt().clamp_min(
+                    0.03
+                )
+            adv = adv.reshape(n)
+            raw = raw.reshape(n)
+            # Losses are averaged by minibatch, then accumulated by row count.
+            # Undo dilution by frozen rows for every term except the critic.
+            weight = raw.to(adv.dtype) * (n / count)
             x, action, log_prob = (
                 x.reshape(n, INPUTS),
                 action.reshape(n, 8),
@@ -196,7 +369,7 @@ class Actor:
             # Keep hidden activations bounded even with many parallel fields.
             batches = x.split(self.chunk)
             old = torch.cat([model(batch) for batch in batches])
-            previous = self.driver._distribution(old)
+            previous = self._distribution(old)
             buttons = action[:, 5:]
             # Scalar norm checks avoid an observation-sized temporary.
             valid = (
@@ -210,31 +383,46 @@ class Actor:
                 & (x[:, -8:] == 0.0).all()
                 & (next_x[..., -8:] == 0.0).all()
                 & torch.isclose(old[:, -1], value.reshape(n), atol=0.005).all()
-                & torch.isclose(_log_prob(previous, action), log_prob, atol=0.005).all()
+                & (
+                    torch.isclose(_log_prob(previous, action), log_prob, atol=0.005)
+                    | ~raw
+                ).all()
             )
             if not valid.item():
                 raise ValueError("Stale or invalid direct control rollout")
-            opening = ((x[:, 13] == 1.0) & (x[:, 26] == 0.0)).float()
+            opening = ((x[:, 13] == 1.0) & (x[:, 26] == 0.0) & raw).float()
             if self.parent is not None:
                 reference = torch.cat([self.parent(batch) for batch in batches])
+            if self._lessons is not None:
+                states, labels, scale = self._lessons
+                lesson_prior = self._distribution(model(states))
 
         def objectives(output, rows):
-            dist = self.driver._distribution(output)
+            dist = self._distribution(output)
             ratio = (
                 (_log_prob(dist, action[rows]) - log_prob[rows])
                 .clamp(-16.0, 16.0)
                 .exp()
             )
-            policy = -torch.minimum(
-                ratio * adv[rows], ratio.clamp(0.82, 1.18) * adv[rows]
+            policy = -(
+                weight[rows]
+                * torch.minimum(ratio * adv[rows], ratio.clamp(0.82, 1.18) * adv[rows])
             ).mean()
             critic = F.smooth_l1_loss(output[:, -1], targets[rows])
-            entropy = sum(d.entropy().sum(-1) for d in dist).mean()
+            entropy = (weight[rows] * sum(d.entropy().sum(-1) for d in dist)).mean()
             drift = output.new_zeros(())
             if self.parent is not None:
+                # Anchor the underlying deployed policy. Annealing must not
+                # silently increase the strength of the parent penalty.
                 frozen = self.driver._distribution(reference[rows])
-                drift = sum(torch.distributions.kl_divergence(a, b).sum(-1)
-                            for a, b in zip(frozen, dist)).mean()
+                current = self.driver._distribution(output)
+                drift = (
+                    weight[rows]
+                    * sum(
+                        torch.distributions.kl_divergence(a, b).sum(-1)
+                        for a, b in zip(frozen, current)
+                    )
+                ).mean()
             return policy, critic, entropy, ratio, drift
 
         params = tuple(model.parameters())
@@ -248,8 +436,14 @@ class Actor:
                     model(batch), slice(start, start + len(batch))
                 )
                 (
-                    (policy + 0.5 * critic - 0.001 * entropy + 0.05 * drift) * (len(batch) / n)
+                    (policy + 0.5 * critic - 0.001 * entropy + 0.05 * drift)
+                    * (len(batch) / n)
                 ).backward()
+            if self._lessons is not None:
+                # One auxiliary gradient per epoch, independent of chunk count.
+                # Never treat a demonstration as an on-policy action or reward.
+                imitation = _imitation(model(states), self.driver.bias, labels, scale)
+                (0.025 * min(1.0, len(states) / 8.0) * imitation).backward()
             torch.nn.utils.clip_grad_norm_(params, 0.75, error_if_nonfinite=True)
             # Same joint-distribution budget as the raw learner, including a
             # separate kickoff check so open play cannot hide run-up damage.
@@ -259,15 +453,24 @@ class Actor:
                 optim.step()
                 for attempt in range(9):
                     proposed = torch.cat([model(batch) for batch in batches])
-                    current = self.driver._distribution(proposed)
+                    current = self._distribution(proposed)
                     shift = sum(
                         torch.distributions.kl_divergence(a, b).sum(-1)
                         for a, b in zip(previous, current)
                     )
                     change = torch.maximum(
-                        shift.mean(),
+                        (shift * weight).mean(),
                         (shift * opening).sum() / opening.sum().clamp_min(1),
                     )
+                    if self._lessons is not None:
+                        # Safety on scarce verified states cannot be diluted
+                        # by a much larger batch of unrelated self-play rows.
+                        after = self._distribution(model(states))
+                        lesson_kl = sum(
+                            torch.distributions.kl_divergence(a, b).sum(-1)
+                            for a, b in zip(lesson_prior, after)
+                        ).mean()
+                        change = torch.maximum(change, lesson_kl)
                     if change.item() <= MAX_KL:
                         output, kl = proposed, change
                         accepted += 1
@@ -286,13 +489,22 @@ class Actor:
             policy, critic, entropy, ratio, drift = objectives(output, slice(None))
             if accepted:
                 self.driver.steps += 1
+            probs = previous[1].probs
+            mismatch = 1.0 - torch.maximum(probs, 1.0 - probs).prod(-1)
             return dict(
                 decisions=n,
+                rawDecisions=count,
                 epochs=accepted,
+                exploration=self.exploration,
+                expectedButtonMismatchPct=100.0 * (mismatch * weight).mean().item(),
+                deterministicJumpPct=100.0
+                * ((probs[:, 0] >= 0.5) * weight).mean().item(),
+                sampledJumpPct=100.0 * (buttons[:, 0] * weight).mean().item(),
                 policyLoss=policy.item(),
                 valueLoss=critic.item(),
                 entropy=entropy.item(),
                 kl=kl.item(),
                 parentKL=drift.item(),
-                clipPct=100.0 * ((ratio - 1.0).abs() > 0.18).float().mean().item(),
+                clipPct=100.0 * (weight * ((ratio - 1.0).abs() > 0.18)).mean().item(),
+                **self.retention_metrics(),
             )

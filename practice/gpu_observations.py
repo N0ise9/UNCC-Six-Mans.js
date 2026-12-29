@@ -1,11 +1,10 @@
 """Batched observations for autonomous self-play in native RocketGPU order.
 
-Keep the deployed direct driver's column layout. This is a training adapter,
-not a replacement for LAN inference. Flight and intercepts are estimates at
-100 ms intervals without spin, curved corners or car collisions. Assignments
-use that race without the CPU rotation hysteresis. The CPU tactical planner,
-carry suggestions, optional route selection and retreat/pass classifications
-are unavailable and stay at their neutral values.
+Keep the deployed direct driver's column layout. The GPU trainer estimates
+flight and intercepts at 30 Hz without spin, curved corners or car
+collisions in the forecast. The CPU's emergency-keeper
+search, dribble steering suggestions and retreat/pass classifications are
+not available here.
 All inputs come from this frame or earlier decisions, never a future rollout.
 """
 from functools import lru_cache
@@ -13,7 +12,9 @@ from math import pi
 
 import torch
 
+from gpu_plans import plans, routes
 from match_freedom import INPUTS
+from match_plans import PLAN_WIDTH
 from match_policy import BASE_WIDTH, WIDTH
 from match_rotation import SIGNALS
 from neural_features import V3_WIDTH, V4_WIDTH, V5_WIDTH, V6_WIDTH, FIELD
@@ -45,8 +46,8 @@ def _constants(device, count):
     return (torch.tensor(direction, device=device, dtype=torch.float32)[None, :],
             torch.arange(count, device=device), torch.tensor(PADS, device=device, dtype=torch.float32),
             torch.tensor(ordering, device=device), torch.tensor(pads, device=device),
-            torch.arange(31, dtype=torch.float32, device=device)/10,
-            torch.tensor([round(t*10) for t in TIMES], device=device))
+            torch.arange(91, dtype=torch.float32, device=device)/30,
+            torch.tensor([round(t*30) for t in TIMES], device=device))
 
 
 def _dot(a, b):
@@ -143,9 +144,13 @@ def _intercepts(cars, path, valid, t, facing):
     dt = (run - torch.maximum(turn, brake)).relu()
     initial = closing.clamp(0., 2300.)
     accel = 990 + .65*(1400-initial).relu()
-    climb = (run-.18).relu()
-    hold = run.clamp_max(.2)
-    jump = (292-325*run)*run + 1458*hold*(run-.5*hold) + 292*(run-.23).relu()
+    # A car may delay takeoff. Long ground runs must not be charged for
+    # a jump which would already have landed by the time of contact.
+    jump_time = torch.minimum(run, 1.34+fuel*(1058/650))
+    climb = (jump_time-.18).relu()
+    hold = jump_time.clamp_max(.2)
+    jump = ((292-325*jump_time)*jump_time + 1458*hold*(jump_time-.5*hold)
+            + 292*(jump_time-.23).relu())
     height = (path[:, None, :, 2]-150-jump).relu()
     lift = torch.minimum(climb, fuel)
     available = (fuel - climb + (climb.square()-2*height/1058).relu().sqrt()).relu()
@@ -154,7 +159,9 @@ def _intercepts(cars, path, valid, t, facing):
     drive = (initial*dt + accel*burn*(dt-.5*burn)
              + (1410-initial-accel*burn).relu()*(coast + torch.expm1(-coast)))
     miss = torch.hypot(x-vx*run, y-vy*run)
-    ground = ((t >= recover) & (height <= 1058*lift*(climb-.5*lift))
+    half_accel = .5*((1600-speed).relu()+1000*(fuel > 0.))
+    ground = ((t >= recover) & (gap <= 145.+run*(speed+half_accel*run))
+              & (height <= 1058*lift*(climb-.5*lift))
               & ((speed <= 300) | (run >= 1.35) | (miss <= 145+1750*run.square()))
               & ((gap <= 145) | (gap + 1750*brake.square() <= 145+drive)
                  | ((closing > 0) & (miss <= 145))))
@@ -169,7 +176,7 @@ def _intercepts(cars, path, valid, t, facing):
     last = valid.sum(-1, keepdim=True)-1
     index = torch.where(reachable.any(-1), first, last)
     hit = path.gather(1, index[..., None].expand(-1, -1, 6))
-    eta = torch.where(reachable.any(-1), first.float()*.1, 3.)
+    eta = torch.where(reachable.any(-1), first.float()/30, 3.)
     return torch.where(cars[..., 18] > .5, 4., eta), hit[..., :3], hit[..., 3:]
 
 
@@ -312,9 +319,16 @@ class History:
         self.jump = cars.new_zeros((e, c))
         self.age = torch.zeros((e, c), dtype=torch.long, device=cars.device)
         self.traits = cars.new_zeros((e, c, TRAITS))
+        self.leader = torch.zeros_like(self.age, dtype=torch.bool)
+        self.cover = torch.zeros_like(self.leader)
+        self.exits = torch.zeros_like(self.age, dtype=torch.int32)
+        self.velocity = cars.new_zeros((e, 3))
 
     def reset(self, mask):
         self.age.masked_fill_(mask[:, None], 0)
+        self.leader.masked_fill_(mask[:, None], False)
+        self.cover.masked_fill_(mask[:, None], False)
+        self.exits.masked_fill_(mask[:, None], 0)
 
     def _advance(self, x, context, cars, ball, previous, d, delta, gap, touched,
                  allies, rivals, order, mask):
@@ -339,8 +353,11 @@ class History:
         context[..., V3_WIDTH+12:V3_WIDTH+22] = torch.cat((
             (offset/7.5)[..., None], diff[..., :3]*scale/3000, diff[..., 3:6]*scale/1150,
             diff[..., 6:]*scale/4600), -1)
+        # Measure the car's progress toward the *earlier* ball position.
+        # A ball flying at a stationary car must not look like a challenge.
         old_gap = _length(prior[..., :3]-prior[..., 3:6])
-        progress = _clip((old_gap-gap)/1150)*known
+        current = _length(prior[..., :3]-cars[..., :3])
+        progress = _clip((old_gap-current)/1150)*known
         context[..., V3_WIDTH+22:V4_WIDTH] = _seats(
             progress[..., None], order).squeeze(-1)*mask*known[..., None]
 
@@ -375,8 +392,94 @@ class History:
         self.age.add_(live)
 
 
+def _roles(cars, ball, d, ids, allies, count, point, own, opponent, gap, delta, relative,
+           facing, toward, aim, active, danger, history):
+    """Shared rotation assignment and separate motor positioning roles."""
+    pos, vel = cars[..., :3], cars[..., 3:6]
+    # Use policy.arrival to break three-second horizon ties. Retaining the
+    # true ETA in the race block still distinguishes an unreachable play.
+    dx = delta[..., :2]/gap.clamp_min(1.)[..., None]
+    pace = (1200+.38*_dot(dx, vel[..., :2])+(10*cars[..., 15]).clamp_max(300)).clamp(750, 2200)
+    arrival = gap/pace+.32*(1.-_dot(dx, facing))
+    eta = torch.where(own >= 3., own+arrival, own)
+    carry = ((cars[..., 16] > .5) & (ball[:, None, 2] < 245) & (gap < 230)
+             & (delta[..., 1]*d > -65) & (_length(relative) < 470)
+             & (_length(ball[:, None, 3:5]) > 150))
+    speed = _length(vel)
+    committed = carry | ((eta <= .6) & (toward > 200) & (toward > .66*speed)
+                         & (_dot(vel, delta) > -80*gap)
+                         & ((aim > .3) | (cars[..., 16] < .5) | (toward > .94*speed)))
+    if history is not None:
+        previous = history.leader
+        retained = previous & (_length(history.velocity-ball[:, 3:6])[:, None] <= 600)
+        covered = history.cover
+    else:
+        retained = previous = covered = torch.zeros_like(active)
+    priority = eta+torch.where(danger, 0., ((-toward)/2700).clamp(0., .36)
+                               -.13*committed-.14*(retained & (toward > 70))-30.*carry)
+    candidates = allies & active[:, None]
+
+    def best(cost, mask):
+        return torch.where(mask, cost[:, None], torch.inf).argmin(-1)
+
+    leader = best(priority+gap*1e-7, candidates)
+    leads = (leader == ids) & active
+    depth = d*(pos[..., 1]+.34*vel[..., 1])+.19*pos[..., 0].abs()-370*covered
+    cover = (best(depth, candidates & ~leads[:, None]) == ids) & (count == 3) & active
+    role = (~leads).long()+cover.long()
+    exits = (~leads & (gap < 1550) & (toward > 170) & (committed | previous | (eta < .85)))
+    yielding = exits
+    if history is not None:
+        history.exits.copy_(torch.where(exits, 5, (history.exits-1).relu())*(active & ~leads))
+        yielding = history.exits > 0
+        history.velocity.copy_(ball[:, 3:6])
+        history.leader.copy_(leads)
+        history.cover.copy_(cover)
+    first = eta.gather(1, leader)
+    target = point.gather(1, leader[..., None].expand(-1, -1, 3))
+    signals = _stack(leads, role == 1, cover, yielding, carry.gather(1, leader),
+                     committed.gather(1, leader), committed, retained.gather(1, leader),
+                     (first/3).clamp_max(1.), _clip(eta-first), _clip(opponent.clamp_max(3)-first),
+                     toward.gather(1, leader)/2300, toward/2300,
+                     (target[..., 0]-pos[..., 0])*d/8200, (target[..., 1]-pos[..., 1])*d/10400,
+                     count/3)
+    # neural_position uses the simple arrival race for mechanics, regardless
+    # of the team's persistent higher-level match assignment.
+    motor_first = (best(eta-30*carry, candidates) == ids) & active
+    motor_last = best(d*pos[..., 1], candidates & ~motor_first[:, None]) == ids
+    motor = (~motor_first).long()+(motor_last & (count == 3)).long()
+    return role, motor, leader, signals*active[..., None], carry, yielding, target
+
+
+def _support(cars, ball, d, role, count, live_mates, live_rivals):
+    """Predict central cover, last player in doubles or a short outlet."""
+    bx = (ball[:, :1]+.32*ball[:, 3:4]).clamp(-3800, 3800)
+    by = (ball[:, 1:2]+.32*ball[:, 4:5])*d
+    side = torch.where((bx > 0) | ((bx == 0) & (d == 1)), 1., -1.)
+    x, y = cars[..., 0], cars[..., 1]
+    close = torch.hypot(x+.55*cars[..., 3]-bx, y+.55*cars[..., 4]-by*d) < 1300
+    pressing = (live_rivals & close[:, None]).any(-1) | (ball[:, 4:5]*d < -150)
+    held = (cars[..., 16] > .5) & (_length(cars[..., :3]-ball[:, None, :3]) < 300)
+    carrying = (live_mates & held[:, None]).any(-1)
+    depth = torch.where((d*ball[:, 1:2] > 0) & (ball[:, 2:3] < 245),
+                        torch.where(pressing, 3250., torch.where(carrying, 2350., 2800.)), 2800.)
+    cx = torch.where(count == 3, .24*bx, .38*bx-side*650)
+    cy = torch.where(count == 3, (by-depth).clamp(-4550, 1550), (by-1870).clamp(-4420, 2350))
+    cx = torch.where(by < -2250, -side*650, cx)
+    cy = torch.where(by < -2250, -4650., cy)
+    # The second car takes the closer diagonal wing unless it overlaps the ball.
+    wings = .38*bx[..., None]+1290*_stack(-side, side)
+    wy = (by-1090).clamp(-3900, 3550)
+    blocked = (wings-bx[..., None]).abs() < 650
+    cost = torch.hypot(x[..., None]-wings, (y-d*wy)[..., None])+.3*wings.abs()+10000*blocked
+    wx = wings.gather(-1, cost.argmin(-1, keepdim=True)).squeeze(-1)
+    second = (role == 1) & (count == 3)
+    return _stack(torch.where(second, torch.where(by < -2900, side*1450, wx), cx),
+                  d*torch.where(second, torch.where(by < -2900, -4090., wy), cy))
+
+
 def _position(context, cars, ball, d, role, count, mate, rival, eta, point, behind,
-              facing, nearby, active):
+              facing, nearby, active, support, cover, risk, earliest, margin, carry):
     """Compare the cost of detouring to the nearest pads en route to contact."""
     x, y, z = cars[..., :3].unbind(-1)
     fx, fy = facing.unbind(-1)
@@ -390,19 +493,32 @@ def _position(context, cars, ball, d, role, count, mate, rival, eta, point, behi
         return _stack(forward, lateral, _clip(turn*5), _clip(gap/3200), _clip((vx*dx+vy*dy)/gap/2300))
 
     toward = point[..., :2]-cars[..., :2]
-    direct = _length(toward)
     result = context[..., _POSITION:_FIELD]
     result[..., :8] = _stack(role == 0, (role == 1) & (count > 2), (role > 0) & (role == count-1),
                              _clip(rival.clamp_max(3)-eta), _clip(mate.clamp_max(3)-eta), behind/2,
                              _clip((ball[:, None, 1]-y)*d/1500), _clip((point[..., 1]-y)*d/1500))
     result[..., 8:13] = route(*toward.unbind(-1))
     result[..., 13] = _clip((point[..., 2]-z)/1000)
+    last = (role > 0) & (role == count-1)
+    guarding = (risk > 0) & (earliest <= 1.6) & ~carry & (last | ((role == 0) & (margin < -.16)))
+    depth = _length(cover-ball[:, None, :2])
+    guarding &= last | (depth >= 700)
+    fraction = torch.minimum(torch.where(count > 1, .5, .8),
+                             torch.where(count > 1, 780., 1550.)/depth.clamp_min(1.))
+    shadow = ball[:, None, :2]+fraction[..., None]*(cover-ball[:, None, :2])
+    lane = torch.where(guarding[..., None], torch.where(last[..., None], cover, shadow), support)
+    has_lane = (role > 0) | guarding
+    toward = torch.where(has_lane[..., None], lane-cars[..., :2], toward)
+    direct = _length(toward)
+    result[..., 14:19] = route(*toward.unbind(-1))*has_lane[..., None]
+    result[..., 19] = guarding
     for i in (0, 1):
         via = nearby[..., i, :2]*d[..., None]
         extra = _length(via)+_length(toward-via)-direct
         result[..., 20+6*i:26+6*i] = torch.cat((
             route(*via.unbind(-1))[..., :4], _stack(_clip(extra/1100), nearby[..., i, 2] <= 0)), -1)
     result.mul_(active[..., None])
+    return toward+cars[..., :2], guarding
 
 
 @torch.no_grad()
@@ -454,19 +570,29 @@ def observe(cars, ball, pads, previous, *, scores=None, remaining=None, touched=
     # The same identity is used in every block, even when two cars cross.
     # Stable id tie-breaker for exact mirrored positions.
     priority = eta + gap.clamp_max(15000)*.000001
-    better = ((priority[:, None] < priority[..., None]) |
-              ((priority[:, None] == priority[..., None]) & (ids[None, :] < ids[:, None])))
-    role = (better & live_mates).sum(-1)
-    if opening is None:
-        opening = spawn_role(cars)
-    rank = torch.where(ko, opening, role)
     mate = torch.where(live_mates, eta[:, None], 4.).amin(-1)
     opponent = torch.where(live_rivals, eta[:, None], 4.).amin(-1)
-    leader = torch.where(allies, priority[:, None], torch.inf).argmin(-1)
-    first = eta.gather(1, leader).clamp_max(3.)
-    first_point = point.gather(1, leader[..., None].expand(-1, -1, 3))
+    first = torch.where(allies, eta[:, None], 3.).amin(-1).clamp_max(3.)
     own = eta.clamp_max(3.)
     point = torch.where(live[..., None], point, ball[:, None, :3])
+    active = live & ~ko
+    offset = point-pos
+    toward = _dot(vel, offset)/_length(offset).clamp_min(1.)
+    aim = _dot(forward, offset)/_length(offset).clamp_min(1.)
+    relative = vel-ball[:, None, 3:6]
+    if n > 2:
+        role, motor, leader, signals, carry, yielding, target = _roles(
+            cars, ball, d, ids, allies, count, point, own, opponent, gap, delta,
+            relative, facing, toward, aim, active, danger, history)
+        support = _support(cars, ball, d, motor, count, live_mates, live_rivals)
+    else:
+        role = motor = torch.zeros_like(live, dtype=torch.long)
+        leader = ids[None].expand(e, -1)
+        carry = yielding = torch.zeros_like(live)
+        target, support = point, point[..., :2]
+    if opening is None:
+        opening = spawn_role(cars)
+    rank = torch.where(ko, opening, torch.where(live, role, count))
     order = []
     for mask, slots in ((mates, 2), (rivals, 3)):
         keys = torch.where(mask, priority[:, None], torch.inf)
@@ -503,7 +629,6 @@ def observe(cars, ball, pads, previous, *, scores=None, remaining=None, touched=
                               info[..., 3])*present[..., None]).flatten(-2)
     nearby = _pads(x, context, cars, pads, d, layout, indices, canonical)
     context[..., 141:165] = _mechanics(cars, ball, d, facing, pitch, roll, live_mates, live_rivals)
-    relative = vel-ball[:, None, 3:6]
     speed = _dot(delta, relative)
     closest = (speed/_dot(relative, relative).clamp_min(1.)).clamp(0., 1.5)
     bz = (ball[:, None, 2]+closest*(ball[:, None, 5]-325*closest)).clamp_min(93.)
@@ -522,10 +647,10 @@ def observe(cars, ball, pads, previous, *, scores=None, remaining=None, touched=
     if history is not None:
         history._advance(x, context, cars, ball, previous, d, delta, gap, touched,
                          live_mates, live_rivals, order, present)
-    active = live & ~ko
     behind = (live_mates & ((ball[:, None, 1:2]-pos[:, None, :, 1])*d[..., None] > 0)).sum(-1)
-    _position(context, cars, ball, d, role, count, mate, opponent, own, point, behind,
-              facing, nearby, active)
+    end, guarding = _position(context, cars, ball, d, motor, count, mate, opponent, own,
+                              point, behind, facing, nearby, active, support, cover,
+                              risk, earliest, margin, carry)
     times = path.index_select(1, samples)
     mask = valid.index_select(1, samples)[:, None]
     sx, sy, sz, svx, svy, svz = times[:, None].unbind(-1)
@@ -534,9 +659,6 @@ def observe(cars, ball, pads, previous, *, scores=None, remaining=None, touched=
     context[..., start:start+7*len(TIMES)] = (_stack(mask, sx*side/4096, sy*side/5200, sz/2050,
         svx*side/6000, svy*side/6000, svz/6000)*mask[..., None]).flatten(-2)
     start += 7*len(TIMES)
-    offset = point-pos
-    toward = _dot(vel, offset)/_length(offset).clamp_min(1.)
-    aim = _dot(forward, offset)/_length(offset).clamp_min(1.)
     hits = _stack(one, own/3, own < 3, point[..., 0]/4096, point[..., 1]/5200, point[..., 2]/2050,
                   toward/2300, aim)*live[..., None]
     aligned = torch.cat((hits[:, :, None], _seats(hits, order)*present[..., None]), -2)
@@ -545,16 +667,17 @@ def observe(cars, ball, pads, previous, *, scores=None, remaining=None, touched=
     context[..., start+48:start+54] = _stack(earliest/3, margin/3, risk, risk > 0,
                                              d*cover[..., 0]/4096, d*cover[..., 1]/5200)
     context[..., start+54:start+63] = cones.flatten(-2)
-    carry = ((ground > .5) & (ball[:, None, 2] < 245) & (gap < 230) & (delta[..., 1]*d > -65)
-             & (_length(relative) < 470) & (_length(ball[:, None, 3:5]) > 150))
-    committed = carry | ((own <= .6) & (toward > 200) & (toward > .66*_length(vel)) & (aim > .3))
     # The CPU driver receives a team assignment only in 2v2 and 3v3.
     if n > 2:
-        x[..., WIDTH:WIDTH+SIGNALS] = _stack(role == 0, role == 1, role == 2, one*0.,
-            carry.gather(1, leader), committed.gather(1, leader), committed, one*0., first/3,
-            _clip(own-first), _clip(margin), toward.gather(1, leader)/2300, toward/2300,
-            (first_point[..., 0]-pos[..., 0])*d/8200, (first_point[..., 1]-pos[..., 1])*d/10400,
-            count/3)*active[..., None]
+        x[..., WIDTH:WIDTH+SIGNALS] = signals
+    plan = plans(cars, facing, d, leader, point, incoming, own, opponent, lead, clock, danger)
+    motor_routes, ratings, choices = routes(
+        cars, ball, layout, pads, d, facing, active, role, motor, count, point, target,
+        end, support, own, opponent, danger, risk, earliest, margin, touched, yielding, guarding)
+    context[..., -12:] = motor_routes
+    plan[..., 29:32] = ratings
+    x[..., WIDTH+SIGNALS:WIDTH+SIGNALS+PLAN_WIDTH] = plan*active[..., None]
+    x[..., WIDTH+SIGNALS+PLAN_WIDTH:-17] = choices
     # Direct actions have no assisted tactic or reference controls.
     x[..., -17:-9] = previous
     x[..., -9] = flip

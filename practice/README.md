@@ -833,6 +833,7 @@ the same generated practice field as the CPU trainer.
 npm run practice:gpu -- --team-size 3 --fields 128 --window 128 --updates 6
 npm run practice:gpu -- --run trial --updates 92
 npm run practice:gpu -- --run trial --resume --updates 92
+npm run practice:gpu -- --run league-trial --rival league --updates 92
 ```
 
 Only named runs save files. The physical practice directory contains
@@ -853,32 +854,66 @@ window size, 92 consecutive updates cover even a game with maximum kickoff
 pauses, extended play at zero and maximum overtime. Three updates cover
 only 25.6 simulated seconds per field.
 
-The GPU runs eight 120 Hz physics ticks per 15 Hz decision. It trains both
-colors using the same direct driver with five independent axes, three buttons
-and pulsed braking. Positions, pad timers, contacts, history, predictions,
-controls and rewards stay on the device between decisions. The CPU handles
-launches, update checks, logging and storage. Rewards include actual goals,
-results, opponent possessions and changes in ball territory and team proximity.
-No action earns points simply for being attempted.
+Eight 120 Hz physics ticks run per 15 Hz decision. Positions, pad timers,
+contacts, history, predictions, controls and rewards stay on the GPU between
+decisions. The CPU coordinates launches, update checks, logging and storage.
+The direct driver has five independent axes, three buttons and pulsed braking.
+The policy sees rotation assignments, ball projections and boost route
+estimates. Exploration scales down from 0.40 to 0.18 over 256 updates.
+The scale affects training only. The same probability law is used to collect
+actions and measure policy changes.
 
-This is a transfer experiment. The raw driver excludes the Academy selector,
-assisted controls, tactical route planner and external opponents. Estimated
-intercepts, ball projections, rotation assignments, reward shaping and the
-last bounce at zero can differ from the production trainer. Compare the
-driver on RocketSim before drawing conclusions about playing strength.
+Choose the opponent mix with `--rival`. The default `mixed` splits the fields
+between self-play and the frozen starting driver. With 128 fields, `league`
+runs 64 self-play fields, 32 against that frozen driver and 32 against
+Nexto. Each opponent plays both colors. Use `self`, `parent` or `nexto`
+for a single opponent. Nexto requires the existing verified local sparring
+installation. Its observations and inference also run on the GPU. Keep
+the opponent mix when resuming a run. A new mix needs a new run name.
+
+When available, Norm uses the frozen launch and retained movement selector.
+Only controls sampled by the learner contribute to its policy gradient.
+The critic also sees the consequences of selected movements. Opponent rows
+are excluded from both. The learner separately rehearses up to 512 saved
+control examples. Retention scores describe those same examples. They
+cannot establish that a move works in play.
+
+Rewards include goals, results, opponent possessions and changes in ball
+territory and team proximity. The GPU counts first contact per 15 Hz
+interval. A contact on both sides in one interval is reported separately.
+Contact alone earns no bonus. Training totals include games in progress
+for touches and goals. Only finished games contribute wins and losses.
+
+The GPU omits the full Academy fallback used during LAN play. Forecasts,
+roles, collisions, reward shaping and the last bounce at zero can differ
+from the CPU trainer. Use independent RocketSim checks before judging a
+candidate. These checks leave the current driver and Academy records intact.
 
 ```powershell
 $run = Join-Path $env:LOCALAPPDATA 'Norm Practice\gpu-selfplay\trial'
 $python = 'practice\.local\neural311\Scripts\python.exe'
 & $python practice/gpu_compare.py
+& $python practice/gpu_parity.py --candidate "$run\candidate.pt" --parent "$run\parent.pt"
 & $python practice/gpu_validate.py --candidate "$run\candidate.pt" --parent "$run\parent.pt" --team-size 3 --seeds 36 --seconds 30
+& $python practice/gpu_validate.py --candidate "$run\candidate.pt" --parent "$run\parent.pt" --controller academy --team-size 3 --seeds 36 --seconds 30
+& $python practice/gpu_sparring.py --candidate "$run\candidate.pt" --parent "$run\parent.pt" --team-size 3 --kickoffs --seeds 20
+& $python practice/gpu_sparring.py --candidate "$run\candidate.pt" --parent "$run\parent.pt" --team-size 3 --seconds 300 --seeds 2
 ```
 
-The first command compares five fixed driving sequences from identical
-spawns. The second swaps colors on paired, seeded RocketSim plays. A play
-ends at the first goal or time limit. Review the results by start type and
-rerun with a fresh `--seed` after tuning. The short defaults check wiring only.
-Neither test promotes a candidate.
+`gpu_compare.py` checks physics on identical starts, including jumps and shots.
+`gpu_parity.py` compares raw driver outputs from the same RocketSim frames.
+`gpu_validate.py` swaps colors for paired plays ending at the first goal
+or time limit. Its default uses saved movements when available. Use
+`--controller raw` for independent controls alone or `--controller academy`
+to also enable the frozen Academy fallback.
+
+`gpu_sparring.py` uses the Academy fallback for both drivers against the
+same full-speed Nexto opponent. The kickoff check separates first touch
+from advantage 1.2 seconds later or at a goal. Its wins and losses refer
+to that follow-up estimate. Use `--seconds 300` to play entire matches
+on each color, including overtime. The optional `--opponent protected`
+works for matches and short probes. Repeat with fresh seeds after tuning.
+No test promotes a candidate or changes Academy graduation requirements.
 
 ### Pro replay outcome chains
 

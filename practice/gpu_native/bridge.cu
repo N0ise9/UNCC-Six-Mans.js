@@ -39,6 +39,21 @@ namespace
     {
         uint64_t last_touch;
         float brake;
+        float pedal;
+        bool touched;
+
+        // Match Simulation._observe: a continuous hit, even with one
+        // physics tick of separation, is a single touch. Accumulate every
+        // new contact over the eight substeps, including across windows.
+        __device__ void observe(const BallHitInfo &hit)
+        {
+            if (!hit.is_valid)
+                return;
+            uint64_t now = hit.tick_count_when_hit;
+            if (last_touch == ~0ULL || now > last_touch + 2)
+                touched = true;
+            last_touch = now;
+        }
     };
 
     template <class T>
@@ -108,10 +123,13 @@ namespace
         float *scores = pads + n * 34;
         float *touches = scores + n * 2;
         float *executed = touches + n * c;
-        executed[i] = initial || reset ? 0.f : car.last_controls.throttle;
-        uint64_t touch = car.last_ball_contact_start;
-        touches[i] = !initial && !reset && touch != ~0ULL && touch != drivers[i].last_touch;
-        drivers[i].last_touch = touch;
+        executed[i] = initial || reset ? 0.f : drivers[i].pedal;
+        if (initial || reset)
+            drivers[i] = Driver{~0ULL, 0.f, 0.f, false};
+        else
+            drivers[i].observe(car.ball_hit_info);
+        touches[i] = drivers[i].touched;
+        drivers[i].touched = false;
         if (i % c)
             return;
         auto &ball = view.ball_states[env];
@@ -132,6 +150,7 @@ namespace
             return;
         const float *x = inputs + i * 8;
         auto car = detail::CarSpanFromBytes(view.car_states)[i];
+        driver[i].observe(car.ball_hit_info);
         CarControls a{x[0], x[1], x[2], x[3], x[4], uint8_t(x[5] > .5f),
                       uint8_t(x[6] > .5f), uint8_t(x[7] > .5f)};
         Vec3 v = car.vel, f = car.basis_forward;
@@ -145,6 +164,13 @@ namespace
         driver[i].brake = request - braking;
         if (pulse)
             a.throttle = braking ? copysignf(1.f, x[0]) : 0.f;
+        // RocketSim reports the actual controller input (including brake
+        // pulses), but drives the wheels at full throttle while boost is
+        // requested and available. RocketGPU expects that part of the
+        // drive input explicitly. Don't override air control or empty boost.
+        driver[i].pedal = a.throttle;
+        if (a.boost && car.boost > 0.f && car.is_on_ground && !car.is_demoed)
+            a.throttle = 1.f;
         out[i] = a;
     }
 
