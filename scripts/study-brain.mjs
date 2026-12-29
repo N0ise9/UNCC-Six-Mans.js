@@ -44,10 +44,14 @@ function project(row, source) {
   for (const raw of row.frames) {
     const sample = frame(raw, side, mode, lan);
     if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
-    if (league !== undefined && row.contactCredit === true &&
-        vector(raw.credits, 4, (v, i) => i === 0 ? within(v, 8) : range(v, .1)) &&
-        Math.abs(raw.credits.reduce((sum, v) => sum + v, 0) - sample.reward) <= .00003)
-      sample.credits = raw.credits;
+    if (league !== undefined && row.contactCredit === true) {
+      const expanded = vector(raw.credits, 17, (v, i) => within(v, i === 0 ? 8.2 : 1));
+      const legacy = vector(raw.credits, 4, (v, i) => i === 0 ? within(v, 8) : range(v, .1));
+      // Each component is rounded independently before the trainer writes it.
+      if ((expanded || legacy) && Math.abs(raw.credits.reduce((sum, v) => sum + v, 0) - sample.reward)
+          <= (expanded ? .00012 : .00003))
+        sample.credits = raw.credits;
+    }
     frames.push(sample);
   }
   return { version, source, driver, generation, updated, rival, side, mode, frames,

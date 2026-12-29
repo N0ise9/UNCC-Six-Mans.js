@@ -22,17 +22,27 @@ One autonomous learner plays full 1v1, 2v2 and 3v3 matches. The GPU runs the phy
 
 The learner controls throttle, braking, reverse, steering, pitch, yaw, roll, jump, boost and powerslide. It can use saved movements and launches or choose its own controls. Teammates share the score, so setting up a goal counts as much as finishing it.
 
-- Conceding costs 5 reward points. Scoring earns 4.5. Winning adds 2 and losing costs 2.
+- Scoring earns 6 reward points. Conceding costs 5. Winning adds 2 and losing costs 2.
 - An opponent who touches the ball and keeps uncontested control for three consecutive decisions costs the team 0.18 once per takeover. The same car must stay close and move with the ball. Parking nearby or trading deflections cannot establish control.
 - Projected shots help judge a car's touch. A shot approaching, missing or leaving the forecast gives no team credit. A defender must actually touch the ball and remove the projected threat to earn save credit.
 
-Each car also has a small individual reward for its own contribution. A play starts when its projected intercept comes within one second or it reaches the ball. An entire second beyond a 1.5-second intercept, a demolition or a restart ends the approach. Only a single identifiable car touching the ball in an open-play decision can start earning individual credit.
+Each car also earns points for its own contribution. For touch, entry and speed credit, a play starts when its projected intercept comes within one second or it reaches the ball. An entire second beyond a 1.5-second intercept, a demolition or a restart ends the approach. A single identifiable car must touch the ball in an open-play decision to start earning these three bonuses.
 
 - A helpful change in ball velocity toward the opposing net or away from our own earns up to 0.06. Creating or removing an immediate shot takes priority over raw power. Height together with airtime can raise the limit to 0.09. Each better touch earns only the improvement over the previous best in this play.
 - The first useful contact earns up to 0.02 times the square root of the boost fraction at entry, scaled by the quality of the contact. Taking a pad or spending boost after entry leaves that reading unchanged.
 - Speed earns up to 0.03 once, scaled by speed just before a useful touch and the quality of that touch. Within two seconds the team must score or the contributing car must establish control or make a save that stays clear for six decisions. An opposing touch cancels pending credit. A fast bystander gets no speed credit.
 
-The dashboard counts the individual bonuses paid to learners. In Brain the map shows the situation at the start of the displayed decision. Its reward breakdown shows the team result, touch, boost and speed credit from that decision. A clean touch and projected goal path are estimates from the physics interval. Only actual goals change the scoreboard. Match results still decide promotions.
+The league uses simulator events and short sequences of observations to judge the play. Positive individual rewards are suppressed while the ball projects into that car's net.
+
+- A save earns 0.30 after six clear decisions. An own goal costs the responsible car another 0.60 if its unique touch created the goal path and the ball went in within three seconds without another car touching it. An unsuccessful block of an incoming shot costs only the team concession.
+- A won challenge earns 0.04. A committed miss that carries the car past the ball and loses the play costs 0.025. Opposing touches within three decisions count as one 50/50. After up to nine decisions each side gets 0.01 for a neutral outcome, or the winner gets 0.04 and the loser gets nothing.
+- Moving with the ball under uncontested control earns the controlling car up to 0.015 per second, with an equal cost to each opponent. This ramps over two seconds and stops at 0.12 per possession. Parking stops the time bonus. Passing back and forth cannot refresh the allowance.
+- Demolishing an opponent earns 0.05 and getting demolished costs 0.05. Actual boost gained earns 0.00005 per unit up to 0.003 per decision. Spawn refills do not count.
+- A landed wave dash or speed flip that gains speed without boost on a useful route earns 0.004. A dodge reaching supersonic on empty earns 0.002. These have a shared two-second cooldown.
+- Advancing a controlled ground or air dribble earns 0.0005 or 0.001 per decision, up to 0.03. A flick, including a Musty, needs 160 units of follow-through toward the opposing end. That or an airborne bump ahead of a goal-bound ball after an air dribble earns 0.02. The combined limit is 0.05 per involvement. A verified mechanic can increase positive touch, entry, speed, challenge, 50/50, save and skill rewards by 10% once. It never multiplies team points or penalties.
+- Staying more than 120 units ahead of the ball for over 0.4 seconds gradually costs up to 0.0075 per second, except in the car's defensive quarter. In team modes an empty, beaten car that retreats into cover earns 0.015. Cutting across a committed teammate costs 0.024. Crowding a higher-priority teammate within 600 units in the attacking half costs 0.006 per second after a grace period. Staying at least 850 units away and within supporting reach earns up to 0.006 when the leading teammate advances the ball.
+
+The dashboard totals points earned and deducted across learner seats since the reward upgrade. Brain shows every 15 Hz decision in the selected league clip. The map shows the situation at the start of the decision. The breakdown shows the actual credits applied at its end, including delayed results. Mechanic labels, clean touches and projected goal paths are estimates. Only actual goals change the scoreboard. Match results still decide promotions.
 
 The trainer rotates modes every 128 tactical decisions per car at 15 decisions per second. These batches let the learner update during play. The same games continue across updates, including kickoffs after goals, five minutes of regulation, live play at zero and up to five minutes of sudden-death overtime. A tie at the cap counts as a draw.
 

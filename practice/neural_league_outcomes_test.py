@@ -5,7 +5,7 @@ from unittest import TestCase
 import torch
 
 from gpu_league import Reward
-from match_priorities import CONCEDE, GOAL, OPPONENT, RESULT
+from league_rewards import CONCEDE, GOAL, OPPONENT, RESULT
 
 
 class Play:
@@ -134,7 +134,9 @@ class Outcomes(TestCase):
             p = Play(size)
             for car, charged in ((0, True), (0, False), (size, True), (0, True)):
                 p.f.cars[..., 0] = 3000.
-                self.assertFalse(p.pay().any())
+                # Separate possessions beyond the three-decision 50/50 window.
+                for _ in range(3):
+                    self.assertFalse(p.pay().any())
                 p.f.cars[:, car, 0] = 120.
                 self.assertFalse(p.pay(car).any())
                 self.assertFalse(p.pay().any())
@@ -142,7 +144,9 @@ class Outcomes(TestCase):
                 if charged:
                     expected[:, 1-car//size] = -OPPONENT
                 torch.testing.assert_close(p.pay(), expected.repeat_interleave(size, -1))
-                self.assertFalse(p.pay(car).any())
+                p.pay(car)
+                # Time in control now earns gradual credit, never a second takeover.
+                self.assertFalse(p.reward.credits[..., 0].any())
             p.stop.fill_(True)
             self.assertFalse(p.pay(0).any())
             self.assertFalse(p.reward.control.any() or p.reward.owner.any())
@@ -150,6 +154,9 @@ class Outcomes(TestCase):
     def test_passive_incoming_shot_never_pays_or_reduces_concession(self):
         for size in (1, 2, 3):
             p = Play(size, n=2)
+            # Keep all cars goal-side so this checks only the shot and goal.
+            p.f.cars[:, :size, 1] = -3900.
+            p.f.cars[:, size:, 1] = 3900.
             p.f.ball[:, 1] = torch.tensor([3300., -3300.])
             p.f.ball[:, 4] = torch.tensor([1700., -1700.])
             for _ in range(6):

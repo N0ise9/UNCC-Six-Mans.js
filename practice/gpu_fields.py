@@ -7,7 +7,9 @@ import torch
 
 from simulation import write_field
 
-LIBRARY = Path(__file__).resolve().parent / ".local/rgbuild/norm_gpu_v2.dll"
+LIBRARY = Path(__file__).resolve().parent / ".local/rgbuild/norm_gpu_v3.dll"
+if not LIBRARY.is_file():
+    LIBRARY = LIBRARY.with_name("norm_gpu_v2.dll")
 if not LIBRARY.is_file():
     LIBRARY = LIBRARY.with_name("norm_gpu.dll")
 
@@ -32,6 +34,9 @@ def _load():
     if hasattr(dll, "norm_bind_touch_tick"):
         dll.norm_bind_touch_tick.argtypes = (ptr, ptr)
         dll.norm_bind_touch_tick.restype = ct.c_char_p
+    if hasattr(dll, "norm_bind_events"):
+        dll.norm_bind_events.argtypes = (ptr, ptr)
+        dll.norm_bind_events.restype = ct.c_char_p
     dll.norm_destroy.argtypes = (ptr,)
     for func in (dll.norm_create, dll.norm_step, dll.norm_reset, dll.norm_destroy):
         func.restype = ct.c_char_p
@@ -72,6 +77,12 @@ class Fields:
                                         self._buffer.data_ptr(), self.stream.cuda_stream))
         if self.touch_tick is not None:
             _check(self.dll.norm_bind_touch_tick(self.handle, self.touch_tick.data_ptr()))
+        self.events = None
+        if hasattr(self.dll, "norm_bind_events"):
+            # Demos given/taken, opposing bumps, gained boost, directional
+            # flip started, supersonic and used boost in this interval.
+            self.events = self.cars.new_zeros(n, c, 7)
+            _check(self.dll.norm_bind_events(self.handle, self.events.data_ptr()))
 
     def _pointer(self, tensor, dtype, shape):
         if not self.handle or torch.cuda.current_stream() != self.stream:

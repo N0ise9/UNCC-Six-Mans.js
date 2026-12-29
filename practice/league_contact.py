@@ -52,7 +52,7 @@ class PlayCredit:
         self.pending.masked_fill_(result | ~active, 0.)
         return award
 
-    def step(self, x, f, before, after, stopped, secured, goals):
+    def step(self, x, f, before, after, stopped, secured, goals, self_threat=None):
         # x is the full roster immediately before the first command, including
         # boost before either half of this physics interval. Never resample
         # during a carry, a second touch, a role change or an optimizer step.
@@ -82,6 +82,9 @@ class PlayCredit:
         changed = dv.norm(dim=-1, keepdim=True) > 56.
         solo = touch & (touch.sum(-1, keepdim=True) == 1) & active & changed
         quality = value.repeat_interleave(f.c//2, -1)*solo
+        if self_threat is not None:
+            quality.masked_fill_(self_threat, 0.)
+        self.quality = quality
 
         height = ((x[..., 2]*2050.-150.)/850.).clamp(0., 1.)
         aerial = height*(self.air/HZ).clamp_max(1.)

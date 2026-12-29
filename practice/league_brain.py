@@ -40,7 +40,8 @@ class Trace:
         _, side, seat = game.viewer
         size = game.size
         states = torch.stack(self.states)
-        take = slice(0, 2*len(states), 2)
+        # Every decision has its own reward, including single-tick goals.
+        take = slice(len(states))
         x = batch.x[take, seat]
         # Replay only deterministic layers, before the optimizer changes them.
         # Never resample, rerun physics or replay the move state machine.
@@ -53,14 +54,13 @@ class Trace:
         path, valid, _ = _flight(states[:, 2:11], _constants(x.device, size*2)[5])
         # Never splice the following game onto the end of this one.
         done = batch.done[:, seat].nonzero()
-        end = min(len(states), int(done[0, 0])//2+1) if done.numel() else len(states)
+        end = min(len(states), int(done[0, 0])+1) if done.numel() else len(states)
         def host(data):
             return data[:end].cpu().numpy()
         states, x, h1, h2, policy, path, valid = map(host, (states, x, h1, h2, policy, path, valid))
         value, reward, raw, moves, actions = (
             host(t[take, seat]) for t in (batch.value, batch.reward, batch.policy, batch.movements, batch.executed))
-        personal = host(torch.stack([t[take, seat] for t in
-                                     (batch.impact, batch.preparation, batch.speed)], -1))
+        credits = host(batch.credits[take, seat])
         frames = []
         me = size*side
         for i, state in enumerate(states):
@@ -78,11 +78,11 @@ class Trace:
             y, act = x[i], actions[i]
             last = int(valid[i].sum())-1
             route = [list(map(round, path[i, min(t, last), :3])) for t in range(6, last+6, 6)]
-            frames.append(dict(tick=2*i, clock=round(float(y[29])*300, 2), score=state[:2].astype(int).tolist(),
+            frames.append(dict(tick=i, clock=round(float(y[29])*300, 2), score=state[:2].astype(int).tolist(),
                 inputs=_activity(y), h1=_activity(h1[i]), h2=_activity(h2[i]),
                 action=[*map(float, act[:5]), *map(int, act[5:])], policy=p,
                 value=round(float(value[i]), 4), reward=round(float(reward[i]), 5),
-                credits=[round(float(v), 5) for v in (reward[i]-personal[i].sum(), *personal[i])],
+                credits=[round(float(v), 6) for v in credits[i]],
                 ball=list(map(round, state[2:8])), path=route,
                 cars=[car(me), *(car(j) for j in range(2*size) if j != me)],
                 read=[round(float(cars[me, 15]), 1), round(hypot(*cars[me, 3:6])),

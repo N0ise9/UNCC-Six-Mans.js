@@ -12,6 +12,20 @@ const label = text => typeof text === "string" && text.length <= 140 &&
 const opponents = ["self", "champion", "nexto", "history"];
 const pairings = ["headToHead", "candidateNexto", "championNexto"];
 const modes = ["1", "2", "3"];
+const rewardKeys = ["team", "touch", "boost", "speed", "demo", "pickup", "movement", "mechanic",
+  "wrongSide", "rotation", "spacing", "challenge", "fifty", "possession", "save", "ownGoal", "bonus"];
+const points = n => Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER;
+
+function rewardTotals(rows) {
+  if (!record(rows)) return;
+  const totals = {};
+  for (const key of rewardKeys) {
+    const row = rows[key];
+    if (!record(row) || !points(row.earned) || !points(row.cost)) return;
+    totals[key] = { earned:row.earned, cost:row.cost };
+  }
+  return totals;
+}
 const limits = { self:[30,50], champion:[20,45], nexto:[15,30], history:[5,15] };
 const outcomes = [
   ["challenges", "challengeWins"], ["kickoffs", "kickoffWins"], ["shots", "conversions"],
@@ -220,6 +234,11 @@ function leagueSnapshot(row) {
   if (pool) metrics.sparring = pool;
   if (record(row.skillRecords)) metrics.skillRecords = skillRecords(row.skillRecords, row.updates);
   if (Array.isArray(row.fundamentals)) metrics.fundamentals = fundamentals(row.fundamentals, row.updates);
+  if (count(row.rewardsSince) && row.rewardsSince <= row.updates) {
+    metrics.rewardsSince = row.rewardsSince;
+    const totals = rewardTotals(row.rewardTotals);
+    if (totals) metrics.rewardTotals = totals;
+  }
   if (count(row.outcomeSince) && row.outcomeSince <= row.updates) {
     metrics.outcomeSince = row.outcomeSince;
     for (const key of ["impactCredits", "entryCredits", "speedCredits"])

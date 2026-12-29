@@ -173,6 +173,9 @@ class Training:
         r.setdefault("drivingSince", r["updates"])
         r.setdefault("driveTrials", 0)
         r.setdefault("steeringSince", r["updates"])
+        from league_rewards import KEYS
+        r.setdefault("rewardsSince", r["updates"])
+        r.setdefault("rewardTotals", {key: dict(earned=0., cost=0.) for key in KEYS})
         if "outcomeSince" not in r:
             r["outcomeSince"] = r["updates"]
             r["explorationReason"] = "Collecting results with the new match rewards."
@@ -390,6 +393,9 @@ class Training:
         record(r, result)
         r["fineDecisions"] += result.get("fineDecisions", 0)
         r["driveTrials"] += result.get("driveTrials", 0)
+        for key, amounts in result.get("rewardTotals", {}).items():
+            for metric in ("earned", "cost"):
+                r["rewardTotals"][key][metric] += amounts[metric]
         for key in ("steeringSteps", "turnExamples", "routeTests", "routeExamples",
                     "impactCredits", "entryCredits", "speedCredits"):
             r[key] += result.get(key, 0)

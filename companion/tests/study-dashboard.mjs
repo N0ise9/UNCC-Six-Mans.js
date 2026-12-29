@@ -1759,6 +1759,37 @@ async function verify(firstVisit, skills) {
       byId("leagueTurnPractice").textContent.includes("35 useful alternatives from 235")&&
       byId("leagueTurnPractice").textContent.includes("These totals are historical."),
       "Full matches still show steering lessons or the wrong team rewards");
+    const rewards=byId("leagueRewards");
+    check(!visible("leagueRewards"),"Legacy snapshots invented new reward categories");
+    const rewardKeys=["team","touch","boost","speed","demo","pickup","movement","mechanic","wrongSide",
+      "rotation","spacing","challenge","fifty","possession","save","ownGoal","bonus"];
+    const totals=Object.fromEntries(rewardKeys.map(k=>[k,{earned:0,cost:0}]));
+    totals.team={earned:2418,cost:2975.18};
+    totals.rotation={earned:.015,cost:.024};
+    Object.assign(window.competitiveLesson,{rewardsSince:160,rewardTotals:totals});
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>visible("leagueRewards"),"No league reward breakdown");
+    check(!rewards.open&&!learning.textContent.includes("Goal +4.5")&&
+      learning.textContent.includes("Since update 160")&&learning.textContent.includes("Goal +6"),
+      "Old payout amounts or start update in expanded league");
+    rewards.open=true;
+    const rows=Array.from(byId("leagueRewardTable").querySelectorAll('th[scope="row"]'));
+    check(rows.length===17&&["Sustained control","+0.30","−0.60","−0.0075","+0.003","1.10×",
+      "Supersonic dodge","Ready support","50/50","Musty"].every(s=>rewards.textContent.includes(s)),
+      "Reward categories or amounts missing");
+    const cells=name=>Array.from(rows.find(r=>r.firstChild.textContent===name).parentNode.cells).slice(1)
+      .map(c=>c.textContent).join("/");
+    check(cells("Rotation")==="0.015/0.024"&&cells("Save")==="0/0","Signed costs or zero amounts lost");
+    layout();
+    const scroller=rewards.querySelector(".leagueTable");
+    scroller.scrollTop=52;
+    totals.rotation.cost=.048;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>cells("Rotation")==="0.015/0.048","Reward totals did not refresh");
+    check(rewards.open&&scroller.scrollTop===52,"Reward table closed or lost its scroll during refresh");
+    rewards.open=false;
     layout();
     await leagueBrain();
     byId("competitiveView").click();
@@ -2139,6 +2170,7 @@ async function verify(firstVisit, skills) {
       {...frame,tick:2,reward:4.52,credits:[4.5,0,0,.02]},
       {...frame,tick:3,reward:-.18,credits:[-.18,0,0,0]},
       {...frame,tick:4,reward:0,credits:[0,0,0,0]},
+      {...frame,tick:5,reward:.283,credits:[0,0,0,0,0,.003,0,0,0,-.024,0,0,0,0,.3,0,.004]},
     ];
     byId("refresh").click();
     await until(()=>byId("brainGeneration").textContent==="League update 69","Missing reward breakdown trace");
@@ -2156,6 +2188,8 @@ async function verify(firstVisit, skills) {
     check(breakdown(1).startsWith("Team +4.50000 · Speed +0.02000.")&&
       breakdown(2).startsWith("Team -0.18000.")&&breakdown(3).startsWith("No reward on this decision."),
       "Decision breakdown lost a sign or retained a previous reward");
+    check(breakdown(4).startsWith("Boost pickup +0.00300 · Rotation -0.02400 · Save +0.30000 · Skill multiplier +0.00400."),
+      "New per-decision reward names or signs were misaligned");
     byId("brainLan").click();
     await until(() => visible("brainScene") && byId("brainRival").textContent.includes("on LAN"), "League blocked LAN traces");
     check(!visible("brainRewardBox") && !byId("brainRewardNote").textContent && !byId("brainGeneration").textContent.includes("League") &&

@@ -209,6 +209,30 @@ class Checkpoints(TestCase):
         self.assertEqual(u.schedule.report()["1"]["sample"]["nexto"]["ticks"], 0)
         torch.testing.assert_close(u.model.model[0].weight, t.model.model[0].weight)
 
+    def test_legacy_checkpoint_starts_new_reward_ledger_and_keeps_it_on_resume(self):
+        t = self.trainer
+        t.advance()
+        t.checkpoint()
+        old = league.load(t.path)
+        for key in ("rewardsSince", "rewardTotals"):
+            old["report"].pop(key)
+        torch.save(old, t.path)
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.attach(u)
+        self.assertEqual(u.report["rewardsSince"], 1)
+        self.assertEqual(u.report["rewardTotals"]["team"], dict(earned=0., cost=0.))
+        totals = dict(team=dict(earned=6., cost=5.), demo=dict(earned=.05, cost=.10))
+        with patch.object(u.gpu, "train", return_value=dict(wave(2), rewardTotals=totals)):
+            u.advance()
+        u.checkpoint()
+        v = league.Training(self.home)
+        v.resume("cpu", ACADEMY)
+        self.assertEqual(v.report["rewardsSince"], 1)
+        self.assertEqual(v.report["updates"], 2)
+        for key, row in totals.items():
+            self.assertEqual(v.report["rewardTotals"][key], row)
+
     def test_direct_rate_reaches_optimizer_and_survives_resume_without_changing_selector(self):
         t = self.trainer
         t.report["explorationState"]["rate"] = 3

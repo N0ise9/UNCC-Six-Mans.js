@@ -43,6 +43,31 @@ namespace
         float brake;
         float pedal;
         uint8_t first_tick;
+        uint8_t demos, victims, bumps, spent, demoed;
+        float boost, pickup;
+        uint64_t flip_start;
+
+        // Default Soccar has no boost regeneration. Record actual positive
+        // changes at physics cadence, excluding the spawn refill.
+        template <class Car>
+        __device__ void fuel(Car car, bool start)
+        {
+            if (start)
+            {
+                pickup = 0.f;
+                spent = 0;
+                flip_start = car.last_directional_flip_start;
+            }
+            else if (!demoed && !car.is_demoed)
+            {
+                float diff = float(car.boost) - boost;
+                if (diff > .001f)
+                    pickup += diff;
+                spent |= diff < -.001f || car.is_boosting;
+            }
+            boost = car.boost;
+            demoed = car.is_demoed;
+        }
 
         // Match Simulation._observe: a continuous hit, even with one
         // physics tick of separation, is a single touch. Accumulate every
@@ -74,6 +99,7 @@ namespace
         Storage<EnvCommand> commands;
         Storage<Driver> drivers;
         float *touch_tick = nullptr;
+        float *events = nullptr;
         Fields(SimConfig cfg, ArenaLayout &arena, uint64_t seed)
             : count(cfg.env_count), cars(cfg.max_cars_per_env), sim(cfg, arena),
               controls(count * cars), commands(count), drivers(count * cars)
@@ -147,7 +173,8 @@ namespace
     // Contiguous cars, balls, pads, scores, touches and final throttle.
     template <bool midpoint = false>
     __global__ void read_state(DeviceView view, int n, int c, Driver *drivers,
-                               float *dst, bool initial, const uint8_t *reset, float *touch_tick)
+                               float *dst, bool initial, const uint8_t *reset, float *touch_tick,
+                               float *events = nullptr)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i >= n * c)
@@ -182,6 +209,42 @@ namespace
         touches[i] = sample.first_tick != 0;
         if (touch_tick)
             touch_tick[i] = sample.first_tick;
+        if (events)
+        {
+            // The engine keeps wrapping per-opponent collision counters.
+            // Differences agree through wraparound. Team bumps never count.
+            int seat = i % c, start = seat < c / 2 ? c / 2 : 0;
+            uint8_t demos = 0, victims = 0, bumps = 0;
+            for (int other = start; other < start + c / 2; ++other)
+            {
+                int target = ((other - seat) & 7) - 1;
+                auto rival = detail::CarSpanFromBytes(view.car_states)[env * c + other];
+                demos += car.bump_event_demos[target];
+                victims += rival.bump_event_demos[((seat - other) & 7) - 1];
+                bumps += car.bump_event_bumps[target];
+            }
+            float *ev = events + 7 * i;
+            if (initial || reset)
+            {
+                for (int j = 0; j < 7; ++j)
+                    ev[j] = 0.f;
+            }
+            else
+            {
+                sample.fuel(car, false);
+                ev[0] = uint8_t(demos - sample.demos);
+                ev[1] = uint8_t(victims - sample.victims);
+                ev[2] = uint8_t(bumps - sample.bumps);
+                ev[3] = sample.pickup;
+                ev[4] = car.last_directional_flip_start != ~0ULL &&
+                        car.last_directional_flip_start != sample.flip_start;
+                ev[5] = car.is_supersonic;
+                ev[6] = sample.spent;
+            }
+            sample.demos = demos;
+            sample.victims = victims;
+            sample.bumps = bumps;
+        }
         if (!midpoint)
         {
             sample.first_tick = 0;
@@ -208,6 +271,7 @@ namespace
         const float *x = inputs + i * 8;
         auto car = detail::CarSpanFromBytes(view.car_states)[i];
         driver[i].observe(car.ball_hit_info, tick);
+        driver[i].fuel(car, tick == 0);
         CarControls a{x[0], x[1], x[2], x[3], x[4], uint8_t(x[5] > .5f),
                       uint8_t(x[6] > .5f), uint8_t(x[7] > .5f)};
         Vec3 v = car.vel, f = car.basis_forward;
@@ -273,6 +337,12 @@ API norm_bind_touch_tick(Fields *f, float *touch_tick)
     return nullptr;
 }
 
+API norm_bind_events(Fields *f, float *events)
+{
+    f->events = events;
+    return nullptr;
+}
+
 static const char *advance(Fields *f, float *dst, const float *inputs, cudaStream_t stream, int start, int end)
 {
     return guard([&]
@@ -285,10 +355,10 @@ static const char *advance(Fields *f, float *dst, const float *inputs, cudaStrea
         }
         if (end == ticks)
             read_state<<<blocks,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
-                f->drivers.ptr, dst, false, nullptr, f->touch_tick);
+                f->drivers.ptr, dst, false, nullptr, f->touch_tick, f->events);
         else
             read_state<true><<<blocks,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
-                f->drivers.ptr, dst, false, nullptr, f->touch_tick); });
+                f->drivers.ptr, dst, false, nullptr, f->touch_tick, f->events); });
 }
 
 API norm_step(Fields *f, float *dst, const float *inputs, cudaStream_t stream)
@@ -326,7 +396,7 @@ API norm_load(Fields *f, float *dst, const float *starts, uint64_t seed, cudaStr
         f->sim.upload_wheel_runtime_states(wheels.data(), total, stream);
         f->sim.upload_ball_states(balls.data(), f->count, stream);
         read_state<<<(total+127)/128,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
-            f->drivers.ptr, dst, true, nullptr, f->touch_tick);
+            f->drivers.ptr, dst, true, nullptr, f->touch_tick, f->events);
         // The upload sources above are scoped to this call.
         check(cudaStreamSynchronize(stream)); });
 }
@@ -346,7 +416,7 @@ API norm_load_device(Fields *f, float *dst, const float *starts, uint64_t seed, 
         detail::LaunchCanonicalizeImportedBalls(view.ball_states, f->count,
             const_cast<detail::WorldSolverScratch*>(view.solver_scratch), cfg.mutator, cfg.tick_dt, stream);
         read_state<<<(total+127)/128,128,0,stream>>>(view, f->count, f->cars,
-            f->drivers.ptr, dst, true, nullptr, f->touch_tick); });
+            f->drivers.ptr, dst, true, nullptr, f->touch_tick, f->events); });
 }
 
 API norm_reset(Fields *f, float *dst, const uint8_t *reset, const int64_t *seeds, cudaStream_t stream)
@@ -356,7 +426,7 @@ API norm_reset(Fields *f, float *dst, const uint8_t *reset, const int64_t *seeds
         commands<<<(f->count+127)/128,128,0,stream>>>(f->count, reset, seeds, f->commands.ptr);
         f->sim.apply_env_commands_device(f->commands.ptr, f->count, stream);
         read_state<<<(f->count*f->cars+127)/128,128,0,stream>>>(f->sim.device_view(),
-            f->count, f->cars, f->drivers.ptr, dst, false, reset, f->touch_tick); });
+            f->count, f->cars, f->drivers.ptr, dst, false, reset, f->touch_tick, f->events); });
 }
 
 API norm_destroy(Fields *f)

@@ -9,11 +9,10 @@ import torch
 import gpu_observations as inputs
 from competitive_memory import remember
 from gpu_actor import Actor
-from gpu_contested_rewards import _lane
 from gpu_fields import Fields
 from gpu_match import Clock, HZ, Sparring
 from gpu_moves import Library, approach, restore
-from league_contact import PlayCredit
+from league_rewards import KEYS as REWARDS, Reward
 from league_metrics import Metrics
 from league_precision import device_midpoint
 from league_senses import DeviceSenses
@@ -23,7 +22,6 @@ from league_variation import DriveTrials
 from league_schedule import DEFAULT, MINIMUM, MAXIMUM, MEASURES, RIVALS, layout
 from match_freedom import DirectLearner, _parameters
 from match_moves import SPAWNS, STATE
-from match_priorities import CONCEDE, GOAL, OPPONENT, RESULT
 from match_regulation import SECONDS
 from match_retention import LENGTH, LIMIT
 
@@ -206,52 +204,6 @@ class Rivals(Library):
         commands.view(-1, 8).index_copy_(0, self.seats, result.view(-1, 8))
 
 
-class Reward:
-    """Share actual team outcomes. Attribute changes in danger to the toucher."""
-    def __init__(self, f):
-        self.control = torch.zeros_like(f.touched, dtype=torch.int32)
-        self.owner = torch.zeros_like(f.scores, dtype=torch.bool)
-        self.direction = f.ball.new_tensor([1., -1.])
-        self.plays = PlayCredit(f)
-
-    def step(self, f, delta, winner, restart, kickoff, x):
-        stopped = (restart | kickoff)[:, None]
-        # A slow roller on the goal line is still dangerous. Compare both
-        # velocities at the same position so simply entering the forecast
-        # horizon cannot turn a graze into a shot or a save.
-        self.threat = _lane(f.ball, self.direction, min_speed=1.)
-        coast = f.ball.clone()
-        coast[:, 3:6] = 6000.*x[:, 0, 18:21]
-        previous = _lane(coast, self.direction, min_speed=1.).float()
-        before = previous-previous.flip(-1)
-        threat = torch.where(stopped, delta.bool(), self.threat).float()
-        danger = threat-threat.flip(-1)
-        # Control starts with a touch. The same car must stay with the
-        # ball, uncontested, for three decisions including that touch.
-        gap = (f.cars[..., :3]-f.ball[:, None, :3]).norm(dim=-1)
-        speed = (f.cars[..., 3:6]-f.ball[:, None, 3:6]).norm(dim=-1)
-        near = (gap <= 290.) & (speed <= 750.) & ~f.cars[..., 18].bool()
-        touched = f.touched.bool()
-        contest = (near | touched).view(f.n, 2, -1).any(-1).all(-1, keepdim=True)
-        sole = touched.sum(-1, keepdim=True)
-        same = torch.where(sole == 0, self.control > 0, touched & (sole == 1))
-        safe = (danger >= 0).repeat_interleave(f.c//2, -1)
-        keep = near & same & safe & ~(contest | stopped)
-        self.control.add_(1).mul_(keep)
-        self.held = (self.control.view(f.n, 2, -1) >= 3).any(-1)
-        takeover = self.held & ~self.owner
-        self.owner.logical_or_(takeover).logical_and_(~(takeover.flip(-1) | restart[:, None]))
-
-        # Forecasts supply context for a touch, never a team payout. Discounting
-        # a negative potential used to pay the defending team on every tick of
-        # an incoming shot and refund the rest on a miss or a concession.
-        shared = (GOAL*delta - CONCEDE*delta.flip(-1) + RESULT*winner
-                  - OPPONENT*takeover.flip(-1))
-        self.impact, self.preparation, self.speed = self.plays.step(
-            x, f, before, danger, restart | kickoff | x[:, 0, 13].bool(), self.control == 3, delta.bool())
-        return shared.repeat_interleave(f.c//2, -1) + self.impact + self.preparation + self.speed
-
-
 class Turn(NamedTuple):
     x: torch.Tensor
     action: torch.Tensor
@@ -275,10 +227,20 @@ class Turn(NamedTuple):
     mid_executed: torch.Tensor
     trial: torch.Tensor
     opponent: torch.Tensor
-    impact: torch.Tensor
-    preparation: torch.Tensor
-    speed: torch.Tensor
+    credits: torch.Tensor
     events: torch.Tensor
+
+    @property
+    def impact(self):
+        return self.credits[..., 1]
+
+    @property
+    def preparation(self):
+        return self.credits[..., 2]
+
+    @property
+    def speed(self):
+        return self.credits[..., 3]
 
 
 def summary(events):
@@ -345,7 +307,7 @@ class Games:
         c.seeds.copy_(torch.arange(f.n, device=f.device)+self.seed)
         f.reset(all_fields.byte()*2, c.seeds)
         self.metrics.reset()
-        self.reward.plays.reset()
+        self.reward.reset()
         self.history.reset(all_fields)
         self.senses.reset(all_fields)
         self.library.reset(all_fields)
@@ -355,7 +317,6 @@ class Games:
         c.kickoff.fill_(True)
         c.last_ball.copy_(f.ball)
         for buf in (c.scores, c.overtime, c.paused, c.wait, c.extra, c.air, self.previous,
-                    self.reward.control, self.reward.owner,
                     self.trials.left, self.trials.choice,
                     self.library.velocity, self.library.context, self.fixed.context, self.fixed.velocity):
             buf.zero_()
@@ -423,6 +384,8 @@ class Games:
         # Refresh raw decisions after four physical ticks. A match ending
         # in the first half has no second action to credit.
         f.half_step(controls, False)
+        # Snapshot before the second half overwrites the native event buffer.
+        first_dodge = f.events[..., 4].bool()
         mx = device_midpoint(self.x, f, controls, self.direction)
         mid = self.actor.sample(mx)
         live = ~f.cars[..., 18].bool() & (f.scores == self.clock.scores).all(-1, keepdim=True)
@@ -432,7 +395,13 @@ class Games:
         self.fixed.refine(mx, fixed_taken, live & ~driving & (self.active[:, None] != 2), final)
         f.half_step(final, True)
         delta, winner, restart, done, events = self.clock.advance(f)
-        rewards = self.reward.step(f, delta, winner, restart, self.clock.kickoff, self.x)
+        # Dodge direction locks on launch. Keep the later pitch separately
+        # because the car can start cancelling before the decision ends.
+        late_dodge = f.events[..., 4].bool() & ~first_dodge
+        driven = torch.cat((torch.where(late_dodge[..., None], final[..., :5], controls[..., :5]),
+                            torch.maximum(controls[..., 5:], final[..., 5:])), -1)
+        rewards = self.reward.step(f, delta, winner, restart, self.clock.kickoff, self.x, driven,
+                                   late_pitch=final[..., 2], first_dodge=first_dodge)
         # The metrics count windows containing a press, including a jump
         # whose wheels only leave the ground in the next window.
         pressed = torch.maximum(controls, final)
@@ -459,7 +428,7 @@ class Games:
               (contacts.flip(-1).bool(), delta.bool(), delta.flip(-1).bool())),
             restart[:, None].expand(-1, f.c), driving, mx, mid.action, mid.log_prob, enabled,
             final, trial, self.active[:, None].expand(-1, f.c),
-            self.reward.impact, self.reward.preparation, self.reward.speed)),
+            self.reward.credits)),
             self.categories @ torch.cat((scores.float(), measured), -1))
         self.active.copy_(torch.where(done, self.target, self.active))
         self.categories.copy_(self.active[None] == self.names)
@@ -484,6 +453,8 @@ class Graph:
         self.window = window
         self.routes = RoutePractice(self.fields)
         try:
+            if self.fields.events is None:
+                raise RuntimeError("Rebuild with npm run practice:setup-gpu for league event tracking")
             self.game = Games(self.fields, actor, model, mode, seed, packets, mix)
             for _ in range(3):
                 sample = self.game.step()
@@ -507,7 +478,7 @@ class Graph:
         game.refresh(model, packets, version, mix)
         game.steps.zero_()
         for tick in range(self.window):
-            if viewer is not None and tick % 2 == 0:
+            if viewer is not None:
                 viewer.capture(game)
             self.graph.replay()
         if viewer is not None:
@@ -536,7 +507,13 @@ class Graph:
         fixed = game.fixed
         ready = fixed.version == version and not (
             (fixed.active != fixed.target) & (game.active[fixed.fields] == 1)).any().item()
+        # Report the exact signed terms received by live learner seats only.
+        amounts = b.credits*b.learner[..., None]
+        totals = torch.stack((amounts.relu().sum((0, 1)), (-amounts).relu().sum((0, 1))), -1)
+        breakdown = {key: dict(earned=earned, cost=cost)
+                     for key, (earned, cost) in zip(REWARDS, totals.tolist(), strict=True)}
         return dict(metrics, impactCredits=useful, entryCredits=prepared, speedCredits=fast,
+                    rewardTotals=breakdown,
                     acceptedSequences=accepted, updates=int(metrics["epochs"] > 0),
                     opponents=summary(events[:, :len(STATS)].tolist()), measures=measured,
                     actual=active, championReady=ready)

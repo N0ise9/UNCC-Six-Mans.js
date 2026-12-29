@@ -10,7 +10,7 @@ from match_openings import CONTEST, SETTLE, WAIT
 from match_rollout import CONTROL_HZ, MOTOR_HZ
 
 
-def _lane(ball, direction, *, min_speed=450.):
+def _lane(ball, direction, *, min_speed=450., horizon=2.5):
     """Direct flight to goal with one approximate floor bounce."""
     x, y, z, vx, vy, vz = ball[:, None, :6].unbind(-1)
     t = (5120.-direction*y)/(direction*vy).clamp_min(1.)
@@ -19,7 +19,7 @@ def _lane(ball, direction, *, min_speed=450.):
     second = (t-bounce).relu()
     height = torch.where(t < bounce, airborne, 93.+second*(.6*(650.*bounce-vz)-325.*second))
     peak = torch.minimum(vz.relu()/650., t.relu())
-    lane = ((direction*vy >= min_speed) & (t > 0.) & (t < 2.5)
+    lane = ((direction*vy >= min_speed) & (t > 0.) & (t < horizon)
             & ((x+vx*t).abs() <= 810.) & (height < 565.)
             & (z + peak*(vz-325.*peak) <= 1950.))
     inside = (direction*y >= 5120.) & (x.abs() <= 810.) & (z < 565.) & (direction*vy > 0.)

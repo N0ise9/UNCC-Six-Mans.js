@@ -13,7 +13,7 @@ from gpu_league import League, Reward, Rivals, roster, summary
 from league_brain import watch
 from match_freedom import DirectLearner, INPUTS
 from match_moves import SPAWNS, STEPS, Strategy
-from match_priorities import GOAL, CONCEDE, RESULT, OPPONENT
+from league_rewards import GOAL, CONCEDE, RESULT, OPPONENT, KEYS
 from match_retention import Retention
 from neural_sparring import available
 from policy import HOME
@@ -74,13 +74,16 @@ class LeagueRules(TestCase):
         f.cars[0, 2:, 3] = 0.
         self.assertFalse(torch.stack([pay() for _ in range(12)]).any())
         f.touched[0, 2] = 1.
+        f.ball[0, 3] = f.cars[0, 2, 3] = 250.
         payment = pay()
         f.touched.zero_()
         payment += torch.stack([pay() for _ in range(12)]).sum(0)
         f.cars[0, 2:, 3] = 2000.
         payment += pay()
-        # Only one genuine loss of possession.
-        torch.testing.assert_close(payment, torch.tensor([[-OPPONENT, -OPPONENT, 0., 0.]]))
+        # One takeover and a small, mirrored time-in-control adjustment.
+        self.assertGreater(payment[0, 2], 0.)
+        self.assertEqual(payment[0, 3], 0.)
+        torch.testing.assert_close(payment[0, :2], (-OPPONENT-payment[0, 2]).expand(2))
         goals = torch.tensor([[0., 1.]])
         result = torch.tensor([[-1., 1.]])
         torch.testing.assert_close(r.step(f, goals, result, ~no, ~no, x),
@@ -203,8 +206,14 @@ class Native(TestCase):
                 field, side, seat = game.viewer
                 self.assertTrue(game.categories[2, field])
                 self.assertEqual(int(game.learners[seat]), 2*mode*field+side*mode)
-                self.assertEqual(len(packet["frames"]), 8)
+                self.assertEqual([f["tick"] for f in packet["frames"]], list(range(16)))
                 b = league.graphs[mode].batch
+                torch.testing.assert_close(b.reward, b.credits.sum(-1))
+                observed = b.credits[b.learner]
+                for i, key in enumerate(KEYS):
+                    row = result["rewardTotals"][key]
+                    self.assertAlmostEqual(row["earned"], float(observed[:, i].relu().sum()), places=4)
+                    self.assertAlmostEqual(row["cost"], float((-observed[:, i]).relu().sum()), places=4)
                 self.assertNotIn("turnExamples", result)
                 self.assertEqual(result["parentKL"], 0.)
                 self.assertAlmostEqual(result["nextoPolicyRowsPct"], 100.*10/56, places=4)
@@ -223,8 +232,9 @@ class Native(TestCase):
                     self.assertEqual(frame["action"], b.executed[tick, seat].tolist())
                     self.assertAlmostEqual(frame["reward"], float(b.reward[tick, seat]), delta=.00001)
                     self.assertAlmostEqual(sum(frame["credits"]), frame["reward"], delta=.00003)
-                    for part, buf in zip(frame["credits"][1:], (b.impact,b.preparation,b.speed), strict=True):
-                        self.assertAlmostEqual(part, float(buf[tick, seat]), delta=.00001)
+                    self.assertEqual(len(frame["credits"]), len(KEYS))
+                    torch.testing.assert_close(torch.tensor(frame["credits"]), b.credits[tick, seat].cpu(),
+                                               atol=.000001, rtol=0.)
                     self.assertEqual(len(frame["inputs"]), INPUTS)
                     self.assertTrue(0 < len(frame["path"]) <= 15)
                 self.assertFalse(sum(s["games"] for s in result["opponents"].values()))

@@ -81,6 +81,26 @@ test("league team rewards start at a recorded update and preserve a zero champio
     assert.equal(project(invalid).outcomeSince,undefined);
 });
 
+test("league rewards expose only complete, nonnegative cumulative points", () => {
+  const keys = ["team","touch","boost","speed","demo","pickup","movement","mechanic","wrongSide",
+    "rotation","spacing","challenge","fifty","possession","save","ownGoal","bonus"];
+  const totals = Object.fromEntries(keys.map((k,i)=>[k,{earned:i/1000, cost:i*2}]));
+  const row = { ...leagueReport(), rewardsSince:0, rewardTotals:totals };
+  const project = patch => competitiveSnapshot({ ...row, ...patch }).metrics;
+  const metrics = project({rewardTotals:{...totals, private:1, team:{...totals.team, note:"private"}}});
+  assert.equal(metrics.rewardsSince,0);
+  assert.deepEqual(metrics.rewardTotals,totals);
+  for (const rewardsSince of [-1,.1,"1",null,row.updates+1]) {
+    assert.equal(project({rewardsSince}).rewardsSince,undefined);
+    assert.equal(project({rewardsSince}).rewardTotals,undefined);
+  }
+  for (const bad of [undefined,{}, {earned:0,cost:-1}, {earned:"1",cost:2}, {earned:Infinity,cost:NaN}]) {
+    const invalid = project({rewardTotals:{...totals, rotation:bad}});
+    assert.equal(invalid.rewardsSince,0);
+    assert.equal(invalid.rewardTotals,undefined);
+  }
+});
+
 test("league bonuses count awarded credits and report the bounded direct learning rate", () => {
   const row = { ...leagueReport(), outcomeSince:0, impactCredits:123, entryCredits:37, speedCredits:0, learningRate:.00001 };
   const project = patch => competitiveSnapshot({ ...row, ...patch }).metrics;
