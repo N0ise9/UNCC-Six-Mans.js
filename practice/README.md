@@ -810,6 +810,74 @@ Held-out replay timing uses the model's own previous button predictions alongsid
 
 Checkpoints are written atomically under `%LOCALAPPDATA%\Norm Practice`. If this folder is a Windows directory junction, practice writes to its physical target. Run `npm run practice -- status` to see the storage location. The study dashboard and its separate replay study stay under `%LOCALAPPDATA%\Norm Replay Study`.
 
+### Optional GPU self-play
+
+Run `npm run practice:gpu` from the repository root to benchmark a copy of
+the current stage 7 autonomous driver. The default benchmark runs three PPO
+updates in memory and exits. It leaves the live trainer, Academy, dashboard
+and LAN lineup alone. The first update includes initialization overhead.
+The printed rates include rollout collection and learning. They exclude
+startup, saving and CPU validation.
+
+For a fresh Windows machine, use `npm run practice:setup-neural` first. The
+native build needs an NVIDIA GPU supported by CUDA 12.8, a compatible driver,
+Git and Visual Studio 2022 with C++ and CMake tools. Run
+`npm run practice:setup-gpu` once. It fetches the pinned
+[RocketGPU v1.4.1](https://github.com/thecosmicskye/RocketGPU/tree/v1.4.1)
+source and checksum-verified NVIDIA compiler packages into the ignored
+practice build directory. RocketGPU is an unofficial RocketSim derivative.
+Its MIT license and notices stay in the source checkout. The simulator uses
+the same generated practice field as the CPU trainer.
+
+```powershell
+npm run practice:gpu -- --team-size 3 --fields 128 --window 128 --updates 6
+npm run practice:gpu -- --run trial --updates 92
+npm run practice:gpu -- --run trial --resume --updates 92
+```
+
+Only named runs save files. The physical practice directory contains
+`gpu-selfplay/<name>/parent.pt`, `candidate.pt` and `status.json`. A resume
+restores the candidate and Adam state and opens fresh matches. To repeat a
+trial from the same weights, supply `--parent` with that run's `parent.pt`
+and use a fresh run name. A new run starts with fresh Adam moments and a
+learning rate capped at 0.00003. The loss penalizes cumulative changes in
+the action distribution relative to the frozen parent. The report shows
+this divergence as `parentKL` and the change within each update as `kl`.
+Neither metric measures playing strength. Use one process per run.
+Each update consumes `fields × 2 × team-size × window`
+car decisions, capped at 524,288. Decrease the field count if GPU memory
+is tight. Use 1, 2 or 3 cars per team. Each field plays through successive
+updates until regulation, a live ball at zero and any overtime resolve.
+An overtime still tied after five minutes counts as a draw. At the default
+window size, 92 consecutive updates cover even a game with maximum kickoff
+pauses, extended play at zero and maximum overtime. Three updates cover
+only 25.6 simulated seconds per field.
+
+The GPU runs eight 120 Hz physics ticks per 15 Hz decision. It trains both
+colors using the same direct driver with five independent axes, three buttons
+and pulsed braking. Positions, pad timers, contacts, history, predictions,
+controls and rewards stay on the device between decisions. The CPU handles
+launches, update checks, logging and storage. Rewards include actual goals,
+results, opponent possessions and changes in ball territory and team proximity.
+No action earns points simply for being attempted.
+
+This is a transfer experiment. The raw driver excludes the Academy selector,
+assisted controls, tactical route planner and external opponents. Estimated
+intercepts, ball projections, rotation assignments, reward shaping and the
+last bounce at zero can differ from the production trainer. Compare the
+driver on RocketSim before drawing conclusions about playing strength.
+
+```powershell
+$run = Join-Path $env:LOCALAPPDATA 'Norm Practice\gpu-selfplay\trial'
+$python = 'practice\.local\neural311\Scripts\python.exe'
+& $python practice/gpu_compare.py
+& $python practice/gpu_validate.py --candidate "$run\candidate.pt" --parent "$run\parent.pt" --team-size 3 --seeds 12 --seconds 30
+```
+
+The first command compares five fixed driving sequences from identical
+spawns. The second swaps colors on paired, seeded RocketSim plays. A play
+ends at the first goal or time limit. Neither test promotes a candidate.
+
 ### Pro replay outcome chains
 
 Some situation rollouts start just before a contested first touch or defensive recovery

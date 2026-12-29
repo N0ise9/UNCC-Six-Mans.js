@@ -1,0 +1,214 @@
+// Python owns the tensors. No host staging or synchronization inside a rollout.
+#include <cuda_runtime.h>
+#include <rocketgpu/rocketgpu.h>
+#include <rocketgpu/detail/car_ref.hpp>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace rocketgpu;
+namespace
+{
+    constexpr int ticks = 8;
+    thread_local std::string error;
+
+    void check(cudaError_t code)
+    {
+        if (code != cudaSuccess)
+            throw std::runtime_error(cudaGetErrorString(code));
+    }
+
+    template <class F>
+    const char *guard(F fn)
+    {
+        try
+        {
+            fn();
+            check(cudaGetLastError());
+            return nullptr;
+        }
+        catch (const std::exception &ex)
+        {
+            error = ex.what();
+            return error.c_str();
+        }
+    }
+
+    struct Driver
+    {
+        uint64_t last_touch;
+        float brake;
+    };
+
+    template <class T>
+    struct Storage
+    {
+        T *ptr = nullptr;
+        explicit Storage(size_t size) { check(cudaMalloc(&ptr, size * sizeof(T))); }
+        ~Storage() { cudaFree(ptr); }
+    };
+
+    struct Fields
+    {
+        int count, cars;
+        BatchSim sim;
+        Storage<CarControls> controls;
+        Storage<EnvCommand> commands;
+        Storage<Driver> drivers;
+        Fields(SimConfig cfg, ArenaLayout &arena, uint64_t seed)
+            : count(cfg.env_count), cars(cfg.max_cars_per_env), sim(cfg, arena),
+              controls(count * cars), commands(count), drivers(count * cars)
+        {
+            if (sim.config().boost_pad_count != 34)
+                throw std::runtime_error("unexpected pad count");
+            std::vector<int32_t> sizes(count, cars);
+            std::vector<Team> teams(count * cars);
+            for (int i = 0; i < count * cars; ++i)
+                teams[i] = i % cars < cars / 2 ? Team::Blue : Team::Orange;
+            sim.set_env_car_count(sizes.data(), sizes.size());
+            sim.set_teams(teams.data(), teams.size());
+            sim.reset_to_kickoff(seed);
+            sim.synchronize();
+        }
+    };
+
+    __device__ void store(float *dst, Vec3 v)
+    {
+        dst[0] = v.x;
+        dst[1] = v.y;
+        dst[2] = v.z;
+    }
+
+    // Contiguous cars, balls, pads, scores, touches and final throttle.
+    __global__ void read_state(DeviceView view, int n, int c, Driver *drivers,
+                               float *dst, bool initial, const uint8_t *reset)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n * c)
+            return;
+        int env = i / c;
+        if (reset && !reset[env])
+            return;
+        auto car = detail::CarSpanFromBytes(view.car_states)[i];
+        float *row = dst + i * 19;
+        store(row, car.pos);
+        store(row + 3, car.vel);
+        store(row + 6, car.ang_vel);
+        store(row + 9, car.basis_forward);
+        store(row + 12, car.basis_up);
+        row[15] = car.boost;
+        row[16] = car.is_on_ground;
+        row[17] = car.HasFlipOrJump();
+        row[18] = car.is_demoed;
+        if (initial || reset || car.is_demoed)
+            drivers[i].brake = 0.f;
+        float *balls = dst + n * c * 19;
+        float *pads = balls + n * 9;
+        float *scores = pads + n * 34;
+        float *touches = scores + n * 2;
+        float *executed = touches + n * c;
+        executed[i] = initial || reset ? 0.f : car.last_controls.throttle;
+        uint64_t touch = car.last_ball_contact_start;
+        touches[i] = !initial && !reset && touch != ~0ULL && touch != drivers[i].last_touch;
+        drivers[i].last_touch = touch;
+        if (i % c)
+            return;
+        auto &ball = view.ball_states[env];
+        store(balls + env * 9, ball.pos);
+        store(balls + env * 9 + 3, ball.vel);
+        store(balls + env * 9 + 6, ball.ang_vel);
+        scores[env * 2] = view.env_states[env].blue_score;
+        scores[env * 2 + 1] = view.env_states[env].orange_score;
+        for (int p = env * 34; p < (env + 1) * 34; ++p)
+            pads[p] = view.boost_pad_states[p].cooldown;
+    }
+
+    __global__ void drive(int total, DeviceView view, const float *inputs,
+                          Driver *driver, CarControls *out)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= total)
+            return;
+        const float *x = inputs + i * 8;
+        auto car = detail::CarSpanFromBytes(view.car_states)[i];
+        CarControls a{x[0], x[1], x[2], x[3], x[4], uint8_t(x[5] > .5f),
+                      uint8_t(x[6] > .5f), uint8_t(x[7] > .5f)};
+        Vec3 v = car.vel, f = car.basis_forward;
+        float speed = v.x * f.x + v.y * f.y + v.z * f.z;
+        // Check each physics tick, as on CPU. Once stopped, the same
+        // pedal requests proportional reverse instead of more full brakes.
+        bool pulse = car.is_on_ground && !car.is_demoed && !a.jump && !a.boost && !a.handbrake &&
+                     fabsf(speed) > 25 && speed * x[0] < 0 && fabsf(x[0]) < 1;
+        float request = pulse ? fabsf(x[0]) + driver[i].brake : 0.f;
+        int braking = int(request + .5f);
+        driver[i].brake = request - braking;
+        if (pulse)
+            a.throttle = braking ? copysignf(1.f, x[0]) : 0.f;
+        out[i] = a;
+    }
+
+    __global__ void commands(int n, const uint8_t *reset, const int64_t *seeds, EnvCommand *out)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n)
+            return;
+        EnvCommand cmd{};
+        cmd.reset_to_kickoff = reset[i] != 0;
+        cmd.reset_tick_count = cmd.reset_scoreboard = reset[i] == 2;
+        cmd.keep_boost_pads = reset[i] == 1;
+        cmd.kickoff_seed = seeds[i];
+        out[i] = cmd;
+    }
+} // namespace
+
+#define API extern "C" __declspec(dllexport) const char *
+API norm_create(Fields **result, const char *directory, int count, int cars,
+                uint64_t seed, float *dst, cudaStream_t stream)
+{
+    return guard([&]
+                 {
+        ArenaLayout arena;
+        arena.mesh_dir = directory;
+        arena.planes = ArenaLayout::OfficialPlanes();
+        SimConfig cfg;
+        cfg.env_count = count;
+        cfg.max_cars_per_env = cars;
+        cfg.respawn_rng_seed = seed;
+        cfg.no_ball_rot = 0;
+        auto fields = std::make_unique<Fields>(cfg, arena, seed);
+        read_state<<<(count*cars+127)/128,128,0,stream>>>(fields->sim.device_view(),
+            count, cars, fields->drivers.ptr, dst, true, nullptr);
+        check(cudaStreamSynchronize(stream));
+        *result = fields.release(); });
+}
+
+API norm_step(Fields *f, float *dst, const float *inputs, cudaStream_t stream)
+{
+    return guard([&]
+                 {
+        int total = f->cars * f->count;
+        int blocks = (total+127) / 128;
+        for (int t = 0; t < ticks; ++t) {
+            drive<<<blocks,128,0,stream>>>(total, f->sim.device_view(), inputs, f->drivers.ptr, f->controls.ptr);
+            f->sim.step_with_device_controls(f->controls.ptr, 1, total, stream);
+        }
+        read_state<<<blocks,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
+            f->drivers.ptr, dst, false, nullptr); });
+}
+
+API norm_reset(Fields *f, float *dst, const uint8_t *reset, const int64_t *seeds, cudaStream_t stream)
+{
+    return guard([&]
+                 {
+        commands<<<(f->count+127)/128,128,0,stream>>>(f->count, reset, seeds, f->commands.ptr);
+        f->sim.apply_env_commands_device(f->commands.ptr, f->count, stream);
+        read_state<<<(f->count*f->cars+127)/128,128,0,stream>>>(f->sim.device_view(),
+            f->count, f->cars, f->drivers.ptr, dst, false, reset); });
+}
+
+API norm_destroy(Fields *f)
+{
+    return guard([&]
+                 { delete f; });
+}

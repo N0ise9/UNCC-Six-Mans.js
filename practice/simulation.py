@@ -40,8 +40,7 @@ def release_brake(car, inputs):
         car.set_controls(inputs)
 
 
-@cache
-def _init_field():
+def write_field(root):
     """RocketSim supplies the floor, side planes and ceiling.
 
     Build original faceted ramps, corners and goal boxes at the dimensions in
@@ -87,15 +86,21 @@ def _init_field():
              point(post, 5120, bar), point(-post, 5120, bar))
 
     # CMF stores triangle indices followed by coordinates in Bullet units.
+    folder = Path(root) / "soccar"
+    folder.mkdir()
+    with (folder / "practice.cmf").open("wb") as mesh:
+        mesh.write(pack("<2I", len(triangles), len(vertices)))
+        for triangle in triangles:
+            mesh.write(pack("<3I", *triangle))
+        for x, y, z in vertices:
+            mesh.write(pack("<3f", x / 50, y / 50, z / 50))
+    return folder
+
+
+@cache
+def _init_field():
     with TemporaryDirectory() as root:
-        folder = Path(root) / "soccar"
-        folder.mkdir()
-        with (folder / "practice.cmf").open("wb") as mesh:
-            mesh.write(pack("<2I", len(triangles), len(vertices)))
-            for triangle in triangles:
-                mesh.write(pack("<3I", *triangle))
-            for x, y, z in vertices:
-                mesh.write(pack("<3f", x / 50, y / 50, z / 50))
+        write_field(root)
         rs.init(root)
 
 

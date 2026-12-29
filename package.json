@@ -23,6 +23,8 @@
     "practice:setup": "py -3.11 -m venv practice/.local/test311 && practice\\.local\\test311\\Scripts\\python.exe -m pip install --only-binary=:all: -r practice/requirements.txt && practice\\.local\\test311\\Scripts\\python.exe practice/run.py setup",
     "practice:setup-neural": "py -3.11 -m venv practice/.local/neural311 && practice\\.local\\neural311\\Scripts\\python.exe -m pip install --only-binary=:all: -r practice/requirements-neural.txt && practice\\.local\\neural311\\Scripts\\python.exe -m pip install --only-binary=:all: torch==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128",
     "practice": "practice\\.local\\test311\\Scripts\\python.exe practice/run.py",
+    "practice:setup-gpu": "practice\\.local\\neural311\\Scripts\\python.exe practice/gpu_native/build.py",
+    "practice:gpu": "practice\\.local\\neural311\\Scripts\\python.exe practice/gpu_train.py",
     "practice:replays": "node scripts/practice-replays.mjs",
     "test:practice": "practice\\.local\\test311\\Scripts\\python.exe -m unittest discover -s practice",
     "test:neural": "practice\\.local\\neural311\\Scripts\\python.exe -m unittest discover -s practice -p \"neural*_test.py\"",

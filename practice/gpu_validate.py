@@ -1,0 +1,121 @@
+"""Read-only RocketSim transfer check for two frozen raw driver checkpoints.
+
+Run gpu_validate.py --candidate candidate.pt --parent parent.pt. Each seeded
+start plays twice with colors exchanged, stopping at the first goal or the
+time limit. These are paired probes, not match wins or promotion tests.
+"""
+import argparse
+from collections import Counter
+from io import BytesIO
+import json
+from pathlib import Path
+from random import Random
+
+if __name__ == "__main__":
+    import os
+    for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        os.environ[key] = "1"
+
+import torch
+
+from arena import Controls
+from match_forecast import forecast
+from match_free_play import Adapter, _values
+from match_freedom import DirectLearner
+from match_outcomes import Outcomes
+from match_policy import goal_lane
+from match_rollout import MOTOR_HZ, STARTS, reset
+from match_rotation import Rotation
+from simulation import Simulation
+
+
+def _load(path):
+    snapshot = torch.load(BytesIO(Path(path).read_bytes()), map_location="cpu", weights_only=True)
+    generation = snapshot.get("generation")
+    if type(generation) is not int or generation < 0 or "model" not in snapshot:
+        raise ValueError("Expected a frozen direct driver snapshot")
+    driver = DirectLearner("cpu")
+    driver.model.load_state_dict(snapshot["model"], strict=True)
+    return generation, snapshot.get("gpuUpdates", 0), driver.export()
+
+
+def _window(blue, orange, team_size, seed, start, seconds):
+    sim = Simulation(seed, team_size, reference=True, stable_pickups=True)
+    if not sim.stable_pickups:
+        raise RuntimeError("Cannot verify stable boost pickups")
+    reset(sim, start)
+    slots = range(2 * team_size)
+    sim.brake_slots = tuple(slots)
+    drivers = [Adapter((blue, orange)[i % 2], None) for i in slots]
+    rotations = (Rotation(), Rotation())
+    outcomes = (Outcomes(0), Outcomes(1))
+    totals = (Counter(), Counter())
+    commands = [None] * len(slots)
+    remaining = 300. if start == "kickoff" else float(seconds)
+    for tick in range(seconds * MOTOR_HZ):
+        frames = [sim.neural_frame(i, remaining) for i in slots]
+        for side in (0, 1):
+            roles = {}
+            if team_size > 1:
+                view = forecast(frames[side])
+                roles, _ = rotations[side].observe(view, goal_lane(view, 1-side), Counter())
+            for i in range(side, len(slots), 2):
+                commands[i], _ = drivers[i].step(frames[i], roles.get(frames[i].me.id), None)
+        # Request the usual 120 Hz fractional brake pulses, retaining the
+        # direct driver's held commands for the entire 15 Hz decision.
+        goal = sim.step_neural(*commands, refine=lambda *_: commands)
+        after = [sim.frame(i) for i in slots]
+        for i, driver in enumerate(drivers):
+            driver.executed(Controls(*_values(sim._cars[i].get_controls())))
+        for side in (0, 1):
+            outcomes[side].step(frames, after, [None] * team_size, tick, totals[side])
+        if goal:
+            break
+        if not after[0].kickoff:
+            remaining -= 1. / MOTOR_HZ
+    scores = after[0].scores
+    for side, counts in enumerate(totals):
+        counts.update(goals=scores[side], conceded=scores[1-side], motorTicks=tick+1)
+    return totals
+
+
+def evaluate(candidate, parent, *, seeds=2, seconds=8, team_size=1, seed=71039):
+    """Head-to-head comparison with one pair per independent starting state."""
+    if not 1 <= seeds <= 1000 or not 1 <= seconds <= 300 or team_size not in (1, 2, 3):
+        raise ValueError("Expected 1–1000 seed pairs, 1–300 seconds and 1–3 cars per team")
+    candidate_generation, updates, child = _load(candidate)
+    parent_generation, _, frozen = _load(parent)
+    rng = Random(seed)
+    results = {"candidate": Counter(), "parent": Counter()}
+    pairs = dict(ahead=0, tied=0, behind=0)
+    starts = Counter()
+    for i in range(seeds):
+        number, start = rng.getrandbits(32), STARTS[i % len(STARTS)]
+        starts[start] += 1
+        net = 0
+        for side in (0, 1):
+            policies = (child, frozen) if side == 0 else (frozen, child)
+            counts = _window(*policies, team_size, number, start, seconds)
+            results["candidate"].update(counts[side])
+            results["parent"].update(counts[1-side])
+            net += counts[side]["goals"] - counts[side]["conceded"]
+        pairs["ahead" if net > 0 else "behind" if net < 0 else "tied"] += 1
+    fields = ("goals", "conceded", "shots", "kickoffShots", "saves", "ownGoalTouches",
+              "touches", "openTouches", "giveaways", "completedPasses", "motorTicks")
+    return dict(candidateGeneration=candidate_generation, parentGeneration=parent_generation,
+                gpuUpdates=updates,
+                pairedStarts=starts, candidatePairResults=pairs, windows=2 * seeds,
+                teamSize=team_size, secondsPerWindow=seconds, seed=seed,
+                **{name: {key: int(stats[key]) for key in fields} for name, stats in results.items()})
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--parent", type=Path, required=True)
+    parser.add_argument("--seeds", type=int, default=2)
+    parser.add_argument("--seconds", type=int, default=8)
+    parser.add_argument("--team-size", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--seed", type=int, default=71039)
+    torch.set_num_threads(1)
+    print(json.dumps(evaluate(**vars(parser.parse_args())), indent=2))
