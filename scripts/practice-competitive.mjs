@@ -93,19 +93,80 @@ function byMode(rows, practice) {
   return output;
 }
 
-function evaluation(row, updates) {
+function initialDirect(headToHead, groups) {
+  if (headToHead?.games !== 24 || modes.some(m => groups[m]?.games !== 8) ||
+      Object.keys(headToHead).some(k => modes.reduce((sum, m) => sum + groups[m][k], 0) !== headToHead[k])) return null;
+  return { headToHead, modes:groups };
+}
+
+function evaluation(row, updates, showRounds = false) {
   if (!record(row)) return null;
   const { candidateUpdate, championUpdate, completed, total, reason, promote } = row;
   if (![candidateUpdate, championUpdate, completed, total].every(count) ||
       candidateUpdate > updates || championUpdate > candidateUpdate || completed > total || !total ||
       ![null, true, false].includes(promote) || (promote !== null && completed !== total)) return null;
   const summary = { candidateUpdate, championUpdate, completed, total, promote };
+  if ((row.phase === "screen" && total === 72) ||
+      (row.phase === "confirmation" && total === 144 && completed >= 72)) summary.phase = row.phase;
   if (label(reason)) summary.reason = reason;
   const scores = matchups(row, false);
   if (scores) Object.assign(summary, scores);
   const groups = byMode(row.modes, false);
   if (groups) summary.modes = groups;
+  if (showRounds && summary.phase === "confirmation" && row.initial && groups && scores) {
+    // Keep just the direct result needed to separate fresh games from the total.
+    const first = initialDirect(result(row.initial.headToHead), Object.fromEntries(
+      modes.map(k => [k, result(row.initial.modes?.[k]?.headToHead)])));
+    const included = (a,b) => Object.keys(a).every(key => a[key] <= b[key]);
+    if (first && included(first.headToHead, scores.headToHead) &&
+        modes.every(m => included(first.modes[m], groups[m].headToHead))) summary.initial = first;
+  }
   return summary;
+}
+
+function strengthHistory(rows, updates) {
+  // Count every candidate exactly once, using only the initial 24 games.
+  // Confirmation rounds deliberately sample stronger candidates more often.
+  const points = [];
+  for (const row of rows.slice(-96)) {
+    if (!record(row)) continue;
+    const { candidateUpdate, championUpdate, promote } = row;
+    if (!count(candidateUpdate) || !count(championUpdate) || championUpdate >= candidateUpdate ||
+        candidateUpdate > updates || candidateUpdate <= (points.at(-1)?.candidateUpdate ?? -1) ||
+        typeof promote !== "boolean") continue;
+    const headToHead = result(row.headToHead);
+    const groups = Object.fromEntries(modes.map(key => [key, result(row.modes?.[key])]));
+    if (!initialDirect(headToHead, groups)) continue;
+    points.push({ candidateUpdate, championUpdate, promote, headToHead, modes:groups });
+  }
+  return points;
+}
+
+function sparring(row, updates, champion) {
+  if (!record(row)) return null;
+  const { recent, retained, capacity, distinct, selected } = row;
+  if (![recent, retained, distinct].every(count) || capacity !== 6 || retained > capacity ||
+      !Array.isArray(row.updates) || row.updates.length !== retained || new Set(row.updates).size !== retained ||
+      !row.updates.every(n => count(n) && n <= updates && n !== champion) ||
+      distinct < Math.max(recent, retained) || distinct > recent + retained ||
+      !["recent", "retained", "specialist"].includes(selected)) return null;
+  return { recent, retained, capacity, distinct, selected, updates:[...row.updates] };
+}
+
+function skillRecords(rows, updates) {
+  const output = {};
+  for (const mode of modes) {
+    const records = output[mode] = {};
+    for (const skill of ["kickoffs", "defense", "attack", "shots", "control", "finishing"]) {
+      const entry = rows[mode]?.[skill];
+      if (!record(entry)) continue;
+      const { update, value, games } = entry;
+      if (!count(update) || update > updates || games !== 8 || !Number.isFinite(value) || value < 0 ||
+          (["kickoffs", "control", "finishing"].includes(skill) && value > 100)) continue;
+      records[skill] = { update, value, games };
+    }
+  }
+  return output;
 }
 
 function leagueSnapshot(row) {
@@ -131,11 +192,15 @@ function leagueSnapshot(row) {
   metrics.modes = byMode(row.modes, true);
   if (row.allocation !== undefined)
     metrics.allocation = Object.fromEntries(modes.map(size => [size, allocation(row.allocation?.[size], row.updates)]));
-  const exam = evaluation(row.exam, row.updates), last = evaluation(row.lastExam, row.updates);
+  const exam = evaluation(row.exam, row.updates, true), last = evaluation(row.lastExam, row.updates, true);
   metrics.exam = exam?.promote === null ? exam : null;
   metrics.lastExam = last && last.promote !== null ? last : null;
   metrics.examHistory = Array.isArray(row.examHistory) ? row.examHistory.slice(-12)
     .map(e => evaluation(e, row.updates)).filter(e => e && e.promote !== null) : [];
+  if (Array.isArray(row.strengthHistory)) metrics.strengthHistory = strengthHistory(row.strengthHistory, row.updates);
+  const pool = sparring(row.sparring, row.updates, row.championUpdate);
+  if (pool) metrics.sparring = pool;
+  if (record(row.skillRecords)) metrics.skillRecords = skillRecords(row.skillRecords, row.updates);
   return metrics;
 }
 

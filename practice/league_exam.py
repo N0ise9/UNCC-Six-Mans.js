@@ -6,6 +6,7 @@ from random import Random
 from secrets import randbits
 
 from competitive_checks import driver
+from league_records import evidence
 from match_regulation import SECONDS, MAX_SECONDS
 from match_rollout import MOTOR_HZ
 
@@ -14,16 +15,29 @@ MODES = (1, 2, 3)
 PAIRINGS = ("headToHead", "candidateNexto", "championNexto")
 SEEDS = 4
 TOTAL = SEEDS * len(MODES) * 2 * len(PAIRINGS)
+# The original 72 assignments remain a prefix, including on resume.
+# Confirmation adds eight new two-color draws per mode and revisits
+# Nexto on two of those draws with both frozen drivers.
+EXTRA_SEEDS = 8
+EXTRA_EXTERNAL = 2
+CONFIRMED = TOTAL + 2 * len(MODES) * (EXTRA_SEEDS + 2 * EXTRA_EXTERNAL)
 INTERVAL = 10 * MOTOR_HZ
 
 
-def _plan(seed):
+def _plan(seed, confirmation=False):
     rng = Random(seed)
     # Same starting draws for both colors and both visits to full-speed Nexto.
     # Interleave modes to avoid the slowest matches all starting last.
-    return [(size, draw, side, pairing)
+    jobs = [(size, draw, side, pairing)
             for _ in range(SEEDS) for size in MODES for draw in [rng.getrandbits(64)]
             for side in (0, 1) for pairing in PAIRINGS]
+    if confirmation:
+        for run in range(EXTRA_SEEDS):
+            for size in MODES:
+                draw = rng.getrandbits(64)
+                jobs.extend((size, draw, side, p) for side in (0, 1)
+                            for p in (PAIRINGS if run < EXTRA_EXTERNAL else PAIRINGS[:1]))
+    return jobs
 
 
 def begin(candidate, champion, seed=None):
@@ -34,7 +48,7 @@ def begin(candidate, champion, seed=None):
             type(s["update"]) is not int or s["update"] < 0 for s in (candidate, champion)):
         raise ValueError("Invalid league exam identity")
     return dict(candidate=deepcopy(candidate), champion=deepcopy(champion), seed=seed,
-                scores={}, done=False)
+                scores={}, evidence={}, done=False)
 
 
 def _game(home, candidate, champion, job):
@@ -95,6 +109,8 @@ def _slice(home, token, index, job, candidate, champion):
         raise
     match.close()
     _live = None
+    if index < TOTAL and job[-1] == "candidateNexto":
+        return index, score, evidence(row)
     return index, score
 
 
@@ -118,55 +134,127 @@ def _margin(row):
     return row["goalsFor"]-row["goalsAgainst"]
 
 
-def _regression(stats, allowance, goals):
-    new, old = stats["candidateNexto"], stats["championNexto"]
-    difference = _points(new)-_points(old)
-    return difference < -allowance or (difference <= 0 and _margin(new) < _margin(old)-goals)
+def promising(row):
+    """Advance a promising result to a fresh draw. Never promote on the screen."""
+    lead, margin = _points(row), _margin(row)
+    return lead >= 2 or (lead == 1 and margin > 0) or (lead == 0 and margin >= 4)
 
 
-def _decision(result, pairs):
-    # A modest direct gain cannot hide a substantial loss to an external
-    # opponent. Small goal swings alone are not a veto.
-    if _regression(result, 2, 24):
-        return False, "Champion retained. Results against Nexto declined."
-    if any(_points(row["headToHead"]) < -2 or _regression(row, 2, 12)
-           for row in result["modes"].values()):
-        return False, "Champion retained. A mode regressed."
-    # Count a seed only once, even if both colors reproduced the same result.
-    # Require a meaningful direct lead, a positive goal margin and a one-sided
-    # sign-test tail <= .10 over non-tied mirrored head-to-head starts.
-    head = result["headToHead"]
+def _rows():
+    return dict(modes={str(m): _stats() for m in MODES}, **_stats())
+
+
+def _add(rows, mode, pairing, a, b):
+    _record(rows[pairing], a, b)
+    _record(rows["modes"][str(mode)][pairing], a, b)
+
+
+def _external_declines(scores, jobs, start, end):
+    """Compare matched colors against Nexto, with one vote per two-color draw.
+
+    Require a large effect AND agreement across starts. A single lopsided
+    game cannot by itself veto an otherwise strong head-to-head result.
+    """
+    pairs = {}
+    for index in range(start, end):
+        mode, draw, _, pairing = jobs[index]
+        if pairing == "headToHead":
+            continue
+        a, b = scores[index]
+        pair = pairs.setdefault((mode, draw), _stats())
+        _record(pair[pairing], a, b)
+    losses = set()
+    for mode in (None, *MODES):
+        selected = [row for (size, _), row in pairs.items() if mode is None or mode == size]
+        games = 2*len(selected)
+        # At least 25 percentage points behind on match points or at
+        # least three goals/game and 20% of the incumbent's goals allowed.
+        allowed = sum(row["championNexto"]["goalsAgainst"] for row in selected)
+        for metric, minimum in ((_points, games/2), (_margin, max(3*games, allowed/5))):
+            gaps = [metric(row["championNexto"])-metric(row["candidateNexto"]) for row in selected]
+            if sum(gaps) >= minimum and 3*sum(g > 0 for g in gaps) >= 2*len(gaps):
+                losses.add((mode, metric))
+    return losses
+
+
+def _decision(result, screen, fresh, pairs, jobs, scores):
+    # Only fresh head-to-head matches provide evidence for the sign test.
+    # Including the results that selected this candidate would inflate its lead.
+    direct, combined = fresh["headToHead"], result["headToHead"]
+    if _points(direct) < 4 or _margin(direct) <= 0 or _margin(combined) <= 0:
+        return False, "Champion retained. The head-to-head advantage did not hold up in confirmation."
     ahead = sum(d > 0 for d in pairs.values())
     n = sum(d != 0 for d in pairs.values())
     tail = sum(comb(n, i) for i in range(ahead, n+1))
-    if _points(head) < 4 or _margin(head) <= 0 or 10*tail > 2**n:
-        return False, "Champion retained. Too few consistent wins across mirrored starts."
-    return True, "Candidate improved across mirrored matchups."
+    if n < 6 or 10*tail > 2**n:
+        return False, "Champion retained. Too few consistent wins across fresh mirrored starts."
+    for mode in screen["modes"]:
+        first = screen["modes"][mode]["headToHead"]
+        repeat = fresh["modes"][mode]["headToHead"]
+        if _points(first) <= -2 and _points(repeat) <= -4:
+            return False, f"Champion retained. Repeated head-to-head losses in {mode}v{mode}."
+    # A large decline must recur for the same metric and scope on new draws.
+    repeated = (_external_declines(scores, jobs, 0, TOTAL)
+                & _external_declines(scores, jobs, TOTAL, CONFIRMED))
+    if repeated:
+        mode = min(m or 0 for m, _ in repeated)
+        scope = f"in {mode}v{mode}" if mode else "overall"
+        return False, f"Champion retained. Severe decline against Nexto repeated {scope}."
+    return True, "Promoted. The candidate repeated its head-to-head advantage on fresh starts."
+
+
+def strength(result):
+    """One comparable 24-game result per candidate, regardless of later selection."""
+    if result["completed"] != result["total"] or type(result["promote"]) is not bool:
+        raise ValueError("Cannot chart a partial league assessment")
+    screen = result["initial"] if result["total"] == CONFIRMED else result
+    if screen["headToHead"]["games"] != 24:
+        raise ValueError("Invalid league strength sample")
+    return dict(candidateUpdate=result["candidateUpdate"], championUpdate=result["championUpdate"],
+                promote=result["promote"], headToHead=screen["headToHead"].copy(),
+                modes={m: row["headToHead"].copy() for m, row in screen["modes"].items()})
+
+
+def _summarize(state):
+    """The finished prefix determines which jobs are legal, even after a restart."""
+    jobs = _plan(state["seed"], True)
+    scores = state["scores"]
+    result, screen, fresh = _rows(), _rows(), _rows()
+    pairs = {}
+    for index, score in scores.items():
+        if (type(index) is not int or not 0 <= index < CONFIRMED
+                or not isinstance(score, (list, tuple)) or len(score) != 2
+                or any(type(x) is not int or x < 0 for x in score)):
+            raise ValueError("Invalid league score")
+        size, seed, _, pairing = jobs[index]
+        _add(result, size, pairing, *score)
+        _add(screen if index < TOTAL else fresh, size, pairing, *score)
+        if index >= TOTAL and pairing == "headToHead":
+            key = size, seed
+            a, b = score
+            pairs[key] = pairs.get(key, 0) + (a > b) - (a < b)
+    confirm = all(i in scores for i in range(TOTAL)) and promising(screen["headToHead"])
+    if not confirm and any(i >= TOTAL for i in scores):
+        raise ValueError("Unexpected confirmation before a qualifying screen")
+    result.update(candidateUpdate=state["candidate"]["update"], championUpdate=state["champion"]["update"],
+                  completed=len(scores), total=CONFIRMED if confirm else TOTAL, promote=None,
+                  phase="confirmation" if confirm else "screen",
+                  reason=("Testing the same candidate on fresh mirrored starts." if confirm else
+                          "Comparing frozen drivers over complete games."))
+    if confirm:
+        result["initial"] = screen
+    return result, screen, fresh, pairs, jobs
 
 
 def summary(state):
-    """Aggregate completed matches only. Omit seeds, weights and raw results."""
-    jobs = _plan(state["seed"])
-    scores = state["scores"]
-    if state["done"] != (len(scores) == TOTAL):
+    result, screen, fresh, pairs, jobs = _summarize(state)
+    if state["done"] is not (result["completed"] == result["total"]):
         raise ValueError("Inconsistent league exam progress")
-    result = dict(candidateUpdate=state["candidate"]["update"], championUpdate=state["champion"]["update"],
-                  completed=len(scores), total=TOTAL, promote=None,
-                  reason="Comparing frozen drivers over complete games.",
-                  modes={str(m): _stats() for m in MODES}, **_stats())
-    pairs = {}
-    for index, (a, b) in scores.items():
-        if (type(index) is not int or not 0 <= index < TOTAL
-                or any(type(x) is not int or x < 0 for x in (a, b))):
-            raise ValueError("Invalid league score")
-        size, seed, _, pairing = jobs[index]
-        _record(result[pairing], a, b)
-        _record(result["modes"][str(size)][pairing], a, b)
-        if pairing == "headToHead":
-            key = size, seed
-            pairs[key] = pairs.get(key, 0) + (a > b) - (a < b)
     if state["done"]:
-        result["promote"], result["reason"] = _decision(result, pairs)
+        if result["phase"] == "screen":
+            result.update(promote=False, reason="Champion retained. No head-to-head lead worth confirming.")
+        else:
+            result["promote"], result["reason"] = _decision(result, screen, fresh, pairs, jobs, state["scores"])
     return result
 
 
@@ -183,13 +271,13 @@ class Examiner:
         if not 1 <= workers <= self.pool.workers:
             raise ValueError("Invalid league worker count")
         if self.state is not state:
-            summary(state)
+            self.limit = summary(state)["total"]
             self.state, self.token = state, randbits(96)
             self.drivers = driver(state["candidate"]), driver(state["champion"])
-            self.jobs = _plan(state["seed"])
+            self.jobs = _plan(state["seed"], True)
             self.lanes = [None]*self.pool.workers
         active = set(self.lanes)
-        upcoming = iter(i for i in range(TOTAL) if i not in active and i not in state["scores"])
+        upcoming = iter(i for i in range(self.limit) if i not in active and i not in state["scores"])
         for i in range(workers):
             if self.lanes[i] is None:
                 self.lanes[i] = next(upcoming, None)
@@ -216,16 +304,22 @@ class Examiner:
         if state is not self.state:
             raise ValueError("League assessment changed during a worker wave")
         rows = self.future.result()
-        if [i for i, _ in rows] != self.indices:
+        if [row[0] for row in rows] != self.indices:
             raise ValueError("Unexpected league result order")
         self.future = None
-        for lane, (index, score) in enumerate(rows):
+        for lane, (index, score, *stats) in enumerate(rows):
             if score is not None:
                 if index in state["scores"]:
                     raise ValueError("Duplicate league game")
+                if stats:
+                    if len(stats) != 1 or index >= TOTAL or self.jobs[index][-1] != "candidateNexto":
+                        raise ValueError("Unexpected league skill evidence")
+                    state.setdefault("evidence", {})[index] = stats[0]
                 state["scores"][index] = score
                 self.lanes[lane] = None
-        state["done"] = len(state["scores"]) == TOTAL
+        if len(state["scores"]) == TOTAL and self.limit == TOTAL:
+            self.limit = _summarize(state)[0]["total"]
+        state["done"] = len(state["scores"]) == self.limit
         self.pool.completed(False, sum(i is not None for i in self.indices))
         return True
 

@@ -712,6 +712,22 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueLearning dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px;margin:0}
 #leagueLearning dd{font-size:17px;font-weight:650;overflow-wrap:anywhere}
 #leagueLearning p{margin:6px 0 0}
+#leagueStrength{margin:14px 0 18px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+#leagueStrength .leagueSplit{align-items:center;grid-template-columns:repeat(auto-fit,minmax(min(100%,415px),1fr));gap:10px 24px}
+#leagueStrength select{min-height:30px;padding:4px 8px;font-size:13px;max-width:100%}
+#leagueStrength figure{margin:18px 10px 0 46px}
+#leagueStrength svg{width:100%;height:112px;display:block;overflow:visible}
+#leagueStrength svg text{fill:var(--muted);font-size:12px}
+#leagueStrength figcaption{margin-top:10px;color:var(--muted);font-size:12px}
+#leagueStrength td{white-space:nowrap}
+#leagueStrength th{font-weight:500}
+#leagueStrength .leagueTable{max-height:310px}
+#leagueStrength tr[aria-current]>*{color:var(--blue);font-weight:600}
+#leagueStrength .leagueNote{margin-top:10px}
+#leagueLedger thead th{position:sticky;top:0;background:var(--panel)}
+#leagueSkillRecords{margin-bottom:16px}
+#leagueSkillTable small{display:block;white-space:nowrap}
+#leagueSkillTable td{min-width:82px}
 #leaguePracticeNotes{margin:12px 0 0}
 .leagueMix{display:flex;height:6px;gap:2px;border-radius:4px;overflow:hidden;margin:12px 0 6px}
 .leagueMix i,.leagueName:before{background:var(--rival)}
@@ -1187,17 +1203,43 @@ footer{margin:20px 3px;max-width:1030px}
         </section>
         <section class="block">
           <div class="row">
-            <h2>Practice results</h2>
-            <div id="leagueModes" role="group" aria-label="Practice results by mode">
+            <h2 id="leagueResultsTitle">Practice results</h2>
+            <div id="leagueModes" role="group" aria-label="League results by mode">
               <button type="button" value="0" aria-pressed="true">All modes</button>
               <button type="button" value="1" aria-pressed="false">1v1</button>
               <button type="button" value="2" aria-pressed="false">2v2</button>
               <button type="button" value="3" aria-pressed="false">3v3</button>
             </div>
           </div>
+          <div id="leagueStrength" hidden>
+            <div class="row">
+              <b id="leagueScore"></b>
+              <select id="leagueBaseline" aria-label="Compare candidates against a champion"></select>
+            </div>
+            <div class="leagueSplit">
+              <div id="leaguePlot"></div>
+              <div>
+                <small id="leagueComparison"></small>
+                <div id="leagueTrends" class="leagueTable"></div>
+              </div>
+            </div>
+            <p class="leagueNote">Each point covers the first 24 games against the same champion, eight per mode. A win earns one point and a draw earns half. A score of 50% means an even record. Changes are in percentage points. Extra confirmation games and Nexto results are excluded.</p>
+            <details id="leagueLedger">
+              <summary>See each candidate’s initial results</summary>
+              <div id="leagueScoreTable" class="leagueTable"></div>
+            </details>
+          </div>
+          <details id="leagueSkillRecords" hidden>
+            <summary id="leagueSkillSummary">Skill records against Nexto</summary>
+            <p>Each record comes from a frozen candidate’s first eight games against Nexto in that mode. To replace it, the new result must improve over all eight games and match or beat the previous record in both four-game halves. A dash means no verified result yet.</p>
+            <div id="leagueSkillTable" class="leagueTable"></div>
+            <p>Rates for shots and goals are per five minutes. Fewer goals conceded is better. Norm can practice against the full driver behind a record, even if that candidate never became champion.</p>
+          </details>
+          <h2 id="leaguePracticeTitle" hidden>Practice results</h2>
           <p id="leagueGuide"></p>
           <div id="leagueBreakdown"></div>
           <p id="leaguePracticeNotes"></p>
+          <p id="leagueSparring" hidden></p>
           <details id="leagueRules" hidden>
             <summary>How Norm adjusts practice</summary>
             <p>Each mode collects three intervals with the same mix and champion. An interval closes at a champion check once every opponent has enough practice games and at least five simulated minutes per field. Only practice results guide the mix.</p>
@@ -1227,6 +1269,12 @@ footer{margin:20px 3px;max-width:1030px}
           <div class="row"><h2>Champion checks</h2><b id="leagueCheckStatus" class="blue"></b></div>
           <p id="leagueCheckHelp"></p>
           <div id="leagueCheck"></div>
+          <details id="leaguePromotionRules" hidden>
+            <summary>How Norm earns the championship</summary>
+            <p>Norm starts with 24 games against the champion. Both drivers also play 24 games each against Nexto. A candidate advances with at least two more wins than losses, one more win and a positive goal difference, or an even record and a lead of at least four goals.</p>
+            <p>The second round adds 48 direct games from fresh mirrored starts and 12 games per driver against Nexto. Norm needs at least four more direct wins than losses in this round and a positive goal difference both here and overall. The advantage must hold across at least six decisive mirrored pairs with a one-sided sign test of 10% or less.</p>
+            <p>A mode blocks promotion if losses exceed wins by at least two games in the first round and four in the second. A decline against Nexto must repeat on the same measure and in the same mode or overall. In each round, the candidate must trail on at least two thirds of matched starts and fall behind by 25 percentage points in score or by at least three goals per game and 20% of the champion’s goals conceded.</p>
+          </details>
           <ol id="leagueHistory" aria-label="Recent champion decisions"></ol>
         </section>
       </div>
@@ -5708,13 +5756,119 @@ footer{margin:20px 3px;max-width:1030px}
     const rows=measures.map(([name,get])=>[name,...keys.map(k=>sample[k]?.ticks?get(sample[k],k):'—')]);
     into.replaceChildren(leagueGrid(format(leagueMode)+' practice performance',['Measure',...keys.map(leagueName)],rows));
   }
+  const leaguePoints=s=>(s.wins+s.draws/2)/s.games;
+  const leagueRecord=s=>[s.wins,s.draws,s.losses].map(n=>fmt(n)).join('–');
+  const leagueResult=(r,m=leagueMode)=>m?r.modes[m]:r.headToHead;
+  const leaguePercent=x=>fmt(100*x,1)+'%';
+  function strengthPlot(rows,title){
+    const figure=el('figure'),axis=el('figcaption',null,'row');
+    const canvas=svg('svg',{role:'img','aria-label':title+'. Each point shows the initial score by learner update.'},figure);
+    const first=rows[0].candidateUpdate,last=rows.at(-1).candidateUpdate;
+    const x=r=>first===last?50:100*(r.candidateUpdate-first)/(last-first);
+    const y=r=>100*(1-leaguePoints(leagueResult(r)));
+    for(const value of [100,50,0]){
+      const top=(100-value)+'%';
+      svg('line',{x2:'100%',y1:top,y2:top,stroke:value===50?'#708998':'var(--line)',
+        'stroke-dasharray':value===50?'5 4':'none'},canvas);
+      svg('text',{x:-8,y:top,'text-anchor':'end','dominant-baseline':'central'},canvas).textContent=value+'%';
+    }
+    const path=svg('svg',{viewBox:'0 0 100 100',preserveAspectRatio:'none'},canvas);
+    svg('polyline',{points:rows.map(r=>x(r)+','+y(r)).join(' '),stroke:'var(--blue)',fill:'none',
+      'stroke-width':2,'stroke-linejoin':'round','vector-effect':'non-scaling-stroke'},path);
+    for(const row of rows){
+      const score=leagueResult(row);
+      const dot=svg('circle',{cx:x(row)+'%',cy:y(row)+'%',r:rows.length>40?2:3.5,fill:'var(--blue)'},canvas);
+      svg('title',{},dot).textContent='Update '+fmt(row.candidateUpdate)+' · '+leaguePercent(leaguePoints(score))+
+        ' · '+leagueRecord(score)+' W–D–L';
+    }
+    axis.append(el('span','Update '+fmt(first)));
+    if(first!==last)axis.append(el('span','Update '+fmt(last)));
+    figure.append(axis);
+    return figure;
+  }
+  let lastStrength=null;
+  $('leagueBaseline').onchange=()=>leagueStrength(practiceSnapshot.practice.competitive);
+  function leagueStrength(c){
+    const points=c.strengthHistory??[],select=$('leagueBaseline');
+    // Leave the chart, score table and selector in place between completed tests.
+    const key=JSON.stringify([points,leagueMode,select.value]);
+    if(lastStrength===key)return;
+    $('leagueResultsTitle').textContent=points.length?'Strength against the champion':'Practice results';
+    $('leagueStrength').hidden=!points.length;
+    $('leaguePracticeTitle').hidden=!points.length;
+    if(!points.length){
+      lastStrength=key;
+      select.replaceChildren();
+      return;
+    }
+    const champions=[...new Set(points.map(r=>r.championUpdate))].reverse();
+    const previous=select.value;
+    select.replaceChildren(new Option('Latest opponent',''),...champions.map(n=>new Option('Champion '+fmt(n),String(n))));
+    if(previous&&champions.includes(+previous))select.value=previous;
+    select.hidden=champions.length===1;
+    const baseline=select.value?+select.value:champions[0];
+    const rows=points.filter(r=>r.championUpdate===baseline);
+    const modeName=m=>m?format(m):'All modes';
+    const title=modeName(leagueMode)+' vs champion '+fmt(baseline);
+    const latest=rows.at(-1),score=leagueResult(latest);
+    $('leagueScore').textContent=title+' · Update '+fmt(latest.candidateUpdate)+' scored '+leaguePercent(leaguePoints(score));
+    $('leaguePlot').replaceChildren(strengthPlot(rows,title));
+    const count=Math.max(1,Math.min(6,Math.floor(rows.length/2)));
+    const recent=rows.slice(-count),before=rows.slice(-2*count,-count);
+    const range=g=>g.length===1?fmt(g[0].candidateUpdate):fmt(g[0].candidateUpdate)+'–'+fmt(g.at(-1).candidateUpdate);
+    $('leagueComparison').textContent=before.length?
+      'Earlier '+range(before)+' · Latest '+range(recent)+' · '+fmt(count)+(count===1?' check each':' checks each'):
+      'One completed check. A second check will show the change.';
+    const splits=[0,1,2,3].map(m=>{
+      const avg=group=>sum(group,r=>leaguePoints(leagueResult(r,m)))/group.length;
+      const after=avg(recent),prior=before.length?avg(before):null;
+      const delta=before.length?Math.round(1000*(after-prior))/10:null;
+      return [modeName(m),before.length?leaguePercent(prior):'—',leaguePercent(after),
+        delta===null?'—':signed(delta)+' pp'];
+    });
+    const table=leagueGrid('Score by mode against champion '+fmt(baseline),['Mode','Earlier','Latest','Change'],splits);
+    table.tBodies[0].rows[leagueMode].setAttribute('aria-current','true');
+    $('leagueTrends').replaceChildren(table);
+    const ledger=rows.slice().reverse().map(row=>{
+      const score=leagueResult(row);
+      return [fmt(row.candidateUpdate),leaguePercent(leaguePoints(score)),leagueRecord(score),
+        fmt(score.goalsFor)+'–'+fmt(score.goalsAgainst),row.promote?'Promoted':'Retained champion'];
+    });
+    $('leagueScoreTable').replaceChildren(leagueGrid(title,['Update','Score','W–D–L','Goals','Final decision'],ledger));
+    lastStrength=key;
+  }
+  function leagueSkills(records){
+    $('leagueSkillRecords').hidden=!records;
+    if(!records)return;
+    const keys=leagueMode?[leagueMode]:[1,2,3];
+    const names={kickoffs:'Kickoffs won',defense:'Goals conceded',attack:'Goals scored',shots:'Verified shots',
+      control:'Share of possession wins',finishing:'Shots converted'};
+    let count=0;
+    const rows=Object.entries(names).map(([key,name])=>[name,...keys.map(size=>{
+      const row=records[size]?.[key];
+      if(!row)return '—';
+      count++;
+      const rate=['defense','attack','shots'].includes(key);
+      const cell=el('div',fmt(row.value,2)+(rate?'':'%'),'mint');
+      cell.append(el('small','Update '+fmt(row.update)));
+      return cell;
+    })]);
+    $('leagueSkillSummary').textContent='Skill records against Nexto · '+fmt(count)+' / '+fmt(keys.length*rows.length);
+    const target=$('leagueSkillTable');
+    const scroll=target.scrollLeft;
+    target.replaceChildren(leagueGrid('Skill records against Nexto',['Skill',...keys.map(format)],rows));
+    target.scrollLeft=scroll;
+  }
   function leagueChecks(c){
     const exam=c.exam,latest=c.lastExam,check=list('leagueCheck'),history=list('leagueHistory');
     const running=c.running&&!c.stopping;
+    $('leaguePromotionRules').hidden=!exam?.phase&&!latest?.phase&&!c.sparring;
     $('leagueCheckStatus').textContent=exam?(running?'Testing update ':'Saved test for update ')+fmt(exam.candidateUpdate):
       latest?(latest.promote===true?'Champion promoted':'Champion retained'):'Awaiting first check';
     $('leagueCheckHelp').textContent=exam?
-      'A frozen copy faces champion '+fmt(exam.championUpdate)+'. Both copies also face Nexto.'+
+      (exam.phase==='confirmation'?'Confirmation round. The same candidate faces champion ':
+        exam.phase==='screen'?'Initial round. A frozen copy faces champion ':'A frozen copy faces champion ')+
+        fmt(exam.championUpdate)+'. Both copies also face Nexto.'+
         (running?' The learner keeps playing.':''):
       'Frozen copies play complete games from mirrored starts.'+
       (number(c.nextExam)?' The next check requires update '+fmt(c.nextExam)+' and a finished match in each mode.':'');
@@ -5723,13 +5877,24 @@ footer{margin:20px 3px;max-width:1030px}
       fill.style.width=(100*exam.completed/exam.total)+'%';
       bar.append(fill);
       check.append(el('small',fmt(exam.completed)+' / '+fmt(exam.total)+' games complete · '+pc(exam.completed,exam.total)),bar);
+      if(exam.phase==='confirmation'){
+        check.append(el('p',fmt(exam.completed-72)+' / 72 extra games complete. The table combines both rounds.'));
+      }
     }
     const result=exam??latest;
     if(result?.headToHead){
       const scores=leagueMode&&result.modes?result.modes[leagueMode]:result;
       const name=scores===result?'All modes':format(leagueMode);
-      const title=(exam?'Current check':'Last check')+' · '+name+' · Update '+fmt(result.candidateUpdate)+
+      const title=(result.phase==='confirmation'?'Both rounds':exam?'Current check':'Last check')+' · '+name+' · Update '+fmt(result.candidateUpdate)+
         ' against champion '+fmt(result.championUpdate);
+      if(result.initial){
+        const first=leagueResult(result.initial),combined=scores.headToHead;
+        const fresh=Object.fromEntries(Object.keys(first).map(k=>[k,combined[k]-first[k]]));
+        const direct=s=>leagueRecord(s)+' W–D–L · '+signed(s.goalsFor-s.goalsAgainst)+' goal difference';
+        check.append(el('h3','Against the champion · '+name),
+          el('p','Initial round · '+direct(first)),
+          el('b','Confirmation · '+fmt(fresh.games)+' / '+(leagueMode?16:48)+' games · '+direct(fresh),'blue'));
+      }
       check.append(el('h3',title),leagueTable(leaguePairings,scores,title));
     }
     const recent=(c.examHistory??[]).slice().reverse();
@@ -5739,6 +5904,9 @@ footer{margin:20px 3px;max-width:1030px}
       const li=el('li');
       li.append(el('strong','Update '+fmt(row.candidateUpdate)),
         el('small',row.promote?'Promoted':'Retained '+fmt(row.championUpdate),row.promote?'mint':'sub'));
+      const score=leagueMode?row.modes?.[leagueMode]?.headToHead:row.headToHead;
+      if(score?.games)li.append(el('small',leagueRecord(score)+' W–D–L vs champion'+
+        (row.phase==='confirmation'?' · Both rounds':row.phase==='screen'?' · Initial round':'')));
       if(row.reason)li.append(el('p',row.reason));
       history.append(li);
     }
@@ -5787,6 +5955,8 @@ footer{margin:20px 3px;max-width:1030px}
     if(number(c.parentGeneration))notes.push('Starting generation '+fmt(c.parentGeneration));
     for(const text of notes)meta.append(el('small',text));
     leagueLearning(c);
+    leagueStrength(c);
+    leagueSkills(c.skillRecords);
     $('leagueRules').hidden=!c.allocation;
     $('leagueGuide').textContent=c.allocation&&leagueMode?
       'Norm reviews the mix after three practice intervals. A review can shift five percentage points between opponents as games finish.':
@@ -5813,6 +5983,13 @@ footer{margin:20px 3px;max-width:1030px}
     $('leaguePracticeNotes').textContent='W–D–L counts finished wins, draws and losses. '+
       'Goals'+(leagueMode?', touches and overtime':'')+' include ongoing games. Self-play combines both teams.'+
       (earlier?' '+earlier:'');
+    const pool=c.sparring,summary=$('leagueSparring');
+    summary.hidden=!pool;
+    if(pool)summary.textContent='Sparring pool · '+fmt(pool.distinct)+' distinct drivers across '+
+      fmt(pool.recent)+' recent and '+fmt(pool.retained)+' / '+fmt(pool.capacity)+' protected slots'+
+      (pool.retained?' (updates '+pool.updates.map(n=>fmt(n)).join(', ')+')':'')+
+      (pool.selected==='specialist'?'. The current sparring partner holds a skill record.':
+        pool.distinct?'. The current sparring partner comes from the '+(pool.selected==='retained'?'protected':'recent')+' group.':'.');
     leagueSignals(leagueMode&&c.modes?c.allocation?.[leagueMode]:null);
     leagueChecks(c);
   }

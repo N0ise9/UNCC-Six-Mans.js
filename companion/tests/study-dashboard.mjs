@@ -1617,6 +1617,21 @@ async function verify(firstVisit, skills) {
     check(byId("leagueBreakdown").children.length===1&&byId("leagueBreakdown").textContent.includes("3v3")&&
       byId("leagueBreakdown").textContent.includes("32–52"),"League filter lost touch results");
     check(!visible("leagueSignals")&&!visible("leagueRules")&&!visible("leagueLearning"), "Old snapshots invented adaptive practice data");
+    check(!visible("leagueStrength")&&!visible("leagueSparring")&&!visible("leaguePromotionRules"),
+      "Legacy results invented strength or confirmation details");
+    const point=(update,champion,wins)=>{
+      const score=n=>({games:8*n,wins:wins*n,draws:2*n,losses:(6-wins)*n,goalsFor:9*n,goalsAgainst:8*n});
+      return {candidateUpdate:update,championUpdate:champion,promote:update===11,
+        headToHead:score(3),modes:{1:score(1),2:score(1),3:score(1)}};
+    };
+    Object.assign(window.competitiveLesson,{championUpdate:11,historyUpdate:21,
+      strengthHistory:[point(11,0,6),point(21,11,2),point(33,11,4)],sparring:{
+        recent:8,retained:2,distinct:9,selected:"specialist",capacity:6,updates:[21,33]},
+      skillRecords:{1:{control:{update:10,value:62.8,games:8}},2:{},3:{
+        defense:{update:21,value:5.25,games:8},kickoffs:{update:33,value:50,games:8}}},
+      exam:{...exam,phase:"confirmation",total:144,completed:89,championUpdate:11,
+        initial:point(52,11,4),headToHead:{...vs,games:30,wins:18,draws:6,losses:6,goalsFor:39,goalsAgainst:24},
+        modes:Object.fromEntries([1,2,3].map(m=>[m,{...pairings,headToHead:{...vs,wins:6,losses:2,goalsFor:13,goalsAgainst:8}}]))}});
     Object.assign(window.competitiveLesson,{precision:true,fineDecisions:567,exploration:.32,anchorWeight:.002,
       explorationReason:"Exploring more approaches.",memory:{sequences:12,capacity:128,accepted:129,
         byKind:{shot:2,save:3,aerial:2,recovery:4,challenge:1}}});
@@ -1635,6 +1650,30 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(()=>visible("leagueSignals")&&byId("leagueChanges")?.textContent.includes("Update 45"),
       "Allocation changes and practice measurements missing");
+    check(visible("leagueStrength")&&visible("leaguePromotionRules")&&
+      byId("leagueCheckHelp").textContent.includes("Confirmation round")&&
+      byId("leagueCheck").textContent.includes("17 / 72 extra games")&&
+      byId("leagueCheck").textContent.includes("Confirmation · 2 / 16 games · 2–0–0 W–D–L · +4")&&
+      byId("leagueCheck").textContent.includes("Both rounds · 3v3")&&
+      byId("leagueSparring").textContent.includes("2 / 6 protected")&&
+      byId("leagueScore").textContent.includes("3v3 vs champion 11")&&
+      byId("leagueScore").textContent.includes("62.5%")&&
+      byId("leagueTrends").textContent.includes("+25 pp")&&
+      byId("leaguePlot").querySelectorAll("circle").length===2,
+      "Wrong direct strength, sparring pool or confirmation round");
+    byId("leagueLedger").open=true;
+    byId("leagueSkillRecords").open=true;
+    check(byId("leagueSkillSummary").textContent.includes("2 / 6")&&
+      byId("leagueSkillTable").textContent.includes("5.25Update 21")&&
+      byId("leagueSkillTable").textContent.includes("50%Update 33")&&
+      byId("leagueSparring").textContent.includes("holds a skill record"),
+      "Wrong skill record count, winning candidate, percentage or per-five-minute rate");
+    change("leagueBaseline","0");
+    check(byId("leaguePlot").querySelectorAll("circle").length===1&&
+      byId("leagueScoreTable").textContent.includes("6–2–0")&&
+      byId("leagueComparison").textContent.includes("One completed check"),
+      "Compared across champions or lost initial game counts");
+    layout();
     const details = byId("leagueBreakdown"), signals = byId("leagueSignalTable");
     const learning = byId("leagueLearning");
     check(visible("leagueLearning")&&["30 Hz","567 extra decisions","0.32×","0.002","Exploring more approaches.",
@@ -1657,7 +1696,19 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(()=>byId("leagueSampleStatus").textContent.includes("completed"), "Completed interval did not replace the partial one");
     check(byId("leagueDefinitionsPanel").open,"Automatic refresh hid practice metric definitions");
+    check(byId("leagueLedger").open&&byId("leagueBaseline").value==="0",
+      "Automatic refresh reset the historical champion comparison");
+    change("leagueBaseline","");
+    byId("leagueLedger").open=false;
     byId("leagueModes").children[0].click();
+    check(byId("leagueSkillRecords").open&&byId("leagueSkillSummary").textContent.includes("3 / 18")&&
+      byId("leagueSkillTable").textContent.includes("62.8%Update 10")&&
+      byId("leagueSkillTable").querySelectorAll("tbody td").length===18,
+      "Skill table lost other modes or collapsed during refresh");
+    check(byId("leagueScoreTable").textContent.includes("12–6–6")&&
+      byId("leagueCheck").textContent.includes("Confirmation · 6 / 48 games · 6–0–0 W–D–L · +12")&&
+      byId("leagueScore").textContent.includes("All modes vs champion 11"),
+      "All-mode scores did not reset after a per-mode view");
     check(details.children.length===3&&!visible("leagueSignals")&&
       details.children[0].textContent.includes("2 / 3 intervals")&&
       details.children[2].textContent.includes("32.5% → 35%"),"Field target or review progress lost in summary");

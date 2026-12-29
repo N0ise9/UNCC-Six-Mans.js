@@ -14,6 +14,8 @@ from competitive_checks import driver, freeze
 from competitive_train import _restore, _state
 import league_exploration
 from league_schedule import Schedule
+from league_pool import Pool
+from league_records import Records
 from policy import HOME, save_snapshot
 from run import academy_complete, exclusive
 
@@ -28,6 +30,7 @@ WINDOW = 128
 FIRST_EXAM = 120
 EXAM_GAP = 240
 SAVE_EVERY = 12
+STRENGTH_HISTORY = 96
 
 
 def empty_modes():
@@ -38,7 +41,8 @@ def empty_modes():
 def new_report(generation, steps, academy):
     return dict(version=2, league=True, parentGeneration=generation, parentSteps=steps, academy=academy,
                 updates=0, waves=0, sessions=0, championUpdate=0, historyUpdate=None,
-                promotions=0, comparisons=0, exam=None, lastExam=None, examHistory=[], modes=empty_modes(),
+                promotions=0, comparisons=0, exam=None, lastExam=None, examHistory=[], strengthHistory=[],
+                modes=empty_modes(),
                 mode=1, window=WINDOW, nextExam=FIRST_EXAM, rejected=0, **dict.fromkeys(COUNTERS, 0))
 
 
@@ -106,6 +110,8 @@ class Training:
         self.workers = workers
         self.pool = self.gpu = self.examiner = self.test = None
         self.history = []
+        self.sparring = Pool()
+        self.records = Records()
         self.schedule = Schedule()
         self.roll = deque(maxlen=32)
         self.report = dict(version=2, league=True)
@@ -163,8 +169,13 @@ class Training:
         league_exploration.initialize(r)
 
     def pick_history(self, index):
-        self.index = index % len(self.history)
-        previous = self.history[self.index]
+        roster = self.sparring.roster(self.history, self.records.snapshots)
+        if type(index) is not int or not 0 <= index < len(roster):
+            raise ValueError("Invalid historical driver selection")
+        self.index, self.opponent = index, roster[index]
+        self.report["skillRecords"] = self.records.report()
+        self.report["sparring"] = self.sparring.report(self.history, self.champion, index, self.records.snapshots)
+        previous = self.opponent
         self.report["historyUpdate"] = previous["update"] if previous["update"] >= 0 else None
         self.report["historyAcademyUpdate"] = previous.get("academyUpdate")
 
@@ -175,18 +186,24 @@ class Training:
                 r["academy"] != academy or r["parentSteps"]+r["updates"] != saved["learner"]["steps"]
                 or r["waves"] != r["updates"]+r["rejected"] or
                 not 0 <= r["championUpdate"] == saved["champion"]["update"] <= r["updates"]
-                or not 1 <= len(saved["history"]) <= 8 or not 0 <= saved["index"] < len(saved["history"])):
+                or not 1 <= len(saved["history"]) <= 8):
             raise ValueError("Inconsistent autonomous league checkpoint")
         self.model = _restore(device, saved["learner"])
         self.schedule = Schedule(saved.get("schedule"))
         self.report, self.foundation = r, saved["foundation"]
         self.champion, self.history, self.test = saved["champion"], saved["history"], saved["test"]
-        for snapshot in (self.champion, *self.history):
+        import league_exam
+        if "strengthHistory" not in r:
+            r["strengthHistory"] = [league_exam.strength(row) for row in r["examHistory"]]
+        self.sparring = Pool(saved.get("sparring"), history=self.history,
+                             exams=r["examHistory"], champion=self.champion)
+        self.records = Records(saved.get("records"))
+        for snapshot in (self.champion, *self.history, *self.sparring.snapshots, *self.records.snapshots):
             driver(snapshot)
         self.pick_history(saved["index"])
         if self.test is not None:
-            import league_exam
             result = league_exam.summary(self.test)
+            r["exam"] = result
             if (result["championUpdate"] != r["championUpdate"] or
                     not r["championUpdate"] < result["candidateUpdate"] <= r["updates"]):
                 raise ValueError("League assessment belongs to a different update")
@@ -228,7 +245,7 @@ class Training:
         r.update(device=torch.cuda.get_device_name(0), workers=self.pool.workers, fields=fields,
                  sessions=r["sessions"]+1, fieldSecondsPerSecond=0.)
         moments = self.model.optimizer.state_dict() if r["updates"] else None
-        self.gpu = League(self.model, self.champion, self.history[self.index], moments,
+        self.gpu = League(self.model, self.champion, self.opponent, moments,
                           fields=fields, window=WINDOW, seed=randbits(31))
         self.gpu.viewer = lambda update: watch(self.home, r["parentGeneration"], update)
         self.gpu.mixes = self.schedule.targets()
@@ -260,16 +277,24 @@ class Training:
         from academy_train import save
         save(self.path, dict(format=2, report=self.report, learner=_state(self.model),
                              foundation=self.foundation, champion=self.champion, history=self.history,
-                             index=self.index, test=self.test, schedule=self.schedule.rows))
+                             index=self.index, test=self.test, schedule=self.schedule.rows,
+                             sparring=self.sparring.state(), records=self.records.state()))
         self.export(self.folder / "candidate.pt", freeze(self.model, self.report["updates"]))
 
     def finish_exam(self, result):
+        import league_exam
         r = self.report
         tested = self.test["candidate"]
         if (result["candidateUpdate"] != tested["update"] or result["championUpdate"] != self.champion["update"]
                 or result["completed"] != result["total"] or not result["total"]
-                or type(result["promote"]) is not bool):
+                or type(result["promote"]) is not bool or result != league_exam.summary(self.test)):
             raise ValueError("Unfinished or mismatched league promotion")
+        # Every candidate contributes the same 24 initial head-to-head
+        # games, including those that did not earn an extended comparison.
+        point = league_exam.strength(result)
+        r["strengthHistory"] = (r["strengthHistory"]+[point])[-STRENGTH_HISTORY:]
+        self.sparring.consider(tested, result)
+        self.records.consider(self.test)
         if result["promote"]:
             self.history.append(self.champion)
             self.champion = tested
@@ -280,10 +305,11 @@ class Training:
             self.history.append(tested)
         # Keep a diverse, bounded pool on disk. Every champion is archived.
         self.history = self.history[-8:]
-        self.pick_history(r["comparisons"] % len(self.history))
-        self.gpu.set_opponents(self.champion, self.history[self.index])
-        # The comparison supplies a clock and a change of opponent only.
-        # Independent scores, seeds and test trajectories never enter practice.
+        self.pick_history(self.sparring.choose(self.history, self.champion, r["comparisons"],
+                                               self.records.snapshots))
+        self.gpu.set_opponents(self.champion, self.opponent)
+        # Frozen snapshots can return as opponents. The evaluation seeds,
+        # commands and rewards never enter PPO or the exploration scheduler.
         self.schedule.review(r["updates"], new_champion=result["promote"], fields=r["fields"])
         self.gpu.mixes = self.schedule.targets()
         r["lastExam"] = result
@@ -301,7 +327,12 @@ class Training:
             if self.test["done"]:
                 self.finish_exam(result)
             else:
+                previous = self.report.get("exam") or {}
                 self.report["exam"] = result
+                if previous.get("total") != result["total"]:
+                    # Preserve the completed screen before dispatching the
+                    # independent second round, even on a non-save wave.
+                    self.checkpoint()
 
     def advance(self):
         import league_exam

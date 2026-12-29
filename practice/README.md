@@ -61,15 +61,36 @@ The dashboard explains how each measurement is estimated. Acceleration during bo
 
 **Practice results** shows completed games by opponent and mode. A game can span many learner updates. Use **Champion checks** to assess progress against fixed opponents. Update 0 is the original Stage 7 autonomous driver. A compatible former Competitive Academy candidate can appear as a historical opponent.
 
-The first check requires 120 accepted updates and a finished game in each mode. Later candidates are at least 240 updates apart. While GPU training continues, CPU workers run 72 separate RocketSim games with frozen drivers and no exploration. Each pairing plays four starts on both colors in all three modes.
+The first check requires 120 accepted updates and a finished game in each mode. Later candidates are at least 240 updates apart. While GPU training continues, CPU workers run full RocketSim games with both drivers frozen and exploration off. The initial round plays four starts on both colors in each mode. A candidate qualifies for confirmation with two more wins than losses against the champion, one more win with a positive goal difference, or an even record with at least four more goals than the champion.
 
-| Pairing | Full games |
-| --- | ---: |
-| Candidate against champion | 24 |
-| Candidate against Nexto | 24 |
-| Champion against Nexto | 24 |
+| Pairing | Initial games | Additional games for confirmation |
+| --- | ---: | ---: |
+| Candidate against champion | 24 | 48 |
+| Candidate against Nexto | 24 | 12 |
+| Champion against Nexto | 24 | 12 |
 
-Promotion requires at least four more wins than losses against the champion, a positive goal difference and consistent gains across mirrored starts (one-sided sign test, p <= 0.10). A substantial decline against Nexto or in any mode blocks promotion. Only the tested snapshot can replace the champion. A failed check leaves the champion in place and the learner keeps training. Test games supply no training examples or rewards.
+Only the tested snapshot can replace the champion. Confirmation uses fresh starts and counts each mirrored pair once. To promote, the candidate needs at least four more wins than losses in the 48 fresh head-to-head games, positive goal differences in confirmation and overall, and consistent wins across fresh starts. The one-sided sign test requires at least six non-tied pairs and a tail probability at most 0.10. A mode with at least two more losses than wins in the initial eight direct games and at least four more losses in the next sixteen blocks promotion.
+
+Nexto can veto a promotion only for a severe decline that repeats on the same measure and in the same mode or overall. In each round, the challenger must fall behind on at least two thirds of the paired starts and lose either 25 percentage points of match score or at least three goals of goal difference per game and 20% of the champion's goals allowed. A win is one point and a draw half a point. A failed check leaves the champion in place and the learner keeps training.
+
+**Strength against the champion** tracks the latest 96 tested updates using the same first 24 head-to-head games per candidate. Choose a champion to compare against a fixed opponent. Extra games cannot give successful candidates more weight. On migration, the trainer imports available past results and preserves any assessment in progress.
+
+### Skill records and sparring partners
+
+Each mode keeps six independent skill records from the first eight candidate games against Nexto. Each four-game half includes two starting draws played on both sides. A challenger must beat the pooled record and match or beat it in each half. Ties preserve the older holder. Only a finished test counts. Games played before skill counts were recorded cannot supply missing evidence.
+
+| Measure | Qualifying opportunities in each half |
+| --- | --- |
+| Kickoff win rate | At least 16 settled kickoffs and two wins |
+| Goals conceded per five minutes | Four complete games. Lower is better |
+| Goals scored per five minutes | At least one goal |
+| Verified shots per five minutes | At least two shots |
+| Share of possession gains | At least 20 total possession gains and two by Norm |
+| Tracked shot conversion | At least eight tracked shots and one goal from them |
+
+Rates include overtime. A possession gain measures a distinct spell of exclusive contact. It does not measure the time spent in control. Records compare tested generations against the same reference opponent on varying starts. They cannot prove that one driver always performs better in live play.
+
+The checkpoint keeps the full frozen driver behind each current record, including its controls and movement library. A single snapshot can hold multiple records and survives until its last record is beaten. In addition to the eight recent drivers, the trainer protects up to six strong overall or mode-specific policies. The historical opponent slot rotates across recent, retained and specialist versions. A driver that appears in several groups gets one place in the rotation. The current champion has a dedicated slot. Norm learns through new matches against these opponents. Test games supply no training examples or rewards.
 
 ### Saving and resuming
 

@@ -30,10 +30,80 @@ def results(head=(1, 0), candidate=(0, 2), champion=(0, 2)):
     for i, (_, _, _, pairing) in enumerate(exam._plan(state["seed"])):
         state["scores"][i] = dict(zip(exam.PAIRINGS, (head, candidate, champion)))[pairing]
     state["done"] = True
+    if head[0] > head[1]:
+        for i, (_, _, _, pairing) in enumerate(exam._plan(state["seed"], True)[exam.TOTAL:], exam.TOTAL):
+            state["scores"][i] = dict(zip(exam.PAIRINGS, (head, candidate, champion)))[pairing]
     return state
 
 
 class Coverage(TestCase):
+    def test_fresh_draws_and_fixed_size_chart_sample(self):
+        state = results()
+        plan = exam._plan(state["seed"], True)
+        self.assertEqual(len(plan), 144)
+        self.assertEqual(plan[:exam.TOTAL], exam._plan(state["seed"]))
+        old = {s for _, s, _, _ in plan[:exam.TOTAL]}
+        extra = plan[exam.TOTAL:]
+        self.assertTrue(old.isdisjoint(s for _, s, _, _ in extra))
+        for m in exam.MODES:
+            for pairing, expected in zip(exam.PAIRINGS, (8, 2, 2)):
+                teams = [{s for size, s, side, p in extra if size == m and p == pairing and side == t}
+                         for t in (0, 1)]
+                self.assertEqual(len(teams[0]), expected)
+                self.assertEqual(teams[0], teams[1])
+        chart = exam.strength(exam.summary(state))
+        self.assertEqual(chart["headToHead"]["games"], 24)
+        self.assertEqual(chart["modes"]["1"]["wins"], 8)
+        self.assertTrue(chart["promote"])
+        self.assertNotIn("scores", chart)
+        self.assertNotIn("seed", chart)
+
+    def test_marginal_leads_earn_retest_never_promotion(self):
+        for lead, goals, expected in ((2, -5, True), (1, 1, True), (0, 4, True),
+                                      (0, 3, False), (-1, 10, False), (1, -1, False)):
+            self.assertEqual(exam.promising(dict(wins=10+lead, losses=10,
+                                                 goalsFor=20+goals, goalsAgainst=20)), expected)
+        state = results(head=(0, 1))
+        report = exam.summary(state)
+        self.assertEqual(report["total"], 72)
+        self.assertFalse(report["promote"])
+        state["scores"][exam.TOTAL] = 3, 0
+        with self.assertRaises(ValueError):
+            exam.summary(state)
+
+    def test_nexto_must_be_severe_repeatable_and_measured_on_paired_starts(self):
+        state = results(candidate=(0, 25), champion=(0, 25))
+        plan = exam._plan(state["seed"], True)
+        games = [i for i, (m, _, _, p) in enumerate(plan) if m == 3 and p == "candidateNexto"]
+        # A 14-goal gap in one 8-game mode formerly vetoed a big direct win.
+        for i in games[:7]:
+            state["scores"][i] = 0, 27
+        self.assertTrue(exam.summary(state)["promote"])
+        # Even a large deficit must recur in confirmation.
+        for i in games[:8]:
+            state["scores"][i] = 0, 34
+        self.assertTrue(exam.summary(state)["promote"])
+        state["scores"][games[-1]] = 0, 80
+        self.assertTrue(exam.summary(state)["promote"])  # One blowout.
+        for i in games[8:]:
+            state["scores"][i] = 0, 31
+        report = exam.summary(state)
+        self.assertFalse(report["promote"])
+        self.assertIn("Nexto", report["reason"])
+        self.assertIn("3v3", report["reason"])
+
+    def test_screen_cannot_supply_the_confirmation_votes(self):
+        state = results()
+        jobs = exam._plan(state["seed"], True)
+        for i, (m, _, side, p) in enumerate(jobs):
+            if i >= exam.TOTAL and p == "headToHead":
+                # Most two-color pairs split. The initial clean sweep
+                # cannot contribute to the fresh sign test.
+                state["scores"][i] = (3, 0) if not side or i < exam.TOTAL+12 else (0, 1)
+        report = exam.summary(state)
+        self.assertFalse(report["promote"])
+        self.assertIn("mirrored", report["reason"])
+
     def test_balanced_color_pairs_in_every_mode_with_matching_nexto_starts(self):
         jobs = exam._plan(100)
         self.assertEqual(len(set(jobs)), exam.TOTAL)
@@ -51,18 +121,28 @@ class Coverage(TestCase):
         state = results()
         report = exam.summary(state)
         self.assertIs(report["promote"], True)
-        self.assertEqual(report["headToHead"]["wins"], 24)
-        self.assertEqual(report["modes"]["3"]["candidateNexto"]["losses"], 8)
+        self.assertEqual(report["headToHead"]["wins"], 72)
+        self.assertEqual(report["modes"]["3"]["candidateNexto"]["losses"], 12)
         self.assertNotIn("seed", report)
         del state["scores"][37]
         with self.assertRaises(ValueError):
             exam.summary(state)
         state["done"] = False
+        with self.assertRaises(ValueError):  # Missing screen, yet extension already recorded.
+            exam.summary(state)
+        state["scores"] = {i: score for i, score in state["scores"].items() if i < exam.TOTAL}
         self.assertIsNone(exam.summary(state)["promote"])
         state = results(head=(0, 0))
-        # Four wins, but from just two seeds mirrored in both colors.
+        # Four wins from just two draws qualify for a second look but
+        # cannot by themselves decide the title, even on a big goal margin.
         for i in (0, 3, 6, 9):
             state["scores"][i] = 8, 0
+        state["done"] = False
+        self.assertEqual(exam.summary(state)["total"], exam.CONFIRMED)
+        self.assertIsNone(exam.summary(state)["promote"])
+        for i in range(exam.TOTAL, exam.CONFIRMED):
+            state["scores"][i] = 0, 0
+        state["done"] = True
         self.assertFalse(exam.summary(state)["promote"])
         state["scores"][-1] = (0, 1)
         with self.assertRaises(ValueError):
@@ -73,10 +153,10 @@ class Coverage(TestCase):
         state["scores"][1] = 0, 3
         self.assertTrue(exam.summary(state)["promote"])
         self.assertFalse(exam.summary(results(candidate=(0, 8)))["promote"])
-        for i, (size, _, _, pairing) in enumerate(exam._plan(state["seed"])):
+        for i, (size, _, _, pairing) in enumerate(exam._plan(state["seed"], True)):
             if size == 3 and pairing == "headToHead":
                 state["scores"][i] = 0, 1
-        self.assertIn("mode regressed", exam.summary(state)["reason"])
+        self.assertIn("3v3", exam.summary(state)["reason"])
         self.assertFalse(exam.summary(results(head=(0, 1), candidate=(4, 0)))["promote"])
 
     def test_assessment_supplies_only_autonomous_proposals_and_no_ppo_data(self):
@@ -148,12 +228,13 @@ class Asynchronous(TestCase):
         while not saved["done"]:
             self.runner.schedule(saved, 4)
             self.runner.poll(saved, wait=True)
-        self.assertEqual(exam.summary(saved)["completed"], exam.TOTAL)
+        self.assertEqual(exam.summary(saved)["completed"], exam.CONFIRMED)
 
     def test_stable_lane_for_last_long_match_and_parked_match_reassignment(self):
         self.state = results()
         self.state["candidate"], self.state["champion"] = self.candidate, self.champion
         self.state["done"] = False
+        self.state["scores"] = {i: v for i, v in self.state["scores"].items() if i < exam.TOTAL}
         for i in (3, 5, 7):
             del self.state["scores"][i]
         self.pool.wave.side_effect = lambda fn, jobs: [(i, (1, 0) if i == 3 else None)
@@ -165,4 +246,25 @@ class Asynchronous(TestCase):
         self.runner.poll(self.state, wait=True)
         self.runner.schedule(self.state, 1)
         self.assertEqual(self.runner.indices, [5])
+
+    def test_existing_screen_extends_then_resumes_only_unfinished_confirmation(self):
+        state = self.state
+        state["scores"] = {i: (1, 0) for i in range(exam.TOTAL-1)}
+        self.pool.wave.side_effect = lambda fn, jobs: [(i, (1, 0)) for _, _, i, *_ in jobs]
+        self.runner.schedule(state, 4)
+        self.assertEqual(self.runner.indices, [71])
+        self.runner.poll(state, wait=True)
+        self.assertFalse(state["done"])
+        self.assertEqual(exam.summary(state)["phase"], "confirmation")
+        self.runner.schedule(state, 3)
+        self.assertEqual(self.runner.indices, [72, 73, 74])
+        self.runner.poll(state, wait=True)
+        saved = BytesIO()
+        torch.save(state, saved)
+        saved.seek(0)
+        restored = torch.load(saved, weights_only=True, map_location="cpu")
+        self.runner.schedule(restored, 2)
+        self.assertEqual(self.runner.indices, [75, 76])
+        self.runner.poll(restored, wait=True)
+        self.assertEqual(exam.summary(restored)["completed"], 77)
         self.runner.poll(self.state, wait=True)

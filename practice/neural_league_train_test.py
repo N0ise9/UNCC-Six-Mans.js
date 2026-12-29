@@ -263,7 +263,7 @@ class Checkpoints(TestCase):
         t.examiner.future = object()
         t.advance()
         t.test["scores"] = {i: ((3, 0) if passed and p == "headToHead" else (0, 2))
-                            for i, (*_, p) in enumerate(exam._plan(t.test["seed"]))}
+                            for i, (*_, p) in enumerate(exam._plan(t.test["seed"], passed))}
         t.test["done"] = True
         result = exam.summary(t.test)
         self.assertEqual(result["promote"], passed)
@@ -314,3 +314,45 @@ class Checkpoints(TestCase):
                 t.finish_exam(dict(stats, **change))
         t.gpu.set_opponents.assert_not_called()
         self.assertEqual(t.champion["update"], 0)
+
+    def test_confirmation_save_resume_and_specialist_outliving_history(self):
+        t = self.trainer
+        t.advance()
+        t.test = exam.begin(freeze(t.model, 1), t.champion, seed=11)
+        t.report["comparisons"] = 1
+        t.report["exam"] = exam.summary(t.test)
+        t.examiner.poll.return_value = True
+        for i, (*_, pairing) in enumerate(exam._plan(11)):
+            t.test["scores"][i] = (2, 0) if pairing == "headToHead" else (1, 4)
+            if pairing == "candidateNexto":
+                t.test["evidence"][i] = (5, 10, 3, 1, 2, 20, 0)
+        t.poll()
+        self.assertEqual(t.report["exam"]["phase"], "confirmation")
+        self.assertEqual(t.report["exam"]["initial"]["headToHead"]["wins"], 24)
+        self.assertFalse(t.report["strengthHistory"])
+        self.assertFalse(t.records.snapshots)
+        # poll commits this boundary immediately, before the next periodic save.
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.attach(u)
+        self.trainer = u
+        self.assertEqual(u.test["scores"], t.test["scores"])
+        self.assertEqual(u.test["evidence"], t.test["evidence"])
+        for i in range(exam.TOTAL, exam.CONFIRMED):
+            u.test["scores"][i] = (0, 4)
+        u.test["done"] = True
+        u.finish_exam(exam.summary(u.test))
+        self.assertEqual(u.report["championUpdate"], 0)
+        self.assertEqual(u.report["strengthHistory"][0]["headToHead"]["games"], 24)
+        self.assertEqual(u.report["strengthHistory"][0]["headToHead"]["wins"], 24)
+        self.assertEqual(u.report["skillRecords"]["3"]["kickoffs"]["update"], 1)
+        for _ in range(9):
+            self.assessment(False)
+        self.assertNotIn(1, [s["update"] for s in u.history])
+        v = league.Training(self.home)
+        v.resume("cpu", ACADEMY)
+        self.assertEqual(v.report["skillRecords"], u.report["skillRecords"])
+        self.assertEqual(v.records.snapshots[0]["update"], 1)
+        self.assertEqual(v.report["historyUpdate"], u.report["historyUpdate"])
+        torch.testing.assert_close(v.records.snapshots[0]["model"]["0.weight"],
+                                   t.test["candidate"]["model"]["0.weight"])

@@ -73,6 +73,61 @@ test("league control and exploration telemetry exposes only verified memory coun
   assert.equal(project().memory, undefined);
 });
 
+test("champion checks project initial strength separately from confirmation and protect sparring snapshots", () => {
+  const row = leagueReport(), project = () => competitiveSnapshot(row).metrics;
+  const game = { games:8, wins:4, draws:1, losses:3, goalsFor:11, goalsAgainst:9, model:"private" };
+  const total = { games:24, wins:12, draws:3, losses:9, goalsFor:33, goalsAgainst:27, seed:"private" };
+  const point = { candidateUpdate:20, championUpdate:0, promote:false, headToHead:total,
+    modes:{1:game,2:game,3:game}, scores:"private" };
+  row.strengthHistory = [point, point, { ...point, candidateUpdate:30, headToHead:{...total, goalsFor:34} },
+    { ...point, candidateUpdate:40, modes:{1:game} }, { ...point, candidateUpdate:129 }];
+  row.sparring = { recent:8, retained:2, capacity:6, distinct:9, selected:"retained", updates:[13,20], snapshots:["private"] };
+  const combined = { ...game, games:12, wins:8, goalsFor:15 };
+  const groups = score => Object.fromEntries([1,2,3].map(m => [m,{...row.exam.modes[m],headToHead:score}]));
+  Object.assign(row.exam, { phase:"confirmation", total:144, completed:99,
+    initial:{headToHead:total,modes:groups(game),seed:"private"},
+    headToHead:{...total,games:36,wins:24,goalsFor:45},modes:groups(combined) });
+  row.lastExam.phase="screen";
+  const c = project();
+  assert.equal(c.exam.phase,"confirmation");
+  assert.equal(c.exam.initial.headToHead.games,24);
+  assert.equal(c.exam.initial.modes[2].games,8);
+  assert.equal(c.exam.headToHead.games,36);
+  assert.equal(c.lastExam.phase,"screen");
+  assert.equal(c.strengthHistory.length,1);
+  assert.equal(c.strengthHistory[0].headToHead.wins,12);
+  assert.equal(c.strengthHistory[0].modes[2].draws,1);
+  assert.deepEqual(c.sparring.updates,[13,20]);
+  assert.equal(JSON.stringify(c).includes("private"),false);
+  row.exam.initial.headToHead={...total,wins:13,losses:8};
+  assert.equal(project().exam.initial,undefined);
+  row.sparring.updates=[0,20];
+  row.exam.phase="screen";
+  assert.equal(project().sparring,undefined);
+  assert.equal(project().exam.phase,undefined);
+  row.sparring.updates=[20,20];
+  assert.equal(project().sparring,undefined);
+  row.strengthHistory = Array.from({length:125},(_,i)=>({...point,candidateUpdate:i+1}));
+  row.updates=125;
+  assert.equal(project().strengthHistory.length,96);
+});
+
+test("only bounded mode-specific skill summaries reach the dashboard", () => {
+  const row = leagueReport();
+  const valid = { update:22, value:78.2, games:8, model:"private" };
+  row.skillRecords = {
+    1:{ kickoffs:valid, shots:{...valid,value:0}, data:valid, finishing:{...valid, value:101} },
+    2:{ attack:{...valid,update:200}, defense:{...valid,value:-1}, control:{...valid,games:4} },
+    3:{ control:{...valid,value:NaN}, finishing:valid }, 4:{ kickoffs:valid },
+  };
+  row.sparring = { recent:8, retained:1, capacity:6, distinct:9, selected:"specialist", updates:[13] };
+  const c = competitiveSnapshot(row).metrics;
+  const clean = { update:22, value:78.2, games:8 };
+  assert.equal(c.sparring.selected,"specialist");
+  assert.deepEqual(c.skillRecords,{1:{kickoffs:clean,shots:{...clean,value:0}},2:{},3:{finishing:clean}});
+  assert.ok(!JSON.stringify(c).includes("private"));
+});
+
 test("earlier trainer snapshots support a safe stop without publishing obsolete drills", () => {
   const row = { version:1, pid:71, phase:"placement", updatedAt:new Date().toISOString(),
     parentGeneration:16257, skills:[{name:"old test"}], gpuPractice:{starts:2300} };
