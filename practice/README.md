@@ -18,7 +18,7 @@ Run `npm run practice:setup-neural` once to install the neural trainer. The sepa
 
 ### What Norm learns
 
-One autonomous learner plays full 1v1, 2v2 and 3v3 matches. The GPU runs the physics, drivers and policy updates. Each mode assigns 40% of fields to self-play, 30% to the frozen champion, 25% to full-speed Nexto and 5% to an earlier Norm. Both sides learn in self-play. Frozen opponents stay fixed through each game.
+One autonomous learner plays full 1v1, 2v2 and 3v3 matches. The GPU runs the physics, drivers and policy updates. Each mode starts with the same practice mix and can adjust it independently. Both sides learn in self-play. Frozen opponents stay fixed through each game.
 
 The learner controls throttle, braking, reverse, steering, pitch, yaw, roll, jump, boost and powerslide. It can use saved movements and launches or choose its own controls. Teammates share the score, so setting up a goal counts as much as finishing it.
 
@@ -27,6 +27,25 @@ The learner controls throttle, braking, reverse, steering, pitch, yaw, roll, jum
 - Smaller rewards track changes in field position, control and goal threats. Holding the same position does not accumulate points.
 
 The trainer rotates modes every 128 decisions per car at 15 decisions per second. These batches let the learner update during play. The same games continue across updates, including kickoffs after goals, five minutes of regulation, live play at zero and up to five minutes of sudden-death overtime. A tie at the cap counts as a draw.
+
+### Adaptive practice
+
+Choose a mode under **Practice results** to see the current and target field shares, share of learner decisions, recent changes and performance against each opponent. Self-play contributes twice as many learner decisions per field because both teams learn.
+
+| Practice partner | Starting fields | Allowed range |
+| --- | ---: | ---: |
+| Self-play | 40% | 30–50% |
+| Champion | 30% | 20–45% |
+| Nexto | 25% | 15–30% |
+| Earlier Norm | 5% | 5–15% |
+
+The trainer collects practice results between completed champion checks. An interval needs five simulated minutes per field and at least 12 completed games each for self-play and champion, eight for Nexto and one for earlier Norm. Short intervals carry over. Only practice measurements enter scheduling. The independent comparison uses the same opponents, seeds per pairing, scoring rules and number of games regardless of the mix.
+
+After three qualifying intervals, the trainer can transfer five percentage points in a mode. Each field finishes its current match before changing opponents. Norm can prioritize a reachable champion, increase Nexto exposure as both touch share and defense improve, or reduce Nexto exposure when control stays scarce and defense stalls. Repeated declines in both self-play and champion games can bring back more historical opponents. Weak aerial contacts, recoveries or boost efficiency can earn additional self-play only when it provides more relevant opportunities per team minute.
+
+The trainer checks the next three intervals against the previous three. It looks for improvement against the champion or Nexto in results, defense, touch share or sufficiently sampled skills. A substantial decline in results or defense vetoes a gain. A failed trial reverses the transfer and blocks an immediate repeat. A new champion resets comparison evidence while preserving the selected mix. The checkpoint saves the schedule and its history. Older checkpoints start at the default mix with fresh evidence.
+
+The dashboard explains how each measurement is estimated. Acceleration during boost, projected shots, and contacts after an aerial launch are observable outcomes. They cannot establish intent. These measurements guide scheduling and leave the reward function and promotion criteria unchanged.
 
 ### Reading results and champion checks
 

@@ -116,6 +116,59 @@ class LeagueRules(TestCase):
 @skipUnless(LIBRARY.is_file() and torch.cuda.is_available() and available(HOME / "sparring/nexto"),
             "Verified local Nexto and native CUDA required")
 class Native(TestCase):
+    def test_transfers_wait_for_full_games_with_live_nexto_rebinding(self):
+        current = model("cuda")
+        frozen = freeze(current, 0)
+        league = League(current, frozen, frozen, fields=40, window=16, seed=490)
+        self.addCleanup(league.close)
+        mode = 2
+        def run():
+            result = league.train(current, mode, 0)
+            self.assertEqual(result["decisions"], mode*sum(s["ticks"] for s in result["measures"].values()))
+            for k, line in result["opponents"].items():
+                self.assertEqual(result["measures"][k]["touches"],
+                                 line["touches" if k == "self" else "touchesFor"])
+            return result
+        first = run()
+        game = league.graphs[mode].game
+        viewer = game.viewer
+        # Queue a transfer, leaving every opening in progress.
+        league.mixes[mode] = dict(self=35, champion=30, nexto=30, history=5)
+        self.assertEqual(run()["actual"], first["actual"])
+        moving = (game.target != game.active).nonzero().flatten()
+        self.assertEqual(moving.numel(), 2)
+        def expire(fields):
+            # Expire just the selected games via the normal overtime terminal.
+            game.clock.kickoff[fields] = False
+            game.clock.overtime[fields] = True
+            game.clock.extra[fields] = 4499
+            game.clock.left[fields] = 0
+        expire(moving[:1])
+        partial = run()
+        self.assertEqual(partial["opponents"]["self"]["games"], 1)
+        self.assertEqual(partial["actual"]["nexto"], 27.5)
+        self.assertEqual(partial["decisions"], 56*mode*16-15*mode)
+        expire(moving[1:])
+        self.assertEqual(run()["actual"], league.mixes[mode])
+        pool = game.sparring
+        self.assertTrue((game.active[pool.fields] == 2).all())
+        self.assertTrue((pool.view.fields == pool.fields).all())
+        self.assertTrue((pool.view.order.view(-1, mode*2)[:, 0] == pool.seats).all())
+        self.assertTrue((pool.seats//(mode*2) == pool.fields).all())
+        # A field now switches to an earlier Norm. Nexto remains in charge
+        # until its own game concludes and its last goal is attributed.
+        league.mixes[mode] = dict(self=35, champion=30, nexto=25, history=10)
+        run()
+        moving = (game.target != game.active).nonzero().flatten()
+        expire(moving)
+        last = run()
+        self.assertEqual(last["opponents"]["nexto"]["games"], 2)
+        self.assertEqual(last["actual"], league.mixes[mode])
+        changed = torch.isin(game.fixed.fields, moving)
+        self.assertEqual(int(changed.sum()), 2)
+        self.assertTrue((game.fixed.active[changed] >= 2).all())
+        self.assertEqual(game.viewer, viewer)
+
     def test_graph_persists_when_modes_rotate_and_trains_only_norm(self):
         current = model("cuda")
         champion = freeze(current, 0)

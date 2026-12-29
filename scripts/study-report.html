@@ -709,11 +709,28 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueReport .inline{gap:5px 12px}
 #leagueReport .leagueMeta{margin-top:12px}
 #leaguePracticeNotes{margin:12px 0 0}
-#leagueMix{height:5px;border-radius:4px;margin:0 0 5px;background:linear-gradient(to right,var(--mint) 40%,var(--blue) 40% 70%,var(--amber) 70% 95%,var(--muted) 95%)}
-#leagueMix+.inline{margin-bottom:14px}
+.leagueMix{display:flex;height:6px;gap:2px;border-radius:4px;overflow:hidden;margin:12px 0 6px}
+.leagueMix i,.leagueName:before{background:var(--rival)}
+.leagueName:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin:0 6px 1px 0}
+.leagueReview{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.leagueReview .row{gap:3px 10px;margin-bottom:4px}
+.leagueReview b{font-size:13px}
+.leagueSplit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:22px}
+.leagueSplit>div{min-width:0}
+.leagueSplit p{margin-top:4px}
+#leagueSignals{margin-top:18px}
+#leagueSignalTable td{white-space:nowrap}
+#leagueSignalTable td small{display:inline-block;margin-left:8px;font-size:12px}
+#leagueSignalTable tbody th{font-weight:600;color:var(--text);font-size:13px}
+#leagueSignalTable th:first-child{position:sticky;left:0;background:var(--panel);min-width:105px}
+#leagueChanges{margin-top:10px}
+#leagueChanges>div{display:flex;flex-wrap:wrap;gap:2px 10px;margin-top:6px;font-size:13px}
+#leagueChanges p{flex:1 1 320px}
+#leagueDefinitions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:12px;margin-top:10px}
+#leagueDefinitions b{color:var(--text)}
 #leagueCheck h3{margin:14px 0 3px}
 #leagueReport .leagueTable{overflow-x:auto}
-#leagueBreakdown td{white-space:nowrap}
+#leagueBreakdown td,#leagueBreakdown th,#leagueSignalTable thead th{white-space:nowrap}
 #leagueModes{display:flex;gap:5px;flex-wrap:wrap}
 #leagueModes button{min-height:32px;padding:5px 11px;font-size:13px}
 #leagueBreakdown{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:12px}
@@ -721,8 +738,9 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueReport article h3{color:var(--blue)}
 #leagueReport table{width:100%;border-collapse:collapse;text-align:right;font-size:13px}
 #leagueReport :is(td,th){padding:9px 3px;border-bottom:1px solid var(--line)}
-#leagueReport tr:last-child td{border:0}
+#leagueReport tbody tr:last-child :is(th,td){border:0}
 #leagueReport th{font-size:12px;color:var(--muted);font-weight:500}
+#leagueReport tbody th{color:var(--text)}
 #leagueReport :is(td,th):first-child{text-align:left;padding-left:0}
 #leagueReport :is(td,th):last-child{padding-right:0}
 #leagueReport .track{height:7px;background:#283747;border-radius:6px;overflow:hidden;margin:9px 0}
@@ -732,6 +750,10 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueHistory li:last-child{padding-bottom:0}
 #leagueHistory li>p{flex:1 1 280px}
 #leagueHistory li>strong{font-size:14px}
+@media(max-width:1080px){
+  .leagueSplit{grid-template-columns:minmax(0,1fr)}
+  #leagueSignalTable td small{display:block;margin-left:0}
+}
 @media(max-width:480px){
   #leagueReport article{padding:10px}
   #leagueReport table,#leagueReport th{font-size:12px}
@@ -1168,14 +1190,33 @@ footer{margin:20px 3px;max-width:1030px}
               <button type="button" value="3" aria-pressed="false">3v3</button>
             </div>
           </div>
-          <p>Each game lasts five minutes plus overtime if tied. Choose one mode for touches and overtime counts.</p>
-          <div aria-hidden="true" id="leagueMix"></div>
-          <div class="inline" aria-label="Field allocation">
-            <small class="mint">40% self-play</small><small class="blue">30% champion</small>
-            <small class="amber">25% Nexto</small><small>5% earlier Norm</small>
-          </div>
+          <p id="leagueGuide"></p>
           <div id="leagueBreakdown"></div>
           <p id="leaguePracticeNotes"></p>
+          <details id="leagueRules" hidden>
+            <summary>How Norm adjusts practice</summary>
+            <p>Each mode collects three intervals with the same mix and champion. An interval closes at a champion check once every opponent has enough practice games and at least five simulated minutes per field. Only practice results guide the mix.</p>
+            <p>Norm can shift five percentage points between two opponents at a time. The new mix gets three fresh intervals to show improvement against the champion or Nexto. Without a clear gain, Norm restores the previous mix. A new champion starts a fresh comparison.</p>
+          </details>
+          <div id="leagueSignals" hidden>
+            <div class="row"><h3 id="leagueSignalTitle"></h3><small id="leagueSampleStatus"></small></div>
+            <p>Each rate includes the underlying counts. A dash means there were no comparable opportunities. Practice results stay separate from champion checks.</p>
+            <div id="leagueSignalTable" class="leagueTable"></div>
+            <details id="leagueDefinitionsPanel">
+              <summary>How Norm measures these plays</summary>
+              <div id="leagueDefinitions">
+                <p><b>Possession</b> compares time in exclusive control. One team alone stays within 290 units of the ball at a relative speed of at most 750 units per second for three decisions.</p>
+                <p><b>Touches</b> count once per car per decision. Self-play combines both teams, so touch and possession shares are omitted.</p>
+                <p><b>Challenges</b> start with an open-play touch while both teams are within 500 units of the ball. Norm checks the outcome after 0.6 seconds.</p>
+                <p><b>Kickoffs</b> are judged 1.2 seconds after first contact. A goal, projected shot on target, possession or 500 units of progress can settle either a challenge or a kickoff.</p>
+                <p><b>Shots</b> start with a clean touch that puts the ball on a projected path into goal. Conversion requires a goal within three seconds without another contact.</p>
+                <p><b>Defensive touches</b> interrupt an incoming projected goal and keep the ball off target for at least four decisions, about 0.27 seconds.</p>
+                <p><b>Boost</b> measures acceleration only. Norm checks how often using available boost increased speed by at least 30 units per second in one decision.</p>
+                <p><b>Quick recoveries</b> require the car to land upright within 0.4 seconds of descending below 150 units after reaching a height of 225 units.</p>
+                <p><b>Aerials</b> start when an open-play jump reaches 250 units while the ball is at least 320 units high. The same car must touch the high ball in flight within three seconds of jumping.</p>
+              </div>
+            </details>
+          </div>
         </section>
         <section class="block">
           <div class="row"><h2>Champion checks</h2><b id="leagueCheckStatus" class="blue"></b></div>
@@ -5510,28 +5551,127 @@ footer{margin:20px 3px;max-width:1030px}
     leagueMode=+button.value;
     showLeague(practiceSnapshot.practice.competitive);
   };
-  function leagueTable(items,scores,caption,expanded=false){
+  const leagueColors={self:'mint',champion:'blue',nexto:'amber',history:'muted'};
+  const leagueBounds={self:'30–50%',champion:'20–45%',nexto:'15–30%',history:'5–15%'};
+  function leagueName(key){
+    const name=el('span',leagueOpponents[key],'leagueName');
+    name.style.setProperty('--rival','var(--'+leagueColors[key]+')');
+    return name;
+  }
+  function leagueGrid(caption,columns,rows){
     const table=el('table'),head=table.createTHead().insertRow(),body=table.createTBody();
     table.setAttribute('aria-label',caption);
-    const columns=[items===leagueOpponents?'Opponent':'Pairing','Games','W–D–L','Won','Goals'];
-    if(expanded)columns.push('Touches','Overtime');
     for(const label of columns){
-      const th=el('th',label);
+      const th=el('th');
+      th.append(label);
       th.scope='col';
       head.append(th);
     }
-    for(const [key,label] of Object.entries(items)){
-      const s=scores[key],self=key==='self',row=body.insertRow();
+    for(const [label,...cells] of rows){
+      const row=body.insertRow(),th=el('th');
+      th.scope='row';
+      th.append(label);
+      row.append(th);
+      for(const value of cells)row.insertCell().append(value);
+    }
+    return table;
+  }
+  function leagueTable(items,scores,caption,expanded=false,mix=null){
+    const columns=[items===leagueOpponents?'Opponent':'Pairing'];
+    if(mix)columns.push('Fields');
+    columns.push('Games','W–D–L');
+    if(!mix)columns.push('Won');
+    columns.push('Goals');
+    if(expanded)columns.push('Touches','Overtime');
+    const rows=Object.entries(items).map(([key,label])=>{
+      const s=scores[key],self=key==='self';
       const record=[s.wins,s.draws,s.losses].map(n=>fmt(n)).join('–');
       const stat=(total,ours,theirs)=>self?fmt(total):fmt(ours)+'–'+fmt(theirs);
-      const cells=[label,fmt(s.games),self||!s.games?'—':record,self?'—':pc(s.wins,s.games),
-        stat(s.goals,s.goalsFor,s.goalsAgainst)];
+      const cells=[items===leagueOpponents?leagueName(key):label];
+      if(mix){
+        const a=mix.actual[key],target=mix.target[key];
+        cells.push(a===target?fmt(a)+'%':el('span',fmt(a,2)+'% → '+fmt(target)+'%','amber'));
+      }
+      cells.push(fmt(s.games),self||!s.games?'—':record);
+      if(!mix)cells.push(self?'—':pc(s.wins,s.games));
+      cells.push(stat(s.goals,s.goalsFor,s.goalsAgainst));
       if(expanded)cells.push(stat(s.touches,s.touchesFor,s.touchesAgainst),fmt(s.overtimes));
-      for(const value of cells)row.insertCell().textContent=value;
-    }
+      return cells;
+    });
     const scroll=el('div',null,'leagueTable');
-    scroll.append(table);
+    scroll.append(leagueGrid(caption,columns,rows));
     return scroll;
+  }
+  function leagueAllocation(card,size,mode,mix){
+    const keys=Object.keys(leagueOpponents),changed=keys.some(k=>mix.actual[k]!==mix.target[k]);
+    const strip=el('div',null,'leagueMix'),review=el('div',null,'leagueReview'),header=el('div',null,'row');
+    strip.setAttribute('aria-hidden','true');
+    for(const key of keys){
+      const segment=el('i');
+      segment.style.setProperty('--rival','var(--'+leagueColors[key]+')');
+      segment.style.flexGrow=mix.actual[key];
+      strip.append(segment);
+    }
+    header.append(el('b',changed?'Switching after games finish':'Practice review',changed?'amber':'mint'),
+      el('small',fmt(mix.cycles)+' / '+fmt(mix.required)+' intervals'));
+    review.append(header);
+    if(mix.reason)review.append(el('p',mix.reason));
+    if(!leagueMode){
+      card.append(strip,leagueTable(leagueOpponents,mode,format(size)+' practice',false,mix),review);
+      return;
+    }
+    const split=el('div',null,'leagueSplit'),left=el('div'),right=el('div'),scroll=el('div',null,'leagueTable');
+    // Each side in self-play contributes a complete team of learner seats.
+    const seats=key=>mix.actual[key]*(key==='self'?2:1),total=sum(keys,seats);
+    const rows=keys.map(k=>[leagueName(k),fmt(mix.actual[k],2)+'%',fmt(mix.target[k])+'%',
+      leagueBounds[k],pc(seats(k),total)]);
+    scroll.append(leagueGrid(format(size)+' field allocation',['Opponent','Fields','Target','Limits','Decisions'],rows));
+    left.append(scroll,el('p','Both teams learn in self-play, so it accounts for a larger share of decisions than fields.'));
+    right.append(leagueTable(leagueOpponents,mode,format(size)+' practice',true));
+    split.append(left,right);
+    card.append(strip,split,review);
+    if(mix.changes.length){
+      const changes=el('div');
+      changes.id='leagueChanges';
+      changes.append(el('b','Recent allocation changes','label'));
+      for(const item of mix.changes.slice().reverse()){
+        const line=el('div');
+        line.append(el('small','Update '+fmt(item.update)),
+          el('strong',leagueOpponents[item.from]+' → '+leagueOpponents[item.to]+' · 5 points'));
+        if(item.reason)line.append(el('p',item.reason));
+        changes.append(line);
+      }
+      card.append(changes);
+    }
+  }
+  function leagueSignals(mix){
+    const panel=$('leagueSignals'),into=$('leagueSignalTable'),sample=mix?.sample;
+    panel.hidden=!sample||!Object.values(sample).some(s=>s?.ticks>0);
+    if(panel.hidden){into.replaceChildren();return;}
+    $('leagueSignalTitle').textContent=format(leagueMode)+' practice performance';
+    $('leagueSampleStatus').textContent=mix.sampleComplete?'Latest completed interval':'First interval in progress';
+    const keys=Object.keys(leagueOpponents);
+    function rate(n,d){
+      if(!d)return '—';
+      const box=el('span',pc(n,d));
+      box.append(el('small',fmt(n)+' / '+fmt(d)));
+      return box;
+    }
+    const measures=[
+      ['Team minutes',s=>fmt(s.ticks/900,1)],
+      ['Possession share',(s,k)=>k==='self'?'—':rate(s.possessionTicks,s.possessionTicks+s.opposingPossessionTicks)],
+      ['Touch share',(s,k)=>k==='self'?'—':rate(s.touches,s.touches+s.opposingTouches)],
+      ['Favorable challenges',s=>rate(s.challengeWins,s.challenges)],
+      ['Favorable kickoffs',s=>rate(s.kickoffWins,s.kickoffs)],
+      ['Shots converted',s=>rate(s.conversions,s.shots)],
+      ['Threats stopped by touch',s=>rate(s.interventions,s.threats)],
+      ['Boost with speed gain',s=>rate(s.usefulBoostTicks,s.boostTicks)],
+      ['Quick recoveries',s=>rate(s.quickRecoveries,s.recoveries)],
+      ['Aerials with contact',s=>rate(s.aerialHits,s.aerials)],
+      ['Goals for / against',(s,k)=>k==='self'?fmt(s.goalsFor)+' total':fmt(s.goalsFor)+' / '+fmt(s.goalsAgainst)],
+    ];
+    const rows=measures.map(([name,get])=>[name,...keys.map(k=>sample[k]?.ticks?get(sample[k],k):'—')]);
+    into.replaceChildren(leagueGrid(format(leagueMode)+' practice performance',['Measure',...keys.map(leagueName)],rows));
   }
   function leagueChecks(c){
     const exam=c.exam,latest=c.lastExam,check=list('leagueCheck'),history=list('leagueHistory');
@@ -5570,6 +5710,7 @@ footer{margin:20px 3px;max-width:1030px}
     history.hidden=!history.children.length;
   }
   function showLeague(c){
+    const scrolls=[...$('leagueBreakdown').querySelectorAll('.leagueTable')].map(table=>table.scrollLeft);
     const metrics=list('leagueMetrics'),meta=list('leagueMeta'),breakdown=list('leagueBreakdown');
     const running=c.running&&!c.stopping;
     const sizeKeys=leagueMode?[String(leagueMode)]:['1','2','3'];
@@ -5591,19 +5732,33 @@ footer{margin:20px 3px;max-width:1030px}
     if(number(c.moveUpdates))notes.push(fmt(c.moveUpdates)+' movement updates');
     if(number(c.parentGeneration))notes.push('Starting generation '+fmt(c.parentGeneration));
     for(const text of notes)meta.append(el('small',text));
+    $('leagueRules').hidden=!c.allocation;
+    $('leagueGuide').textContent=c.allocation&&leagueMode?
+      'Norm reviews the mix after three practice intervals. A review can shift five percentage points between opponents as games finish.':
+      'Each game lasts five minutes plus overtime if tied. '+(c.allocation?
+        'Fields show the current mix. Arrows point to targets. Choose a mode for the decision share and performance by opponent.':
+        'Choose one mode for touches and overtime counts.');
     if(c.modes){
       for(const size of sizeKeys){
         const mode=c.modes[size],card=el('article'),title=el('div',null,'row');
         title.append(el('h3',format(size)),el('small',fmt(games(mode))+' finished'));
-        card.append(title,leagueTable(leagueOpponents,mode,format(size)+' practice',leagueMode!==0));
+        card.append(title);
+        const mix=c.allocation?.[size];
+        if(mix)leagueAllocation(card,size,mode,mix);
+        else {
+          card.append(leagueTable(leagueOpponents,mode,format(size)+' practice',leagueMode!==0));
+          if(c.allocation)card.append(el('p','Waiting for field allocation data.'));
+        }
         breakdown.append(card);
       }
+      breakdown.querySelectorAll('.leagueTable').forEach((table,i)=>{if(scrolls[i])table.scrollLeft=scrolls[i]});
     }else empty(breakdown,'Waiting for the first match report.');
     const earlier=number(c.historyUpdate)?'New games against earlier Norm use league update '+fmt(c.historyUpdate)+'.':
       number(c.historyAcademyUpdate)?'New games against earlier Norm use Academy update '+fmt(c.historyAcademyUpdate)+'.':'';
     $('leaguePracticeNotes').textContent='W–D–L counts finished wins, draws and losses. '+
       'Goals'+(leagueMode?', touches and overtime':'')+' include ongoing games. Self-play combines both teams.'+
       (earlier?' '+earlier:'');
+    leagueSignals(leagueMode&&c.modes?c.allocation?.[leagueMode]:null);
     leagueChecks(c);
   }
   function matchRecord(container,row){

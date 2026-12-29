@@ -56,6 +56,25 @@ class GPUActorTest(unittest.TestCase):
         np.testing.assert_allclose(actual.reshape(-1, 8).numpy(), expected, atol=1e-6)
         self.assertFalse(actual.requires_grad)
 
+    def test_flex_rivals_cannot_affect_policy_critic_or_advantage_scaling(self):
+        other = Actor.from_checkpoint(self.home, "cpu")
+        draw = self.actor.sample(self.x, generator=self.generator)
+        live = torch.ones_like(draw.value, dtype=torch.bool)
+        live[:3, 0] = False
+        live[3:, 1] = False
+        done = torch.zeros_like(live)
+        reward = torch.randn(draw.value.shape, generator=self.generator)
+        args = (self.x, draw.action, draw.log_prob, draw.value)
+        with self.assertRaisesRegex(ValueError, "mid-game"):
+            self.actor.update(*args, reward, done, self.x[-1], learner_mask=live, epochs=1)
+        done[2, :2] = True
+        for actor, rival_reward in ((self.actor, 1.e4), (other, -1.e4)):
+            result = actor.update(*args, reward.masked_fill(~live, rival_reward), done, self.x[-1],
+                                  learner_mask=live, epochs=1)
+            self.assertEqual(result["decisions"], int(live.sum()))
+        for a, b in zip(self.actor.model.parameters(), other.model.parameters()):
+            torch.testing.assert_close(a, b)
+
     def test_latent_action_likelihood_and_isolated_update(self):
         original = self.path.read_bytes()
         fixed = self.actor.actions(self.x)

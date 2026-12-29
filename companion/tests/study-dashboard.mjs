@@ -1616,6 +1616,50 @@ async function verify(firstVisit, skills) {
     byId("leagueModes").children[3].click();
     check(byId("leagueBreakdown").children.length===1&&byId("leagueBreakdown").textContent.includes("3v3")&&
       byId("leagueBreakdown").textContent.includes("32–52"),"League filter lost touch results");
+    check(!visible("leagueSignals")&&!visible("leagueRules"), "Old snapshots invented adaptive practice data");
+    const allocation = { self:40, champion:30, nexto:25, history:5 };
+    const leagueObserved = { ticks:18000, possessionTicks:10, opposingPossessionTicks:90,
+      touches:8, opposingTouches:12, challenges:8, challengeWins:4, kickoffs:10, kickoffWins:3,
+      shots:5, conversions:2, threats:2, interventions:2, boostTicks:100, usefulBoostTicks:15,
+      recoveries:4, quickRecoveries:3, aerials:0, aerialHits:0, goalsFor:3, goalsAgainst:4 };
+    const stable = { actual:allocation, target:allocation, cycles:2, required:3, reason:"Gathering evidence.",
+      changes:[], sampleComplete:false, sample:{self:leagueObserved,champion:leagueObserved,nexto:leagueObserved,history:null} };
+    const moving = { ...stable, cycles:0, actual:{ ...allocation, champion:32.5, nexto:22.5 },
+      target:{ ...allocation, champion:35, nexto:20 }, reason:"Giving Norm more contests.",
+      changes:[{update:45,from:"nexto",to:"champion",reason:"Gained little possession against Nexto."}] };
+    window.competitiveLesson.allocation = {1:stable,2:stable,3:moving};
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>visible("leagueSignals")&&byId("leagueChanges")?.textContent.includes("Update 45"),
+      "Allocation changes and practice measurements missing");
+    const details = byId("leagueBreakdown"), signals = byId("leagueSignalTable");
+    check(visible("leagueRules")&&details.textContent.includes("Nexto → Champion")&&details.textContent.includes("57.1%")&&
+      details.textContent.includes("Giving Norm more contests.")&&details.textContent.includes("32.5%")&&
+      details.textContent.includes("35%")&&byId("leagueSampleStatus").textContent.includes("in progress"),
+      "Field turnover, decision share or reason missing");
+    check(signals.querySelector("tbody tr:nth-child(2) td").textContent==="—"&&
+      signals.querySelector("tbody tr:nth-child(2) td:nth-of-type(2)").textContent.includes("10%")&&
+      signals.textContent.includes("2 / 5")&&signals.textContent.includes("15 / 100")&&
+      signals.textContent.includes("3 / 4")&&!signals.textContent.includes("NaN")&&
+      [...signals.querySelectorAll("tbody tr:nth-child(10) td")].every(cell=>cell.textContent==="—"),
+      "Unsupported self comparisons or empty practice rates visible");
+    byId("leagueDefinitionsPanel").open=true;
+    layout();
+    moving.sampleComplete=true;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>byId("leagueSampleStatus").textContent.includes("completed"), "Completed interval did not replace the partial one");
+    check(byId("leagueDefinitionsPanel").open,"Automatic refresh hid practice metric definitions");
+    byId("leagueModes").children[0].click();
+    check(details.children.length===3&&!visible("leagueSignals")&&
+      details.children[0].textContent.includes("2 / 3 intervals")&&
+      details.children[2].textContent.includes("32.5% → 35%"),"Field target or review progress lost in summary");
+    layout();
+    byId("leagueModes").children[1].click();
+    check(byId("leagueSignalTitle").textContent.includes("1v1")&&!byId("leagueChanges")&&
+      details.textContent.includes("Gathering evidence."),"Stale changes from the previous mode");
+    byId("leagueModes").children[3].click();
+    byId("leagueDefinitionsPanel").open=false;
     await leagueBrain();
     byId("competitiveView").click();
     window.competitiveLesson={...window.competitiveLesson,phase:"paused",paused:true,running:false,exam:null};

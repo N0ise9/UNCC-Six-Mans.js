@@ -10,6 +10,7 @@ import torch
 import league_exam as exam
 import league_live
 import league_train as league
+from league_schedule import DEFAULT, MEASURES
 from academy_workers import GIB
 from competitive_checks import freeze
 from competitive_train import _state
@@ -30,7 +31,10 @@ def wave(mode, *, accepted=True, finished=True):
         rivals["self"].update(games=1, overtimes=1, draws=1)
         rivals["nexto"].update(games=1, losses=1)
         rivals["history"].update(games=1, wins=1, goalsFor=3)
-    return dict(mode=mode, opponents=rivals, updates=int(accepted), decisions=100*mode,
+    measures = {k: dict.fromkeys(MEASURES, 0) for k in DEFAULT}
+    measures["nexto"]["ticks"] = 100
+    return dict(mode=mode, opponents=rivals, actual=DEFAULT.copy(), measures=measures,
+                updates=int(accepted), decisions=100*mode,
                 rawDecisions=90*mode, moveChosen=10*mode, launchChosen=5*mode,
                 moveOffered=20*mode, moveUpdates=int(accepted), seconds=.5, fieldSeconds=1024.,
                 kl=.0002, moveKl=.0001)
@@ -124,6 +128,7 @@ class Checkpoints(TestCase):
         self.attach(t)
 
     def attach(self, t):
+        t.report["fields"] = 120
         t.gpu = FakeLeague(t.model)
         t.pool = SimpleNamespace(workers=2, lanes=[None, None])
         t.examiner = Mock(future=None)
@@ -141,6 +146,20 @@ class Checkpoints(TestCase):
         fresh.initialise("cpu", ACADEMY)
         self.assertIs(fresh.history[0], fresh.champion)
         self.assertEqual(fresh.report["historyUpdate"], 0)
+
+    def test_original_checkpoint_adds_fresh_practice_evidence_only(self):
+        t = self.trainer
+        t.advance()
+        t.checkpoint()
+        saved = league.load(t.path)
+        del saved["schedule"]
+        torch.save(saved, t.path)
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.assertEqual(u.report, t.report)
+        self.assertEqual(u.schedule.targets(), {mode:DEFAULT for mode in (1, 2, 3)})
+        self.assertEqual(u.schedule.report()["1"]["sample"]["nexto"]["ticks"], 0)
+        torch.testing.assert_close(u.model.model[0].weight, t.model.model[0].weight)
 
     def test_gpu_field_count_uses_headroom_on_each_resume(self):
         status = self.home/"academy/status.json"
@@ -191,6 +210,8 @@ class Checkpoints(TestCase):
         u = league.Training(self.home)
         u.resume("cpu", ACADEMY)
         self.assertEqual(u.model.steps, 6)
+        self.assertEqual(u.schedule.rows, t.schedule.rows)
+        self.assertEqual(u.schedule.report()["1"]["sample"]["nexto"]["ticks"], 200)
         self.assertEqual(u.model.memory.accepted, 1)
         self.assertEqual(len(u.test["candidate"]["moves"][1]), 0)
         self.assertEqual(u.test["scores"], {0: (4, 1)})

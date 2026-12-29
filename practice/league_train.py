@@ -12,6 +12,7 @@ from time import monotonic
 
 from competitive_checks import driver, freeze
 from competitive_train import _restore, _state
+from league_schedule import Schedule
 from policy import HOME, save_snapshot
 from run import academy_complete, exclusive
 
@@ -104,6 +105,7 @@ class Training:
         self.workers = workers
         self.pool = self.gpu = self.examiner = self.test = None
         self.history = []
+        self.schedule = Schedule()
         self.roll = deque(maxlen=32)
         self.report = dict(version=2, league=True)
 
@@ -154,6 +156,7 @@ class Training:
                 or not 1 <= len(saved["history"]) <= 8 or not 0 <= saved["index"] < len(saved["history"])):
             raise ValueError("Inconsistent autonomous league checkpoint")
         self.model = _restore(device, saved["learner"])
+        self.schedule = Schedule(saved.get("schedule"))
         self.report, self.foundation = r, saved["foundation"]
         self.champion, self.history, self.test = saved["champion"], saved["history"], saved["test"]
         for snapshot in (self.champion, *self.history):
@@ -204,13 +207,14 @@ class Training:
         self.gpu = League(self.model, self.champion, self.history[self.index], moments,
                           fields=fields, window=WINDOW, seed=randbits(31))
         self.gpu.viewer = lambda update: watch(self.home, r["parentGeneration"], update)
+        self.gpu.mixes = self.schedule.targets()
         self.checkpoint()
         self.export_champion()
         self.roll.append((monotonic(), r["fieldSeconds"]))
 
     def publish(self, phase, **extra):
         save_snapshot(self.root / "status.json", dict(self.report, pid=os.getpid(), phase=phase,
-                      updatedAt=datetime.now(timezone.utc).isoformat(), **extra))
+                      updatedAt=datetime.now(timezone.utc).isoformat(), allocation=self.schedule.report(), **extra))
 
     def export(self, path, snapshot):
         from academy_train import save
@@ -232,7 +236,7 @@ class Training:
         from academy_train import save
         save(self.path, dict(format=2, report=self.report, learner=_state(self.model),
                              foundation=self.foundation, champion=self.champion, history=self.history,
-                             index=self.index, test=self.test))
+                             index=self.index, test=self.test, schedule=self.schedule.rows))
         self.export(self.folder / "candidate.pt", freeze(self.model, self.report["updates"]))
 
     def finish_exam(self, result):
@@ -253,6 +257,10 @@ class Training:
         self.history = self.history[-8:]
         self.pick_history(r["comparisons"] % len(self.history))
         self.gpu.set_opponents(self.champion, self.history[self.index])
+        # The comparison supplies a clock and a change of opponent only.
+        # Independent scores, seeds and test trajectories never enter practice.
+        self.schedule.review(r["updates"], new_champion=result["promote"], fields=r["fields"])
+        self.gpu.mixes = self.schedule.targets()
         r["lastExam"] = result
         r["examHistory"] = (r["examHistory"]+[result])[-12:]
         r["nextExam"] = max(r["updates"]+12, tested["update"]+EXAM_GAP)
@@ -287,6 +295,7 @@ class Training:
         mode = 1+r["waves"] % 3
         result = self.gpu.train(self.model, mode, r["updates"])
         record(r, result)
+        self.schedule.observe(result)
         if result["updates"]:
             self.model.steps += 1
             self.model.optimizer = self.gpu.actor.optimizer

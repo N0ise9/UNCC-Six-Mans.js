@@ -13,6 +13,8 @@ from gpu_contested_rewards import _lane
 from gpu_fields import Fields
 from gpu_match import Clock, HZ, Sparring
 from gpu_moves import Library, approach, restore
+from league_metrics import Metrics
+from league_schedule import DEFAULT, MINIMUM, MAXIMUM, MEASURES, RIVALS, layout
 from match_freedom import DirectLearner, _parameters
 from match_moves import SPAWNS, STATE
 from match_priorities import CONCEDE, GOAL, OPPONENT, RESULT
@@ -20,23 +22,55 @@ from match_regulation import SECONDS
 from match_retention import LENGTH, LIMIT
 
 
-OPPONENTS = ("self", "champion", "nexto", "history")
+OPPONENTS = RIVALS
 STATS = ("games", "wins", "losses", "draws", "goalsFor", "goalsAgainst",
          "touchesFor", "touchesAgainst", "overtimes")
 
 
-def roster(fields, size, seed):
-    """Static field categories. Alternate colors within each category."""
+def roster(fields, size, seed, mix=DEFAULT):
+    """Every pair has a learner on each color, including after a transfer."""
     if fields < 40 or fields % 40 or size not in (1, 2, 3):
         raise ValueError("League play requires multiples of 40 fields and 1-3 cars per team")
-    per = fields // 20
-    category = torch.arange(4).repeat_interleave(torch.tensor([8, 6, 5, 1])*per)
+    category = torch.tensor(layout(fields, mix))
     learner = (torch.arange(fields) + seed) % 2
     team = torch.arange(2)[None] == learner[:, None]
     seats = (team | (category == 0)[:, None]).repeat_interleave(size, -1)
     frozen = (~seats) & (category != 2)[:, None]
     nexto = (~seats) & ~frozen
     return category, team, seats, frozen, nexto
+
+
+class NextoPool(Sparring):
+    """Keep a fixed-size captured batch. Move only idle pairs of Nexto slots."""
+    def __init__(self, fields, labels, side):
+        pairs = [j for j in range(0, len(labels), 2) if labels[j] == 2]
+        pairs += [j for j in range(0, len(labels), 2) if labels[j] != 2]
+        self.pairs = pairs[:len(labels)*MAXIMUM["nexto"]//200]
+        slots = [i for j in self.pairs for i in (j, j+1)]
+        seats = (~side[slots]).repeat_interleave(fields.c//2, -1)
+        indices = torch.tensor(slots)[:, None]*fields.c+torch.arange(fields.c)
+        super().__init__(fields, indices[seats])
+
+    def rebind(self, labels):
+        # Each matched pair keeps the same car slots and colors. Views.order
+        # contains absolute car indices. Update it in place for CUDA replay.
+        required = [j for j in range(0, len(labels), 2) if labels[j] == 2]
+        missing = [j for j in required if j not in self.pairs]
+        if not missing:
+            return
+        free = (i for i, j in enumerate(self.pairs) if j not in required)
+        offsets = [0]*len(self.pairs)
+        for field in missing:
+            slot = next(free)
+            offsets[slot] = field-self.pairs[slot]
+            self.pairs[slot] = field
+        change = self.fields.new_tensor(offsets).repeat_interleave(self.view.c)
+        self.fields.add_(change)
+        self.view.fields.add_(change)
+        cars = change*self.view.c
+        self.seats.add_(cars)
+        self.view.order.view(-1, self.view.c).add_(cars[:, None])
+        self.previous.masked_fill_(change[:, None] != 0, 0.)
 
 
 def _pad(memory):
@@ -168,7 +202,8 @@ class Reward:
         # clearance or a shared 50/50 earns no possession reward.
         takeover = (self.streak == 3) & ~self.owner
         self.owner.logical_or_(takeover).logical_and_(~(takeover.flip(-1) | restart[:, None]))
-        threat = _lane(f.ball, self.direction).float()
+        self.threat = _lane(f.ball, self.direction)
+        threat = self.threat.float()
         depth = (f.ball[:, 1:2]/5200.).clamp(-1., 1.) * self.direction
         held = (self.streak >= 3).float()
         progress = (.14*depth + .18*(held-held.flip(-1)) + .32*(threat-threat.flip(-1)))
@@ -194,6 +229,7 @@ class Turn(NamedTuple):
     goals: torch.Tensor
     conceded: torch.Tensor
     terminal: torch.Tensor
+    learner: torch.Tensor
     events: torch.Tensor
 
 
@@ -216,18 +252,29 @@ def _moves(model):
 
 class Games:
     """One homogeneous simulation batch. Each seat retains its own history."""
-    def __init__(self, f, actor, model, mode, seed, packets):
+    def __init__(self, f, actor, model, mode, seed, packets, mix=DEFAULT):
         self.f, self.actor, self.size = f, actor, mode
         self.seed = seed
-        category, team, seats, frozen, external = roster(f.n, mode, seed)
+        category, team, seats, frozen, _ = roster(f.n, mode, seed, mix)
+        self.labels = category.tolist()
+        self.mix = mix.copy()
+        # Fixed graph shapes for the 30% of fields that can change partners.
+        # Only the active team drives and enters the optimizer.
+        flex = torch.arange(f.n)[:, None] >= f.n*sum(MINIMUM.values())//100
+        seats = seats | flex
+        frozen = frozen | (flex & ~team.repeat_interleave(mode, -1))
         # Identify a real learner seat against Nexto before transferring the roster.
         field = int((category == 2).nonzero()[0, 0])
         self.viewer = (field, int(team[field, 1]), int(seats[:field].sum()))
         self.learners = seats.flatten().nonzero().flatten().to(f.device)
         self.side = team.to(f.device)
-        self.categories = (category[None] == torch.arange(4)[:, None]).float().to(f.device)
+        self.names = torch.arange(4, device=f.device)[:, None]
+        self.active = category.to(f.device)
+        self.target = self.active.clone()
+        self.categories = (self.active[None] == self.names).float()
         self.fixed = Rivals(f, frozen, (category[frozen.any(-1)] == 3), packets, actor.driver.bias)
-        self.sparring = Sparring(f, external.flatten().nonzero().flatten())
+        self.sparring = NextoPool(f, self.labels, team)
+        self.metrics = Metrics(f)
         self.library = Library(_moves(model), f)
         self.library.starts, self.library.actions = _pad((self.library.starts, self.library.actions))
         self.memory_version = model.memory.accepted
@@ -246,6 +293,7 @@ class Games:
         all_fields = torch.ones(f.n, dtype=torch.bool, device=f.device)
         c.seeds.copy_(torch.arange(f.n, device=f.device)+self.seed)
         f.reset(all_fields.byte()*2, c.seeds)
+        self.metrics.reset()
         self.history.reset(all_fields)
         self.library.reset(all_fields)
         self.fixed.reset(all_fields.index_select(0, self.fixed.fields))
@@ -261,8 +309,17 @@ class Games:
         self.x.copy_(self.observe())
 
     @torch.no_grad()
-    def refresh(self, model, packets, version):
+    def refresh(self, model, packets, version, mix):
         self.fixed.load(packets, version)
+        if self.mix != mix:
+            if (self.active != self.target).any().item():
+                raise ValueError("Previous field transfer still in progress")
+            self.labels = layout(self.f.n, mix, self.labels)
+            self.sparring.rebind(self.labels)
+            self.target.copy_(self.target.new_tensor(self.labels))
+            bank = self.fixed.target % 2
+            self.fixed.target.copy_(bank + 2*(self.target[self.fixed.fields] == 3))
+            self.mix = mix.copy()
         for target, src in zip(self.library.network, model.strategy.model.parameters(), strict=True):
             target.copy_(src)
         if self.memory_version != model.memory.accepted:
@@ -293,11 +350,24 @@ class Games:
         sample = self.actor.sample(self.x)
         controls, chosen, moves = self.library.select(self.x, sample.controls,
                                                        f.cars[..., 18], training=True)
-        self.fixed.drive(self.x, f.cars[..., 18], controls)
-        self.sparring.drive(f, controls)
+        # Both rival networks may have capacity for the same flexible field.
+        # Write into separate buffers and dispatch from the pre-step roster.
+        fixed, external = torch.zeros_like(controls), torch.zeros_like(controls)
+        self.fixed.drive(self.x, f.cars[..., 18], fixed)
+        self.sparring.drive(f, external)
+        learner = self.side | (self.active[:, None] == 0)
+        driving = learner.repeat_interleave(self.size, -1)
+        rival = torch.where(self.active[:, None, None] == 2, external, fixed)
+        controls = torch.where(driving[..., None], controls, rival)
+        kickoff = self.clock.kickoff.clone()
         f.step(controls)
         delta, winner, restart, done, events = self.clock.advance(f)
         rewards = self.reward.step(f, delta, winner, restart, self.clock.kickoff)
+        stats = self.metrics.step(f, controls, delta, restart, kickoff,
+                                  self.reward.streak >= 3, self.reward.threat)
+        extra = torch.stack((stats[:, :, 1].flip(-1), stats[:, :, 2].flip(-1),
+                             delta, delta.flip(-1)), -1)
+        measured = (torch.cat((stats, extra), -1)*learner[..., None]).sum(1)
         contacts = f.touched.view(f.n, 2, self.size).sum(-1)
         # Aggregate all fields' scores from the learner's perspective. Both
         # teams train on self-play fields, but each match is counted once.
@@ -313,7 +383,10 @@ class Games:
             ~chosen, moves, controls, f.touched.bool(),
             *(x.repeat_interleave(self.size, -1) for x in
               (contacts.flip(-1).bool(), delta.bool(), delta.flip(-1).bool())),
-            restart[:, None].expand(-1, f.c))), self.categories @ scores.float())
+            restart[:, None].expand(-1, f.c), driving)),
+            self.categories @ torch.cat((scores.float(), measured), -1))
+        self.active.copy_(torch.where(done, self.target, self.active))
+        self.categories.copy_(self.active[None] == self.names)
         f.reset(restart.byte()+done.byte(), self.clock.seeds)
         self.history.reset(restart)
         self.library.reset(restart)
@@ -329,11 +402,11 @@ class Games:
 
 class Graph:
     """Persistent games on one CUDA stream. No early resets between windows."""
-    def __init__(self, actor, model, mode, fields, seed, packets, window):
+    def __init__(self, actor, model, mode, fields, seed, packets, window, mix):
         self.fields = Fields(fields, mode, seed)
         self.window = window
         try:
-            self.game = Games(self.fields, actor, model, mode, seed, packets)
+            self.game = Games(self.fields, actor, model, mode, seed, packets, mix)
             for _ in range(3):
                 sample = self.game.step()
             self.batch = Turn(*(t.new_empty((window, *t.shape)) for t in sample))
@@ -351,9 +424,9 @@ class Graph:
         self.graph = self.batch = None
         self.fields.__exit__(None, None, None)
 
-    def train(self, model, packets, version, viewer=None):
+    def train(self, model, packets, version, mix, viewer=None):
         game, b = self.game, self.batch
-        game.refresh(model, packets, version)
+        game.refresh(model, packets, version, mix)
         game.steps.zero_()
         for tick in range(self.window):
             if viewer is not None and tick % 2 == 0:
@@ -362,21 +435,31 @@ class Graph:
         if viewer is not None:
             viewer.publish(game, b)
         metrics = game.actor.update(*b[:6], game.own(game.x), policy_mask=b.policy,
-                                    movements=b.movements, epochs=1)
+                                    movements=b.movements, learner_mask=b.learner, epochs=1)
         accepted = remember(model.memory, b, game.size) if metrics["epochs"] else 0
+        events = b.events.sum(0)
+        measured = {k: dict(zip(MEASURES, map(int, values), strict=True))
+                    for k, values in zip(OPPONENTS, events[:, len(STATS):].tolist(), strict=True)}
+        counts = game.categories.sum(1).tolist()
+        active = {k: round(100*n/self.fields.n, 2) for k, n in zip(OPPONENTS, counts, strict=True)}
+        fixed = game.fixed
+        ready = fixed.version == version and not (
+            (fixed.active != fixed.target) & (game.active[fixed.fields] == 1)).any().item()
         return dict(metrics, acceptedSequences=accepted, updates=int(metrics["epochs"] > 0),
-                    opponents=summary(b.events.sum(0).tolist()))
+                    opponents=summary(events[:, :len(STATS)].tolist()), measures=measured,
+                    actual=active, championReady=ready)
 
 
 class League:
     """Train one policy across rotating 1v1, 2v2 and 3v3 full games."""
     def __init__(self, model, champion, history, state=None, *, fields=120, window=128, seed=42):
         if (type(fields) is not int or fields < 40 or fields % 40 or type(window) is not int
-                or not 16 <= window <= 512 or fields*3*7//5*window > Actor.max_rows
+                or not 16 <= window <= 512 or fields*3*8//5*window > Actor.max_rows
                 or type(seed) is not int or not 0 <= seed < 2**63-300010):
             raise ValueError("Invalid league rollout size or seed")
         self.fields, self.window, self.seed = fields, window, seed
         self.graphs = {}
+        self.mixes = {mode: DEFAULT.copy() for mode in (1, 2, 3)}
         self.viewer = None
         device = model.bias.device
         self.stream = torch.cuda.Stream(device)
@@ -413,10 +496,10 @@ class League:
                 if torch.cuda.mem_get_info()[0] < 3 * 2**30:
                     raise MemoryError("Insufficient GPU memory for another league mode")
                 self.graphs[mode] = Graph(self.actor, model, mode, self.fields,
-                                          self.seed+mode*100003, self.packets, self.window)
+                                          self.seed+mode*100003, self.packets, self.window, self.mixes[mode])
             self.actor.schedule_exploration(update)
             viewer = self.viewer(update) if self.viewer else None
-            result = self.graphs[mode].train(model, self.packets, self.version, viewer)
+            result = self.graphs[mode].train(model, self.packets, self.version, self.mixes[mode], viewer)
             self.stream.synchronize()
         return dict(result, mode=mode, seconds=perf_counter()-start,
                     fieldSeconds=self.fields*self.window/HZ)

@@ -304,6 +304,7 @@ class Actor:
         policy_mask=None,
         movements=None,
         first_play_only=False,
+        learner_mask=None,
         epochs=4
     ):
         """Train on one on-policy [time, ..., feature] window, in memory only.
@@ -350,11 +351,23 @@ class Actor:
                 if policy_mask is None
                 else policy_mask
             )
-            if first_play_only:
+            if learner_mask is not None or first_play_only:
                 # Keep the goal itself. GAE has already cut its trace. Gather
                 # once after replay, never synchronize the per-tick graph.
-                live = torch.cat((torch.ones_like(done[:1]), done[:-1].cumsum(0) == 0))
+                live = torch.ones_like(done)
+                if first_play_only:
+                    live[1:] = done[:-1].cumsum(0) == 0
+                if learner_mask is not None:
+                    # A flexible seat changes owner only at a true terminal.
+                    # Exclude rival rows even from the critic and normalizer.
+                    if (learner_mask.shape != done.shape or learner_mask.dtype != torch.bool
+                            or learner_mask.device != done.device or
+                            ((learner_mask[1:] != learner_mask[:-1]) & ~done[:-1]).any().item()):
+                        raise ValueError("Invalid learner mask or mid-game seat change")
+                    live.logical_and_(learner_mask)
                 indices = live.flatten().nonzero().flatten()
+                if not indices.numel():
+                    raise ValueError("No learner seats in update")
                 def select(v):
                     return v.flatten().index_select(0, indices)
                 x = x.reshape(n, INPUTS).index_select(0, indices)

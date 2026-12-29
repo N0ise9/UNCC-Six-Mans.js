@@ -66,6 +66,46 @@ test("earlier trainer snapshots support a safe stop without publishing obsolete 
   assert.equal(competitiveSnapshot({...row,phase:"other"}),null);
 });
 
+test("adaptive practice exposes only bounded mixes and verified per-mode counters", () => {
+  const input = leagueReport();
+  const project = () => competitiveSnapshot(input).metrics;
+  assert.equal(project().allocation, undefined);
+  const actual = { self:40, champion:32.5, nexto:22.5, history:5, private:"private" };
+  const target = { self:40, champion:35, nexto:20, history:5 };
+  const stats = { ticks:900, possessionTicks:20, opposingPossessionTicks:80, touches:25,
+    opposingTouches:75, challenges:5, challengeWins:3, kickoffs:2, kickoffWins:1, shots:4, conversions:1,
+    threats:7, interventions:4, boostTicks:30, usefulBoostTicks:14, recoveries:4, quickRecoveries:3,
+    aerials:0, aerialHits:0, goalsFor:1, goalsAgainst:3, private:"private" };
+  const move = { update:62, from:"nexto", to:"champion", reason:"More contested plays." };
+  const mode = { actual, target, cycles:1, required:3, reason:"Collecting evidence.", sampleComplete:false,
+    changes:[move, {...move,update:200}, {...move,from:"private"}, {...move,from:move.to}],
+    sample:{ self:stats, champion:stats, nexto:stats, history:stats, private:"private" } };
+  input.allocation = { 1:mode, 2:mode, 3:mode, 4:{private:"private"} };
+  const out = project().allocation;
+  assert.equal(out[1].actual.champion, 32.5);
+  assert.deepEqual(out[2].target, target);
+  assert.equal(out[3].sampleComplete, false);
+  assert.equal(out[1].sample.champion.usefulBoostTicks, 14);
+  assert.deepEqual(out[2].changes, [move]);
+  assert.equal(JSON.stringify(out).includes("private"), false);
+  input.allocation[1] = { ...mode, target:{ ...target, history:10 } };
+  input.allocation[2] = { ...mode, target:actual };
+  input.allocation[3] = { ...mode, actual:{ ...actual, self:55, champion:17.5 } };
+  assert.deepEqual(project().allocation, {1:null, 2:null, 3:null});
+  const malformed = { ...mode, sampleComplete:true, reason:"C:/private/file",
+    sample:{ ...mode.sample, self:{...stats, hits:1, aerialHits:1}, history:{...stats, touches:NaN} },
+    changes:Array(20).fill({...move, reason:"/private"}) };
+  input.allocation = {1:malformed, 3:mode};
+  const cleaned = project().allocation;
+  assert.equal(cleaned[1].reason, undefined);
+  assert.equal(cleaned[1].sample.self, null);
+  assert.equal(cleaned[1].sample.history, null);
+  assert.equal(cleaned[1].sample.nexto.shots, 4);
+  assert.equal(cleaned[1].changes.length, 6);
+  assert.equal(cleaned[1].changes[0].reason, undefined);
+  assert.equal(cleaned[2], null);
+});
+
 test("competitive and match sessions use explicit mutually exclusive launches and separate pause markers", async t => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "norm-competitive-"));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));

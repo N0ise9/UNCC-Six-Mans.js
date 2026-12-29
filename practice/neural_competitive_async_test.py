@@ -50,6 +50,13 @@ class Memory(TestCase):
         self.assertEqual(record[2][-1, 0], .5)
         self.assertTrue((record[3][:, 0] == .75).all())
 
+    def test_opponent_shots_never_enter_learner_memory_on_a_flexible_field(self):
+        self.b.learner = torch.ones_like(self.b.terminal)
+        self.b.learner[:14, :2] = False
+        self.assertEqual(remember(self.memory, self.b, 2), 0)
+        self.b.learner.logical_not_()
+        self.assertEqual(remember(self.memory, self.b, 2), 1)
+
     def test_no_kickoff_redirect_simultaneous_touch_deflection_or_post_goal_credit(self):
         for key, index in (("contested", (10, 1)), ("terminal", (5, 1)),
                            ("touched", (9, 0)), ("x", (6, 1, 13)), ("conceded", (13, 1))):

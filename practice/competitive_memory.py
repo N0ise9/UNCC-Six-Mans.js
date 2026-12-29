@@ -25,6 +25,10 @@ def remember(memory, batch, size):
     seat = torch.arange(seats, device=device)
     strike = last.clamp(0, ticks-2)
     viable &= hit[strike, seat] & (team[strike, seat] == 1) & ~batch.contested[strike, seat]
+    if hasattr(batch, "learner"):
+        # A flexible seat can be driven by a frozen rival. Ownership is
+        # constant up to the first terminal, including the credited strike.
+        viable &= batch.learner[strike, seat]
     # Coordinate 19 is ball velocity towards the opposing goal for both teams.
     speed = batch.x[strike+1, seat, 19]*6000.
     added = speed-batch.x[strike, seat, 19]*6000.
