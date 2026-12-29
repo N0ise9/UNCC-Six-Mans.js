@@ -572,6 +572,10 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         result.update(source=exercise.source, rival=exercise.rival, mode=size)
     if clock:
         result["regulation"] = clock.report()
+    if exam_interval:
+        # The promotion check must verify the team that actually played.
+        # Exams finish here, outside the streaming training chunk above.
+        result["side"] = side
     if exchange:
         result.update(exchange.finish())
     if instructor:

@@ -11,6 +11,7 @@ from match_exchange import Exercise
 import match_free_play as field
 import match_freedom
 from match_live import SHAPES
+from match_promotion import Promotion
 from match_regulation import FLOOR, Regulation
 from simulation import Simulation, rs
 from test_match_free_play import motors, zeros
@@ -92,6 +93,31 @@ class MatchClock(TestCase):
 
 
 class RegulationPlay(TestCase):
+    def test_promotion_accepts_real_final_results_on_both_teams(self):
+        # Start at the final decision. Use the real exam generator, physics
+        # and scoring so a hand-built result cannot hide missing metadata.
+        class FinalGoal(Simulation):
+            def step_neural(self, *args, **kwargs):
+                self._kickoff = False
+                self._arena.ball.set_state(rs.BallState(pos=rs.Vec(0, 5100, 150),
+                                                         vel=rs.Vec(0, 3500, 0)))
+                return super().step_neural(*args, **kwargs)
+
+        report = dict(selected=False)
+        promotion = Promotion(report, None)
+        actor = zeros(match_freedom.SHAPES)
+        promotion.install(100, 30, actor)
+        promotion.nominate(132, 62, match_freedom.Direct(actor), False)
+        for i in range(4):
+            clock = Regulation(15)
+            clock.ticks, clock.left = 4499, 1
+            with motors(1), patch.object(field, "Simulation", FinalGoal), \
+                    patch.object(field, "Regulation", return_value=clock):
+                promotion.advance(Path(), zeros(SHAPES), 133+i, False)
+            self.assertEqual(report["promotion"]["trial"]["completed"], i+1)
+            game = promotion.games[i]
+            self.assertEqual((game["side"], game["stats"]["goalsFor"]), (i//2, 1-i//2))
+
     def test_full_field_rejects_other_starts_opponents_and_demonstrations(self):
         exercise = Exercise("kickoff", "regulation", "protected")
         with patch.object(field, "Simulation", side_effect=AssertionError):
