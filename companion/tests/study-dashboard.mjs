@@ -1774,11 +1774,12 @@ async function verify(firstVisit, skills) {
       learning.textContent.includes("Since update 160")&&learning.textContent.includes("Goal +6"),
       "Old payout amounts or start update in expanded league");
     rewards.open=true;
-    const rows=Array.from(byId("leagueRewardTable").querySelectorAll('th[scope="row"]'));
-    check(rows.length===17&&["Sustained control","+0.30","−0.60","−0.0075","+0.003","1.10×",
+    const rows=()=>Array.from(byId("leagueRewardTable").querySelectorAll('th[scope="row"]'));
+    check(rows().length===17&&!rewards.textContent.includes("Offense")&&!rewards.textContent.includes("A fast retreat")&&
+      ["Sustained control","+0.30","−0.60","−0.0075","+0.003","1.10×",
       "Supersonic dodge","Ready support","50/50","Musty"].every(s=>rewards.textContent.includes(s)),
       "Reward categories or amounts missing");
-    const cells=name=>Array.from(rows.find(r=>r.firstChild.textContent===name).parentNode.cells).slice(1)
+    const cells=name=>Array.from(rows().find(r=>r.firstChild.textContent===name).parentNode.cells).slice(1)
       .map(c=>c.textContent).join("/");
     check(cells("Rotation")==="0.015/0.024"&&cells("Save")==="0/0","Signed costs or zero amounts lost");
     layout();
@@ -1789,6 +1790,31 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(()=>cells("Rotation")==="0.015/0.048","Reward totals did not refresh");
     check(rewards.open&&scroller.scrollTop===52,"Reward table closed or lost its scroll during refresh");
+    window.competitiveLesson.offenseSince=161;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>rows().length===25,"Offense rows missing after upgrade");
+    check(rewards.open&&rewards.textContent.includes("Since update 160")&&
+      rewards.textContent.includes("Offense since update 161")&&!rewards.textContent.includes("Shot danger alone")&&
+      rewards.textContent.includes("Waiting for offense totals")&&cells("Rotation")==="0.015/0.048"&&cells("Shot on target")==="—/—",
+      "Offense inherited earlier totals or lost the original baseline");
+    const offense={shot:.15,forcedSave:.05,beat:.1,pass:.08,assist:.32,rebound:.06,pressure:.00133,chance:0};
+    for(const [key,earned] of Object.entries(offense))totals[key]={earned,cost:0};
+    scroller.scrollTop=180;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>cells("Forced save")==="0.05/0","Offense totals did not refresh");
+    check(cells("Shot on target")==="0.15/0"&&cells("Defender beaten")==="0.1/0"&&
+      cells("Completed pass")==="0.08/0"&&cells("Assist")==="0.32/0"&&cells("Offensive rebound")==="0.06/0"&&
+      cells("Attacking pressure")==="0.00133/0"&&cells("Chance creation")==="0/0"&&
+      ["+0.20 total","+0.40 total","+0.02 per second","four seconds","share this limit","A fast retreat"].every(s=>rewards.textContent.includes(s))&&
+      !rewards.textContent.includes("Waiting for offense totals")&&
+      scroller.scrollTop===180&&rewards.open,"Offense rewards, limits or scroll position lost");
+    layout();
+    delete window.competitiveLesson.offenseSince;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>rows().length===17&&!rewards.textContent.includes("Offense"),"Older report kept stale offense rows");
     rewards.open=false;
     layout();
     await leagueBrain();
@@ -2171,6 +2197,10 @@ async function verify(firstVisit, skills) {
       {...frame,tick:3,reward:-.18,credits:[-.18,0,0,0]},
       {...frame,tick:4,reward:0,credits:[0,0,0,0]},
       {...frame,tick:5,reward:.283,credits:[0,0,0,0,0,.003,0,0,0,-.024,0,0,0,0,.3,0,.004]},
+      {...frame,tick:6,reward:.25133,credits:[...Array(17).fill(0),.15,0,.10,0,0,0,.00133,0]},
+      {...frame,tick:7,reward:.11,credits:[...Array(17).fill(0),0,.05,0,0,0,.06,0,0]},
+      {...frame,tick:8,reward:.12,credits:[...Array(17).fill(0),0,0,0,.08,0,0,0,.04]},
+      {...frame,tick:9,reward:.32,credits:[...Array(17).fill(0),0,0,0,0,.32,0,0,0]},
     ];
     byId("refresh").click();
     await until(()=>byId("brainGeneration").textContent==="League update 69","Missing reward breakdown trace");
@@ -2190,6 +2220,13 @@ async function verify(firstVisit, skills) {
       "Decision breakdown lost a sign or retained a previous reward");
     check(breakdown(4).startsWith("Boost pickup +0.00300 · Rotation -0.02400 · Save +0.30000 · Skill multiplier +0.00400."),
       "New per-decision reward names or signs were misaligned");
+    check(breakdown(4).includes("earlier actions")&&
+      breakdown(5).startsWith("Shot on target +0.15000 · Defender beaten +0.10000 · Attacking pressure +0.00133.")&&
+      breakdown(6).startsWith("Forced save +0.05000 · Offensive rebound +0.06000.")&&
+      breakdown(7).startsWith("Completed pass +0.08000 · Chance creation +0.04000.")&&
+      breakdown(8).startsWith("Assist +0.32000.")&&breakdown(8).includes("earlier actions"),
+      "Offense components or delayed credit were misaligned");
+    layout();
     byId("brainLan").click();
     await until(() => visible("brainScene") && byId("brainRival").textContent.includes("on LAN"), "League blocked LAN traces");
     check(!visible("brainRewardBox") && !byId("brainRewardNote").textContent && !byId("brainGeneration").textContent.includes("League") &&

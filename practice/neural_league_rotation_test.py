@@ -29,25 +29,32 @@ class Play:
         self.f.ball[:, 4] = torch.tensor([vy, -vy])
 
     def car(self, seat, x, y, rank=0, eta=.3, opponent=1., vy=0., z=17.,
-            boost=25., active=True, danger=False, target_x=0.):
+            boost=25., active=True, danger=False, target_x=0., target_y=None):
+        if target_y is None:
+            target_y = self.target
         for field, side in enumerate((1., -1.)):
             i = field*self.size+seat
             self.active[field, i] = active
             self.f.cars[field, i, :3] = torch.tensor([x*side, y*side, z])
             state = self.x[field, i]
-            state[1] = y/5200.
+            state[:3] = torch.tensor([x/4100., y/5200., z/2050.])
             state[4] = vy/2300.
             state[10] = boost/100.
             state[15:18] = torch.tensor([-x/8200., (self.target-y)/10400., (93.-z)/2050.])
-            state[21:28] = torch.tensor([eta/3., target_x/4100., self.target/5200., 93./2050.,
+            state[21:28] = torch.tensor([eta/3., target_x/4100., target_y/5200., 93./2050.,
                                          (opponent-eta)/4., rank/2., float(danger)])
 
-    def run(self, *hits, count=1):
+    def mark(self, seat):
+        event = torch.zeros_like(self.active)
+        event[0, seat] = event[1, self.size+seat] = True
+        return event
+
+    def run(self, *hits, count=1, **events):
         self.f.touched.zero_()
         for seat in hits:
-            self.f.touched[0, seat] = self.f.touched[1, seat+self.size] = 1.
+            self.f.touched[0, seat] = self.f.touched[1, (seat+self.size) % self.f.c] = 1.
         for _ in range(count):
-            values = self.rotation.step(self.x, self.f, self.active)
+            values = self.rotation.step(self.x, self.f, self.active, **events)
         result = torch.stack(values)
         torch.testing.assert_close(result[:, 0, :self.size], result[:, 1, self.size:])
         assert not result[:, 0, self.size:].any() and not result[:, 1, :self.size].any()
@@ -72,6 +79,108 @@ class RotationTests(TestCase):
             self.assertLess(p.run(count=7)[0, 0], 0.)
             p.rotation.reset()
             self.assertEqual(p.run()[0, 0], 0.)
+
+    def test_receiver_needs_a_clean_live_pass_and_a_run_to_the_forecast_point(self):
+        p = Play()
+        p.ball(vy=1350.)
+        p.car(0, 0., 1540., vy=1000.)
+        p.car(1, -500., 1960., 1, eta=.8, vy=800., target_y=2750.)
+        self.assertLess(p.run(count=7)[0, 1], 0.)
+        for touches in [(1,), (0, 1), (0, p.size)]:
+            self.assertLess(p.run(*touches)[0, 1], 0.)
+        p.run(0)
+        self.assertEqual(p.run(count=HZ-1)[0, 1], 0.)
+        self.assertLess(p.run()[0, 1], 0.)
+        p.run(0)
+        self.assertLess(p.run(p.size)[0, 1], 0.)
+        self.assertLess(p.run()[0, 1], 0.)
+        for change in (dict(vy=0.), dict(vy=-500.), dict(eta=2.), dict(opponent=.1),
+                       dict(target_y=1750.), dict(danger=True)):
+            with self.subTest(change=change):
+                run = dict(eta=.8, vy=800., target_y=2750.)
+                p.car(1, -500., 1960., 1, **(run | change))
+                self.assertLess(p.run(0)[0, 1], 0.)
+
+    def test_short_first_car_attack_requires_live_cover_and_a_winnable_race(self):
+        for size in (1, 2, 3):
+            p = Play(size)
+            p.car(0, 0., 2120., vy=-650., eta=.5)
+            cost = p.run(count=7)[0, 0]
+            if size == 1:
+                self.assertLess(cost, 0.)
+                continue
+            self.assertEqual(cost, 0.)
+            self.assertLess(p.run(unsafe=p.mark(0))[0, 0], 0.)
+            p.car(0, 0., 2120., vy=-650., eta=.5, opponent=.1)
+            self.assertLess(p.run()[0, 0], 0.)
+            p.car(0, 0., 2120., vy=-650., eta=.5)
+            for seat in range(1, size):
+                p.car(seat, 0., 1300., seat, active=False)
+            self.assertLess(p.run()[0, 0], 0.)
+            p.car(1, 0., 1300., 1, vy=1600.)  # About to overtake the ball too.
+            self.assertLess(p.run()[0, 0], 0.)
+
+    def test_support_can_meet_a_backboard_return_with_cover(self):
+        p = Play(3)
+        p.ball(4100., 1350.)
+        p.car(1, 0., 4350., 1, vy=500., eta=1., target_y=4650.)
+        self.assertEqual(p.run(count=7)[0, 1], 0.)
+        p.car(1, 0., 4350., 1, vy=500., eta=1., target_y=5200.)
+        self.assertLess(p.run()[0, 1], 0.)  # Forecast goes through the opening.
+        p.car(1, 0., 4350., 1, vy=500., eta=1., target_y=4650.)
+        p.ball(4100., 250.)  # Cannot reach the board before this intercept.
+        self.assertLess(p.run()[0, 1], 0.)
+        p.ball(4100., -810.)
+        p.car(1, 0., 4350., 1, vy=-730., eta=1., target_y=3300.)
+        self.assertEqual(p.run()[0, 1], 0.)
+        p.active &= p.mark(1)
+        self.assertLess(p.run()[0, 1], 0.)
+
+    def test_actual_mechanic_or_defender_hit_allows_only_a_short_follow_through(self):
+        p = Play()
+        p.ball(2700., 1200.)
+        p.car(0, 0., 3930.)
+        self.assertLess(p.run(count=7)[0, 0], 0.)
+        for event in (dict(skill=.02*p.mark(0)), dict(collision=p.mark(0))):
+            self.assertEqual(p.run(**event)[0, 0], 0.)
+            self.assertEqual(p.run(count=7)[0, 0], 0.)
+            self.assertLess(p.run()[0, 0], 0.)
+            self.assertLess(p.run(unsafe=p.mark(0), **event)[0, 0], 0.)
+            self.assertLess(p.run()[0, 0], 0.)
+        p.car(0, 3200., 3930.)
+        self.assertLess(p.run(collision=p.mark(0))[0, 0], 0.)
+        p.car(0, 0., 3930.)
+        p.ball(2700., 500.)  # The ball would reach this defender too late.
+        self.assertLess(p.run(collision=p.mark(0))[0, 0], 0.)
+        p.ball(2700., -1200.)
+        self.assertLess(p.run(collision=p.mark(0))[0, 0], 0.)
+
+    def test_exemptions_share_a_limit_and_do_not_restart_the_ramp(self):
+        p = Play(1)
+        p.car(0, 0., 3100., vy=-1200.)
+        self.assertEqual(p.run(count=HZ)[0, 0], 0.)
+        p.car(0, 0., 2100.)
+        self.assertLess(p.run()[0, 0], 0.)
+        self.assertEqual(p.run(skill=.001*p.mark(0), count=HZ)[0, 0], 0.)
+        self.assertLess(p.run(skill=.001*p.mark(0))[0, 0], 0.)
+        p.active.zero_()
+        p.run()
+        p.car(0, 0., 2100.)
+        self.assertLess(p.run(count=7)[0, 0], 0.)
+        p.car(0, 0., 2100., vy=-1200.)
+        self.assertEqual(p.run()[0, 0], 0.)
+        p.ball(-1600.)
+        p.car(0, 0., -300., vy=-1200.)
+        self.assertLess(p.run()[0, 0], 0.)
+
+    def test_returning_through_the_play_still_costs_a_cut_and_crowding(self):
+        p = Play()
+        p.car(0, 0., 1480., vy=900.)
+        p.car(1, 0., 1970., 1, eta=.55, vy=-1100.)
+        self.assertAlmostEqual(float(p.run(count=2)[1, 1]), -.024)
+        cost = p.run(count=5)
+        self.assertEqual(cost[0, 1], 0.)
+        self.assertAlmostEqual(float(cost[2, 1])*HZ, -.006)
 
     def test_single_car_miss_cannot_earn_support_or_cut_credit(self):
         p = Play(1)

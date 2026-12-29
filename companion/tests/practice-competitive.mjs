@@ -81,10 +81,11 @@ test("league team rewards start at a recorded update and preserve a zero champio
     assert.equal(project(invalid).outcomeSince,undefined);
 });
 
+const rewardKeys = ["team","touch","boost","speed","demo","pickup","movement","mechanic","wrongSide",
+  "rotation","spacing","challenge","fifty","possession","save","ownGoal","bonus"];
+
 test("league rewards expose only complete, nonnegative cumulative points", () => {
-  const keys = ["team","touch","boost","speed","demo","pickup","movement","mechanic","wrongSide",
-    "rotation","spacing","challenge","fifty","possession","save","ownGoal","bonus"];
-  const totals = Object.fromEntries(keys.map((k,i)=>[k,{earned:i/1000, cost:i*2}]));
+  const totals = Object.fromEntries(rewardKeys.map((k,i)=>[k,{earned:i/1000, cost:i*2}]));
   const row = { ...leagueReport(), rewardsSince:0, rewardTotals:totals };
   const project = patch => competitiveSnapshot({ ...row, ...patch }).metrics;
   const metrics = project({rewardTotals:{...totals, private:1, team:{...totals.team, note:"private"}}});
@@ -99,6 +100,33 @@ test("league rewards expose only complete, nonnegative cumulative points", () =>
     assert.equal(invalid.rewardsSince,0);
     assert.equal(invalid.rewardTotals,undefined);
   }
+});
+
+test("offense totals start at their own update and require all eight measured categories", () => {
+  const keys = ["shot","forcedSave","beat","pass","assist","rebound","pressure","chance"];
+  const old = Object.fromEntries(rewardKeys.map((key,i)=>[key,{earned:i*2,cost:i}]));
+  const offense = Object.fromEntries(keys.map((key,i)=>[key,{earned:i/100,cost:0}]));
+  const totals = {...old,...offense};
+  const row = {...leagueReport(),rewardsSince:8,offenseSince:60,rewardTotals:totals};
+  const project = patch => competitiveSnapshot({...row,...patch}).metrics;
+  for (const [rewardsSince,offenseSince] of [[0,0],[8,60],[8,row.updates]]) {
+    const result = project({rewardsSince,offenseSince,rewardTotals:{...totals,private:1,shot:{...totals.shot,note:"private"}}});
+    assert.equal(result.rewardsSince,rewardsSince);
+    assert.equal(result.offenseSince,offenseSince);
+    assert.deepEqual(result.rewardTotals,totals);
+    assert.deepEqual(Object.keys(result.rewardTotals),[...rewardKeys,...keys]);
+  }
+  for (const offenseSince of [undefined,null,7,8.5,"9",row.updates+1]) {
+    const result = project({offenseSince});
+    assert.equal(result.offenseSince,undefined);
+    assert.deepEqual(result.rewardTotals,old);
+  }
+  for (const chance of [undefined,{}, {earned:0,cost:-1}, {earned:NaN,cost:0}, {earned:"1",cost:0}]) {
+    const result = project({rewardTotals:{...totals,chance}});
+    assert.equal(result.offenseSince,60);
+    assert.deepEqual(result.rewardTotals,old);
+  }
+  assert.equal(project({rewardsSince:undefined}).offenseSince,undefined);
 });
 
 test("league bonuses count awarded credits and report the bounded direct learning rate", () => {

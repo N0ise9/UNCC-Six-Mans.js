@@ -14,12 +14,13 @@ const pairings = ["headToHead", "candidateNexto", "championNexto"];
 const modes = ["1", "2", "3"];
 const rewardKeys = ["team", "touch", "boost", "speed", "demo", "pickup", "movement", "mechanic",
   "wrongSide", "rotation", "spacing", "challenge", "fifty", "possession", "save", "ownGoal", "bonus"];
+const offenseKeys = ["shot", "forcedSave", "beat", "pass", "assist", "rebound", "pressure", "chance"];
 const points = n => Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER;
 
-function rewardTotals(rows) {
+function rewardTotals(rows, keys) {
   if (!record(rows)) return;
   const totals = {};
-  for (const key of rewardKeys) {
+  for (const key of keys) {
     const row = rows[key];
     if (!record(row) || !points(row.earned) || !points(row.cost)) return;
     totals[key] = { earned:row.earned, cost:row.cost };
@@ -236,8 +237,14 @@ function leagueSnapshot(row) {
   if (Array.isArray(row.fundamentals)) metrics.fundamentals = fundamentals(row.fundamentals, row.updates);
   if (count(row.rewardsSince) && row.rewardsSince <= row.updates) {
     metrics.rewardsSince = row.rewardsSince;
-    const totals = rewardTotals(row.rewardTotals);
+    const totals = rewardTotals(row.rewardTotals, rewardKeys);
     if (totals) metrics.rewardTotals = totals;
+    // Older checkpoints keep their original totals when offense tracking starts.
+    if (count(row.offenseSince) && row.offenseSince >= row.rewardsSince && row.offenseSince <= row.updates) {
+      metrics.offenseSince = row.offenseSince;
+      const offense = rewardTotals(row.rewardTotals, offenseKeys);
+      if (totals && offense) Object.assign(totals, offense);
+    }
   }
   if (count(row.outcomeSince) && row.outcomeSince <= row.updates) {
     metrics.outcomeSince = row.outcomeSince;

@@ -9,26 +9,86 @@ class Rotation:
         size = f.c // 2
         self.direction = f.ball.new_tensor([1.] * size + [-1.] * size)[None]
         ids = torch.arange(f.c, device=f.ball.device)
-        self.mates = (ids[:, None] != ids) & (ids[:, None] // size == ids // size)
+        self.rivals = ids[:, None] // size != ids // size
+        self.mates = (ids[:, None] != ids) & ~self.rivals
         self.scale = f.ball.new_tensor([4100., 5200., 2050.])
         self.offset = f.ball.new_tensor([8200., 10400., 2050.])
         self.overrun, self.crowd, self.ready, self.cut, self.cooldown, self.involved, self.retreat = (
             torch.zeros_like(f.touched, dtype=torch.int32) for _ in range(7))
+        self.feed, self.finish, self.excused = (torch.zeros_like(self.overrun) for _ in range(3))
         self.origin = torch.zeros_like(f.touched)
 
     def reset(self):
         for state in (self.overrun, self.crowd, self.ready, self.cut, self.cooldown,
-                      self.involved, self.retreat, self.origin):
+                      self.involved, self.retreat, self.origin, self.feed, self.finish, self.excused):
             state.zero_()
 
-    def step(self, x, f, active):
-        # Relative y increases toward the other goal on either team. Leave room
-        # for a close touch and a brief overrun before the cost starts to rise.
-        y = f.cars[..., 1] * self.direction
-        depth = f.ball[:, 1:2] * self.direction - y
+    def _wrong_side(self, x, f, active, y, depth, skill, collision, unsafe):
+        # Count the whole excursion. One useful decision cannot reset the
+        # ramp, and alternating exceptions cannot shelter a permanent camper.
         wrong = active & (depth < -120.) & (y > -2560.)
         self.overrun.add_(1).clamp_max_(3*HZ).mul_(wrong)
-        wrong_side = -(self.overrun - 6).clamp_min(0).float() * (.0075 / (HZ*(3*HZ-6)))
+        velocity = x[..., 3:6]*2300.
+        speed = velocity.norm(dim=-1)
+        vy = velocity[..., 1]
+        returning = (y > 0.) & (vy < -900.) & (vy < -.65*speed)
+
+        touch = f.touched.bool()
+        lost = (self.rivals & touch[:, None, :]).any(-1)
+        safe = active & ~x[..., 27].bool() & ~lost
+        if unsafe is not None:
+            safe &= ~unsafe
+        by = y+depth
+        upfield = f.ball[:, 4:5]*self.direction
+        attacking = safe & (y > 0.) & (by > 0.)
+
+        # Allow half a second to finish a verified attacking mechanic or
+        # clear a defender in the path of an advancing ball. A hit out in
+        # the corner, a travel flip or a teammate bump cannot open the window.
+        finish = torch.zeros_like(active) if skill is None else skill > 0.
+        if collision is not None:
+            crossing = -depth/upfield.clamp_min(1.)
+            lane = f.ball[:, :1] + f.ball[:, 3:4]*crossing
+            finish |= (collision & (upfield > 350.) & (y > 2400.) & (crossing > 0.) & (crossing < 1.5)
+                       & (f.cars[..., 0].abs() < 2000.) & ((f.cars[..., 0]-lane).abs() < 1000.))
+        self.finish.sub_(1).clamp_min_(0).masked_fill_(finish, 8).mul_(attacking)
+        useful = returning | (self.finish > 0)
+
+        if f.c > 2:
+            # Keep the actual passer across role changes. A new touch,
+            # demolition or dangerous turnover cancels the old pass.
+            hits = touch.sum(-1, keepdim=True)
+            sent = touch & (hits == 1) & (upfield > 350.)
+            self.feed.sub_(1).clamp_min_(0).masked_fill_(hits > 0, 0).masked_fill_(sent, HZ).mul_(safe)
+            pass_play = (self.mates & (self.feed > 0)[:, None, :]).any(-1)
+            back = active & (depth > 180.) & (depth > .35*vy)
+            covered = (self.mates & back[:, None, :]).any(-1)
+
+            # The car must be driving toward a reachable forecast point.
+            # A receiver can become first to the ball after the pass.
+            route = (x[..., 22:25]-x[..., :3])*self.scale
+            toward = (velocity*route).sum(-1)/route.norm(dim=-1).clamp_min(1.)
+            eta = x[..., 21]*3.
+            viable = (attacking & (eta <= 1.25) & (x[..., 25]*4. >= -.20)
+                      & (toward > 300.) & (toward > .55*speed))
+            target = x[..., 23]*5200.
+            receiving = pass_play & (upfield > 350.) & (target > y-250.)
+            # A predicted return stays inside the back wall even though
+            # straight flight would cross it. Also allow the outgoing leg.
+            bank = (by+upfield*eta > 5027.) & (target < 5027.)
+            rebound = (target > 2700.) & (bank | ((by > 3700.) & (upfield < -350.)))
+            first = (x[..., 26] == 0.) & (eta <= .8) & (target > 0.)
+            useful |= viable & (receiving | (covered & (first | rebound)))
+
+        self.excused.add_(useful).clamp_max_(2*HZ+1).mul_(wrong)
+        penalty = -(self.overrun - 6).clamp_min(0).float() * (.0075 / (HZ*(3*HZ-6)))
+        return penalty.masked_fill_(useful & (self.excused <= 2*HZ), 0.)
+
+    def step(self, x, f, active, *, skill=None, collision=None, unsafe=None):
+        # Relative y increases toward the other goal on either team.
+        y = f.cars[..., 1] * self.direction
+        depth = f.ball[:, 1:2] * self.direction - y
+        wrong_side = self._wrong_side(x, f, active, y, depth, skill, collision, unsafe)
         if f.c == 2:
             return wrong_side, torch.zeros_like(y), torch.zeros_like(y)
 

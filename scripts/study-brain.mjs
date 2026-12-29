@@ -8,6 +8,7 @@ const bit = n => n === 0 || n === 1;
 const within = (n, limit) => Number.isFinite(n) && Math.abs(n) <= limit;
 const range = (n, limit) => within(n, limit) && n >= 0;
 const vector = (v, n, valid) => Array.isArray(v) && v.length === n && v.every(valid);
+const signedCredit = (v, i) => within(v, i === 0 ? 8.2 : 1);
 const unit = n => Number.isInteger(n) && Math.abs(n) <= 100;
 const game = n => within(n, 20_000);
 const car = row => vector(row, 6, game) && bit(row[0]) && within(row[4], 10) && bit(row[5]);
@@ -45,7 +46,7 @@ function project(row, source) {
     const sample = frame(raw, side, mode, lan);
     if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
     if (league !== undefined && row.contactCredit === true) {
-      const expanded = vector(raw.credits, 17, (v, i) => within(v, i === 0 ? 8.2 : 1));
+      const expanded = vector(raw.credits, 17, signedCredit) || vector(raw.credits, 25, signedCredit);
       const legacy = vector(raw.credits, 4, (v, i) => i === 0 ? within(v, 8) : range(v, .1));
       // Each component is rounded independently before the trainer writes it.
       if ((expanded || legacy) && Math.abs(raw.credits.reduce((sum, v) => sum + v, 0) - sample.reward)

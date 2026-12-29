@@ -75,7 +75,7 @@ test("training reward components are bounded, consistent with the total and abse
   assert.equal(read("lan").sample.frames[0].credits, undefined);
 });
 
-test("the full league breakdown preserves 17 signed components only when they reconcile", t => {
+test("league breakdowns preserve 17 or 25 signed components only when they reconcile", t => {
   const { save, read } = home(t);
   const row = { ...trace(), leagueUpdate: 51, contactCredit: true };
   const valid = [8,.02,.01,0,-.05,.003,.004,.02,-.0005,-.024,.006,.04,.01,-.001,.3,-.6,.005];
@@ -85,12 +85,16 @@ test("the full league breakdown preserves 17 signed components only when they re
     save(row);
     return read("training").sample.frames[0].credits;
   };
-  assert.deepEqual(project(valid,.0001),valid);
-  assert.equal(project(valid,.0002),undefined);
-  assert.equal(project(valid.slice(1)),undefined);
-  assert.equal(project([-8.21,...valid.slice(1)]),undefined);
-  assert.equal(project([...valid.slice(0,16),-1.01]),undefined);
-  assert.equal(project([...valid.slice(0,16),"1"]),undefined);
+  const offense = [.15,.05,.10,.08,.32,.06,.00133,.04];
+  for (const credits of [valid,[...valid,...offense]]) {
+    assert.deepEqual(project(credits,.0001),credits);
+    assert.equal(project(credits,.0002),undefined);
+    assert.equal(project(credits.slice(1)),undefined);
+    assert.equal(project([...credits,0]),undefined);
+    assert.equal(project([-8.21,...credits.slice(1)]),undefined);
+    assert.equal(project([...credits.slice(0,-1),-1.01]),undefined);
+    assert.equal(project([...credits.slice(0,-1),"1"]),undefined);
+  }
 });
 
 test("each feed exposes only bounded, numerical observations and activations", t => {

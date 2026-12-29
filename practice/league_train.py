@@ -175,7 +175,10 @@ class Training:
         r.setdefault("steeringSince", r["updates"])
         from league_rewards import KEYS
         r.setdefault("rewardsSince", r["updates"])
-        r.setdefault("rewardTotals", {key: dict(earned=0., cost=0.) for key in KEYS})
+        r.setdefault("offenseSince", r["updates"])
+        totals = r.setdefault("rewardTotals", {})
+        for key in KEYS:
+            totals.setdefault(key, dict(earned=0., cost=0.))
         if "outcomeSince" not in r:
             r["outcomeSince"] = r["updates"]
             r["explorationReason"] = "Collecting results with the new match rewards."

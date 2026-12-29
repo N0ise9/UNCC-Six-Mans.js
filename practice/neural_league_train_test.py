@@ -214,13 +214,14 @@ class Checkpoints(TestCase):
         t.advance()
         t.checkpoint()
         old = league.load(t.path)
-        for key in ("rewardsSince", "rewardTotals"):
+        for key in ("rewardsSince", "offenseSince", "rewardTotals"):
             old["report"].pop(key)
         torch.save(old, t.path)
         u = league.Training(self.home)
         u.resume("cpu", ACADEMY)
         self.attach(u)
         self.assertEqual(u.report["rewardsSince"], 1)
+        self.assertEqual(u.report["offenseSince"], 1)
         self.assertEqual(u.report["rewardTotals"]["team"], dict(earned=0., cost=0.))
         totals = dict(team=dict(earned=6., cost=5.), demo=dict(earned=.05, cost=.10))
         with patch.object(u.gpu, "train", return_value=dict(wave(2), rewardTotals=totals)):
@@ -232,6 +233,33 @@ class Checkpoints(TestCase):
         self.assertEqual(v.report["updates"], 2)
         for key, row in totals.items():
             self.assertEqual(v.report["rewardTotals"][key], row)
+
+    def test_offense_upgrade_keeps_prior_ledger_and_uses_distinct_baseline(self):
+        from league_rewards import OFFENSE, KEYS
+        t = self.trainer
+        t.advance()
+        t.checkpoint()
+        old = league.load(t.path)
+        original = old["report"]
+        del original["offenseSince"]
+        for key in OFFENSE:
+            del original["rewardTotals"][key]
+        original["rewardTotals"]["team"]["earned"] = 78.
+        torch.save(old, t.path)
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.attach(u)
+        self.assertEqual(tuple(u.report["rewardTotals"]), KEYS)
+        self.assertEqual(u.report["rewardTotals"]["team"]["earned"], 78.)
+        self.assertEqual(u.report["rewardTotals"]["shot"]["earned"], 0.)
+        with patch.object(u.gpu, "train", return_value=dict(wave(2),
+                          rewardTotals={"shot": dict(earned=.15, cost=0.)})):
+            u.advance()
+        u.checkpoint()
+        v = league.Training(self.home)
+        v.resume("cpu", ACADEMY)
+        self.assertEqual(v.report["rewardTotals"]["shot"]["earned"], .15)
+        self.assertEqual((v.report["rewardsSince"], v.report["offenseSince"], v.report["updates"]), (0, 1, 2))
 
     def test_direct_rate_reaches_optimizer_and_survives_resume_without_changing_selector(self):
         t = self.trainer

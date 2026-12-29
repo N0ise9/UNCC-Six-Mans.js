@@ -4,17 +4,20 @@ import torch
 from gpu_contested_rewards import _lane
 from gpu_match import HZ
 from league_contact import PlayCredit
+from league_attack import Attack
 from league_contests import Contests
 from league_mechanics import Mechanics
+from league_passing import Passing
 from league_rotation import Rotation
 from match_priorities import CONCEDE, OPPONENT, RESULT
 
 
 GOAL = 6.
+OFFENSE = ("shot", "forcedSave", "beat", "pass", "assist", "rebound", "pressure", "chance")
 # Stable order on the GPU, in checkpoints and on the Brain wire.
 KEYS = ("team", "touch", "boost", "speed", "demo", "pickup", "movement",
         "mechanic", "wrongSide", "rotation", "spacing", "challenge", "fifty",
-        "possession", "save", "ownGoal", "bonus")
+        "possession", "save", "ownGoal", "bonus") + OFFENSE
 
 
 class Reward:
@@ -31,12 +34,14 @@ class Reward:
         self.contests = Contests(f)
         self.rotation = Rotation(f)
         self.mechanics = Mechanics(f)
+        self.attack = Attack(f)
+        self.passing = Passing(f)
 
     def reset(self):
         # Discard CUDA graph warmup, never reset at optimizer boundaries.
         for buf in (self.control, self.owner, self.incoming, self.paid, self.fault, self.block):
             buf.zero_()
-        for module in (self.plays, self.contests, self.rotation, self.mechanics):
+        for module in (self.plays, self.contests, self.rotation, self.mechanics, self.attack, self.passing):
             module.reset()
 
     def seats(self, team):
@@ -150,18 +155,26 @@ class Reward:
             controls = f.cars.new_zeros(f.n, f.c, 8)
         travel, skill, factor = self.mechanics.step(x, f, controls, active, collision, self.plays.quality,
                                                    late_pitch=late_pitch, first_dodge=first_dodge)
-        wrong, rotation, spacing = self.rotation.step(x, f, active)
+        incoming = self.seats(against)
+        unsafe = incoming | (already_incoming & (self.plays.quality <= 0))
+        wrong, rotation, spacing = self.rotation.step(
+            x, f, active, skill=skill, collision=collision, unsafe=already_incoming | incoming)
         challenge, fifty = self.contests.step(x, f, active, goals, self.held, danger)
+        shot, forced, rebound, pressure, chance = self.attack.step(
+            x, f, restart, active, goals, self.control, self.held, self.plays.quality, save.masked_fill(unsafe, 0.),
+            unsafe, coast, previous, self.threat)
+        beat, completed, assist = self.passing.step(
+            x, f, active, restart, goals, self.control, self.plays.quality, unsafe)
 
         # Multiply individual useful actions only, never goals, teammate
         # results, penalties or pad farming. No multiplier stacking.
         bonus = (factor-1.)*(self.impact+self.preparation+self.speed+challenge.relu()+fifty+save+skill)
         personal = torch.stack((self.impact, self.preparation, self.speed, demo, pickup,
                                 travel, skill, wrong, rotation, spacing, challenge, fifty,
-                                possession, save, own_goal, bonus), -1)
+                                possession, save, own_goal, bonus, shot, forced, beat, completed,
+                                assist, rebound, pressure, chance), -1)
         # A missed save cannot be offset by incidental positive activity.
         # A bystander also cannot cash a pad while a teammate makes the save.
-        unsafe = self.seats(against) | (already_incoming & (self.plays.quality <= 0))
         personal.masked_fill_(unsafe[..., None] & (personal > 0.), 0.)
         self.credits = torch.cat((self.seats(shared)[..., None], personal), -1)
         return self.credits.sum(-1)
