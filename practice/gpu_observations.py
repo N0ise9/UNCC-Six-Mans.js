@@ -548,11 +548,13 @@ def observe(cars, ball, pads, previous, *, scores=None, remaining=None, touched=
     carry = ((ground > .5) & (ball[:, None, 2] < 245) & (gap < 230) & (delta[..., 1]*d > -65)
              & (_length(relative) < 470) & (_length(ball[:, None, 3:5]) > 150))
     committed = carry | ((own <= .6) & (toward > 200) & (toward > .66*_length(vel)) & (aim > .3))
-    x[..., WIDTH:WIDTH+SIGNALS] = _stack(role == 0, role == 1, role == 2, one*0.,
-        carry.gather(1, leader), committed.gather(1, leader), committed, one*0., first/3,
-        _clip(own-first), _clip(margin), toward.gather(1, leader)/2300, toward/2300,
-        (first_point[..., 0]-pos[..., 0])*d/8200, (first_point[..., 1]-pos[..., 1])*d/10400,
-        count/3)*active[..., None]
+    # The CPU driver receives a team assignment only in 2v2 and 3v3.
+    if n > 2:
+        x[..., WIDTH:WIDTH+SIGNALS] = _stack(role == 0, role == 1, role == 2, one*0.,
+            carry.gather(1, leader), committed.gather(1, leader), committed, one*0., first/3,
+            _clip(own-first), _clip(margin), toward.gather(1, leader)/2300, toward/2300,
+            (first_point[..., 0]-pos[..., 0])*d/8200, (first_point[..., 1]-pos[..., 1])*d/10400,
+            count/3)*active[..., None]
     # Direct actions have no assisted tactic or reference controls.
     x[..., -17:-9] = previous
     x[..., -9] = flip

@@ -871,12 +871,14 @@ driver on RocketSim before drawing conclusions about playing strength.
 $run = Join-Path $env:LOCALAPPDATA 'Norm Practice\gpu-selfplay\trial'
 $python = 'practice\.local\neural311\Scripts\python.exe'
 & $python practice/gpu_compare.py
-& $python practice/gpu_validate.py --candidate "$run\candidate.pt" --parent "$run\parent.pt" --team-size 3 --seeds 12 --seconds 30
+& $python practice/gpu_validate.py --candidate "$run\candidate.pt" --parent "$run\parent.pt" --team-size 3 --seeds 36 --seconds 30
 ```
 
 The first command compares five fixed driving sequences from identical
 spawns. The second swaps colors on paired, seeded RocketSim plays. A play
-ends at the first goal or time limit. Neither test promotes a candidate.
+ends at the first goal or time limit. Review the results by start type and
+rerun with a fresh `--seed` after tuning. The short defaults check wiring only.
+Neither test promotes a candidate.
 
 ### Pro replay outcome chains
 

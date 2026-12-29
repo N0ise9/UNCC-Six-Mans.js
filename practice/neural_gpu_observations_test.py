@@ -63,6 +63,7 @@ class GPUObservationsTest(unittest.TestCase):
                           spin=ball[6:], flip_available=True, pads=pads, remaining=42.)
             cpu = _observation(frame, Context(), None, None, None, None, commands[seat], None)
             gpu = rows[0, seat].numpy()
+            np.testing.assert_array_equal(gpu[WIDTH:WIDTH+16], cpu[WIDTH:WIDTH+16])
             # Compare the measured channels separately from both forecasters'
             # projected intercepts and tactical estimates.
             for block in (slice(0, 21), slice(26, 69), slice(71, 97),

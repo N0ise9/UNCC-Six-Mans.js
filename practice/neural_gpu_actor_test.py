@@ -185,6 +185,10 @@ class GPUActorTest(unittest.TestCase):
         self.assertEqual(report["parentGeneration"], 5)
         self.assertEqual(report["windows"], 4)
         self.assertEqual(sum(report["candidatePairResults"].values()), 2)
+        self.assertEqual(set(report["pairedStarts"]), set(report["byStart"]))
+        for name in ("candidate", "parent"):
+            self.assertEqual(report[name]["goals"],
+                             sum(row[name+"Goals"] for row in report["byStart"].values()))
         self.assertEqual(report["candidate"]["goals"], report["parent"]["conceded"])
         self.assertEqual(report["candidate"]["motorTicks"], report["parent"]["motorTicks"])
         self.assertGreater(report["candidate"]["motorTicks"], 0)

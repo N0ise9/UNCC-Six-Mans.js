@@ -89,22 +89,29 @@ def evaluate(candidate, parent, *, seeds=2, seconds=8, team_size=1, seed=71039):
     results = {"candidate": Counter(), "parent": Counter()}
     pairs = dict(ahead=0, tied=0, behind=0)
     starts = Counter()
+    breakdown = {}
     for i in range(seeds):
         number, start = rng.getrandbits(32), STARTS[i % len(STARTS)]
         starts[start] += 1
+        row = breakdown.setdefault(start, dict(candidateGoals=0, parentGoals=0,
+                                                ahead=0, tied=0, behind=0))
         net = 0
         for side in (0, 1):
             policies = (child, frozen) if side == 0 else (frozen, child)
             counts = _window(*policies, team_size, number, start, seconds)
             results["candidate"].update(counts[side])
             results["parent"].update(counts[1-side])
+            row["candidateGoals"] += counts[side]["goals"]
+            row["parentGoals"] += counts[1-side]["goals"]
             net += counts[side]["goals"] - counts[side]["conceded"]
-        pairs["ahead" if net > 0 else "behind" if net < 0 else "tied"] += 1
+        outcome = "ahead" if net > 0 else "behind" if net < 0 else "tied"
+        pairs[outcome] += 1
+        row[outcome] += 1
     fields = ("goals", "conceded", "shots", "kickoffShots", "saves", "ownGoalTouches",
               "touches", "openTouches", "giveaways", "completedPasses", "motorTicks")
     return dict(candidateGeneration=candidate_generation, parentGeneration=parent_generation,
                 gpuUpdates=updates,
-                pairedStarts=starts, candidatePairResults=pairs, windows=2 * seeds,
+                pairedStarts=starts, byStart=breakdown, candidatePairResults=pairs, windows=2 * seeds,
                 teamSize=team_size, secondsPerWindow=seconds, seed=seed,
                 **{name: {key: int(stats[key]) for key in fields} for name, stats in results.items()})
 
