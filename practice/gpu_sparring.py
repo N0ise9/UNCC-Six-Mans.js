@@ -67,9 +67,14 @@ def _academy():
 
 def _updates(candidate, parent):
     if "competitiveUpdates" in candidate:
-        return dict(competitiveUpdates=candidate["competitiveUpdates"],
-                    parentUpdates=parent["competitiveUpdates"])
-    return dict(gpuUpdates=candidate.get("gpuUpdates", 0), parentUpdates=parent.get("gpuUpdates", 0))
+        return dict(
+            competitiveUpdates=candidate["competitiveUpdates"],
+            parentUpdates=parent["competitiveUpdates"],
+        )
+    return dict(
+        gpuUpdates=candidate.get("gpuUpdates", 0),
+        parentUpdates=parent.get("gpuUpdates", 0),
+    )
 
 
 def _drivers(candidate, parent):
@@ -85,14 +90,23 @@ def _drivers(candidate, parent):
     if competitive:
         for snapshot in (candidate, parent):
             academy = snapshot.get("academy")
-            if ("gpuUpdates" in snapshot or type(snapshot.get("competitiveUpdates")) is not int
-                    or snapshot["competitiveUpdates"] < 0 or not isinstance(academy, dict)
-                    or set(academy) != {"run", "generation", "count"}
-                    or any(type(v) is not int for v in academy.values())):
+            if (
+                "gpuUpdates" in snapshot
+                or type(snapshot.get("competitiveUpdates")) is not int
+                or snapshot["competitiveUpdates"] < 0
+                or not isinstance(academy, dict)
+                or set(academy) != {"run", "generation", "count"}
+                or any(type(v) is not int for v in academy.values())
+            ):
                 raise ValueError("Invalid competitive snapshot or mixed sources")
-        if (parent["competitiveUpdates"] != 0 or candidate["academy"] != parent["academy"]
-                or parent["academy"] != _academy()):
-            raise ValueError("Expected the original competitive parent and its certified Academy")
+        if (
+            parent["competitiveUpdates"] != 0
+            or candidate["academy"] != parent["academy"]
+            or parent["academy"] != _academy()
+        ):
+            raise ValueError(
+                "Expected the original competitive parent and its certified Academy"
+            )
     for key in ("foundation", "moves"):
         a, b = candidate.get(key), parent.get(key)
         if not a or not b:
@@ -175,8 +189,11 @@ def _play(foundation, driver, size, side, rival, start, seed, seconds):
 
 def kickoffs(candidate, parent, *, team_size=3, seeds=10, seed=6923719):
     """Measure the settled play separately from arrival. No Academy drill cue."""
-    if (any(type(x) is not int for x in (team_size, seeds, seed))
-            or team_size not in (1, 2, 3) or not 1 <= seeds <= 1000):
+    if (
+        any(type(x) is not int for x in (team_size, seeds, seed))
+        or team_size not in (1, 2, 3)
+        or not 1 <= seeds <= 1000
+    ):
         raise ValueError("Expected 1 to 3 cars and 1 to 1000 seed pairs")
     if not available(HOME / "sparring" / "nexto"):
         raise RuntimeError("The installed Nexto opponent is missing or unverified")
@@ -189,11 +206,24 @@ def kickoffs(candidate, parent, *, team_size=3, seeds=10, seed=6923719):
         for side, color in enumerate(("blue", "orange")):
             row = dict(seed=number, color=color)
             for name, driver in drivers.items():
-                result = match_free_play.play(HOME, foundation, driver, team_size, side,
-                                              "kickoff", number, 6, False, kickoff_test=True)
+                result = match_free_play.play(
+                    HOME,
+                    foundation,
+                    driver,
+                    team_size,
+                    side,
+                    "kickoff",
+                    number,
+                    6,
+                    False,
+                    kickoff_test=True,
+                )
                 counts = result.get("kickoffs", {})
-                if (result["paths"] or counts.get("games") != 1 or
-                        sum(counts.get(k, 0) for k in ("wins", "neutral", "losses")) != 1):
+                if (
+                    result["paths"]
+                    or counts.get("games") != 1
+                    or sum(counts.get(k, 0) for k in ("wins", "neutral", "losses")) != 1
+                ):
                     raise RuntimeError("Incomplete Nexto kickoff check")
                 stats = {k: int(counts.get(k, 0)) for k in OPENING_METRICS}
                 for key in ("wins", "neutral", "losses"):
@@ -201,10 +231,19 @@ def kickoffs(candidate, parent, *, team_size=3, seeds=10, seed=6923719):
                 totals[name].update(stats)
                 row[name] = stats
             rows.append(row)
-    return dict(generation=parent["generation"], **_updates(candidate, parent),
-                controller="academy", opponent="Nexto", mode="kickoff", teamSize=team_size,
-                seed=seed, runsPerDriver=len(rows), settleSeconds=SETTLE/MOTOR_HZ,
-                totals=totals, pairedRuns=rows)
+    return dict(
+        generation=parent["generation"],
+        **_updates(candidate, parent),
+        controller="academy",
+        opponent="Nexto",
+        mode="kickoff",
+        teamSize=team_size,
+        seed=seed,
+        runsPerDriver=len(rows),
+        settleSeconds=SETTLE / MOTOR_HZ,
+        totals=totals,
+        pairedRuns=rows,
+    )
 
 
 def compare(
@@ -276,8 +315,11 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=938241)
     duration = parser.add_mutually_exclusive_group()
     duration.add_argument("--seconds", type=int, default=12)
-    duration.add_argument("--kickoffs", action="store_true",
-                          help="Compare first touch and the settled play against Nexto")
+    duration.add_argument(
+        "--kickoffs",
+        action="store_true",
+        help="Compare first touch and the settled play against Nexto",
+    )
     args = vars(parser.parse_args())
     openings = args.pop("kickoffs")
     if openings:

@@ -22,7 +22,7 @@ from match_freedom import (
 )
 from match_retention import LENGTH, LIMIT
 
-GAMMA = .992
+GAMMA = 0.992
 
 
 class Sample(NamedTuple):
@@ -96,23 +96,25 @@ def _opponent_advantages(adv, opponent, eligible=None):
     if eligible is not None:
         groups &= eligible.flatten()
     count = groups.sum(1, dtype=adv.dtype)
-    divisor = count.clamp_min(1.)
-    total = count.sum().clamp_min(1.)
-    sums = torch.where(groups, adv, 0.).sum(1)
+    divisor = count.clamp_min(1.0)
+    total = count.sum().clamp_min(1.0)
+    sums = torch.where(groups, adv, 0.0).sum(1)
     mean = sums / divisor
-    centered = (adv - mean[:, None]).masked_fill_(~groups, 0.)
+    centered = (adv - mean[:, None]).masked_fill_(~groups, 0.0)
     within = centered.square().sum(1)
     # Recover the old, globally centered variance including between-group
     # differences. The critic always uses the original unscaled returns.
-    before = within + count * (mean - sums.sum()/total).square()
-    floor = (.5 * (before.sum()/total).sqrt()).clamp_min(.03)
-    scale = torch.maximum((within/divisor).sqrt(), floor)
+    before = within + count * (mean - sums.sum() / total).square()
+    floor = (0.5 * (before.sum() / total).sqrt()).clamp_min(0.03)
+    scale = torch.maximum((within / divisor).sqrt(), floor)
     scaled = (centered / scale[:, None]).sum(0)
 
     # Share of squared advantages, not gradient norm or win probability.
     after = within / scale.square()
+
     def share(values):
-        return 100. * values[RIVALS.index("nexto")] / values.sum().clamp_min(1e-16)
+        return 100.0 * values[RIVALS.index("nexto")] / values.sum().clamp_min(1e-16)
+
     diagnostics = torch.stack((share(count), share(before), share(after)))
     return scaled, diagnostics
 
@@ -135,7 +137,7 @@ class Actor:
         self.movement = None
         self.foundation = None
         self._lessons = None
-        self.rehearsal_strength = 1.
+        self.rehearsal_strength = 1.0
         # Captured rollouts read this same address after every schedule change.
         self._scale = self.driver.bias.new_ones(())
         self.exploration = 1.0
@@ -190,8 +192,8 @@ class Actor:
         if trial is not None:
             # Only at the beginning of a sustained driving trial. The
             # identical conditional density is used for sampling and PPO.
-            extra = trial * (.12 + self._scale)
-            width = torch.stack((.65*extra, extra), -1)
+            extra = trial * (0.12 + self._scale)
+            width = torch.stack((0.65 * extra, extra), -1)
             drive = torch.hypot(spread[..., :2], width)
             spread = torch.cat((drive, spread[..., 2:]), -1)
         return (
@@ -234,19 +236,28 @@ class Actor:
         device = self.driver.bias.device
         x = x.detach().to(device, dtype=torch.float32, copy=True).reshape(-1, INPUTS)
         y = y.detach().to(device, dtype=torch.float32, copy=True).reshape(-1, 8)
-        valid = (torch.isfinite(x).all() & (x[:, -8:] == 0.).all()
-                 & (y[:, :5].abs() <= 1.).all() & ((y[:, 5:] == 0.) | (y[:, 5:] == 1.)).all())
+        valid = (
+            torch.isfinite(x).all()
+            & (x[:, -8:] == 0.0).all()
+            & (y[:, :5].abs() <= 1.0).all()
+            & ((y[:, 5:] == 0.0) | (y[:, 5:] == 1.0)).all()
+        )
         if not valid.item():
             raise ValueError("Invalid retained control observation or command")
-        fuel, ground = x[:, 10] > 0., x[:, 11] > .5
-        was, down = x[:, -12:-9] > .5, y[:, 5:].bool()
+        fuel, ground = x[:, 10] > 0.0, x[:, 11] > 0.5
+        was, down = x[:, -12:-9] > 0.5, y[:, 5:].bool()
         air = ~ground | down[:, 0]
-        jump = ground | (x[:, -9] > .5) | was[:, 0]
+        jump = ground | (x[:, -9] > 0.5) | was[:, 0]
         axes = torch.stack((~(fuel & down[:, 1]), ground, air, air, air), -1).float()
-        buttons = torch.stack((jump, fuel, ground), -1).float()/len(x)
-        timed = buttons * torch.where(down == was, 1., torch.where(down, 3., 4.))
-        scale = torch.cat((axes/axes.sum(-1, keepdim=True)/len(x),
-                           .30*timed*(buttons.sum(0)/timed.sum(0).clamp_min(1e-12))), -1)
+        buttons = torch.stack((jump, fuel, ground), -1).float() / len(x)
+        timed = buttons * torch.where(down == was, 1.0, torch.where(down, 3.0, 4.0))
+        scale = torch.cat(
+            (
+                axes / axes.sum(-1, keepdim=True) / len(x),
+                0.30 * timed * (buttons.sum(0) / timed.sum(0).clamp_min(1e-12)),
+            ),
+            -1,
+        )
         self._lessons = x, y, scale
         return len(x)
 
@@ -354,7 +365,7 @@ class Actor:
         opponent=None,
         midpoint=None,
         trial=None,
-        symmetry_weight=0.,
+        symmetry_weight=0.0,
         steering=None,
         epochs=4
     ):
@@ -387,27 +398,52 @@ class Actor:
             raise ValueError("Expected a boolean policy mask matching the value tensor")
         if opponent is not None:
             from league_schedule import RIVALS
-            if (opponent.shape != value.shape or opponent.device != value.device
-                    or opponent.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
-                    or ((opponent < 0) | (opponent >= len(RIVALS))).any().item()):
-                raise ValueError("Expected integer opponent IDs matching the value tensor")
+
+            if (
+                opponent.shape != value.shape
+                or opponent.device != value.device
+                or opponent.dtype
+                not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+                or ((opponent < 0) | (opponent >= len(RIVALS))).any().item()
+            ):
+                raise ValueError(
+                    "Expected integer opponent IDs matching the value tensor"
+                )
         if movements is not None:
             from gpu_moves import Choices
-            if (policy_mask is None or movements.shape != (*value.shape, Choices.width)
-                    or movements.device != value.device):
+
+            if (
+                policy_mask is None
+                or movements.shape != (*value.shape, Choices.width)
+                or movements.device != value.device
+            ):
                 raise ValueError("Expected matching movement samples and control mask")
             movements = movements.reshape(n, Choices.width)
         if trial is not None:
-            if trial.shape != value.shape or trial.device != value.device or trial.dtype != torch.bool:
+            if (
+                trial.shape != value.shape
+                or trial.device != value.device
+                or trial.dtype != torch.bool
+            ):
                 raise ValueError("Invalid driving trial mask")
             trial = trial.flatten()
         if midpoint is not None:
             mx, ma, ml, enabled = midpoint
-            if (mx.shape != x.shape or ma.shape != action.shape or ml.shape != log_prob.shape
-                    or enabled.shape != value.shape or enabled.dtype != torch.bool
-                    or any(t.device != value.device for t in midpoint)):
+            if (
+                mx.shape != x.shape
+                or ma.shape != action.shape
+                or ml.shape != log_prob.shape
+                or enabled.shape != value.shape
+                or enabled.dtype != torch.bool
+                or any(t.device != value.device for t in midpoint)
+            ):
                 raise ValueError("Invalid midpoint dimensions")
-            mx, ma, ml, enabled = mx.reshape(n, INPUTS), ma.reshape(n, 8), ml.flatten(), enabled.flatten()
+            mx, ma, ml, enabled = (
+                mx.reshape(n, INPUTS),
+                ma.reshape(n, 8),
+                ml.flatten(),
+                enabled.flatten(),
+            )
         model, optim = self.driver.model, self.driver.optimizer
         with torch.no_grad():
             last = self.values(next_x)
@@ -429,16 +465,23 @@ class Actor:
                 if learner_mask is not None:
                     # A flexible seat changes owner only at a true terminal.
                     # Exclude rival rows even from the critic and normalizer.
-                    if (learner_mask.shape != done.shape or learner_mask.dtype != torch.bool
-                            or learner_mask.device != done.device or
-                            ((learner_mask[1:] != learner_mask[:-1]) & ~done[:-1]).any().item()):
+                    if (
+                        learner_mask.shape != done.shape
+                        or learner_mask.dtype != torch.bool
+                        or learner_mask.device != done.device
+                        or ((learner_mask[1:] != learner_mask[:-1]) & ~done[:-1])
+                        .any()
+                        .item()
+                    ):
                         raise ValueError("Invalid learner mask or mid-game seat change")
                     live.logical_and_(learner_mask)
                 indices = live.flatten().nonzero().flatten()
                 if not indices.numel():
                     raise ValueError("No learner seats in update")
+
                 def select(v):
                     return v.flatten().index_select(0, indices)
+
                 x = x.reshape(n, INPUTS).index_select(0, indices)
                 action = action.reshape(n, 8).index_select(0, indices)
                 log_prob, value = select(log_prob), select(value)
@@ -450,12 +493,19 @@ class Actor:
                 if movements is not None:
                     movements = movements.index_select(0, indices)
                 if midpoint is not None:
-                    mx, ma, ml, enabled = (t.index_select(0, indices) for t in (mx, ma, ml, enabled))
+                    mx, ma, ml, enabled = (
+                        t.index_select(0, indices) for t in (mx, ma, ml, enabled)
+                    )
                 n = len(indices)
             count = n if policy_mask is None else int(raw.sum().item())
             choices = None
             if movements is not None:
-                choices = Choices(self.driver.strategy, x.reshape(n, INPUTS), raw.reshape(n), movements)
+                choices = Choices(
+                    self.driver.strategy,
+                    x.reshape(n, INPUTS),
+                    raw.reshape(n),
+                    movements,
+                )
                 if not choices.offered:
                     choices = None
             if not count and choices is None:
@@ -526,37 +576,55 @@ class Actor:
             # and one KL budget. Timed moves and rival seats have no second
             # likelihood. Never give them gradient or entropy credit.
             if midpoint is not None:
+
                 def mid_distribution():
-                    return self._distribution(torch.cat([model(t) for t in mx.split(self.chunk)]))
+                    return self._distribution(
+                        torch.cat([model(t) for t in mx.split(self.chunk)])
+                    )
+
                 prior_mid = mid_distribution()
-                valid = (valid & ~(enabled & ~raw).any()
-                         & torch.isfinite(torch.linalg.vector_norm(mx))
-                         & (mx[:, -8:] == 0.).all() & torch.isfinite(ma).all() & torch.isfinite(ml).all()
-                         & ((ma[:, 5:] == 0.) | (ma[:, 5:] == 1.)).all()
-                         & (torch.isclose(_log_prob(prior_mid, ma), ml, atol=0.005) | ~enabled).all())
+                valid = (
+                    valid
+                    & ~(enabled & ~raw).any()
+                    & torch.isfinite(torch.linalg.vector_norm(mx))
+                    & (mx[:, -8:] == 0.0).all()
+                    & torch.isfinite(ma).all()
+                    & torch.isfinite(ml).all()
+                    & ((ma[:, 5:] == 0.0) | (ma[:, 5:] == 1.0)).all()
+                    & (
+                        torch.isclose(_log_prob(prior_mid, ma), ml, atol=0.005)
+                        | ~enabled
+                    ).all()
+                )
             if not valid.item():
                 raise ValueError("Stale or invalid direct control rollout")
             opening = ((x[:, 13] == 1.0) & (x[:, 26] == 0.0)).float()
             if choices is not None:
-                log_prob = choices.likelihood(slice(None), choices.dist(slice(None), old=True), log_prob)
+                log_prob = choices.likelihood(
+                    slice(None), choices.dist(slice(None), old=True), log_prob
+                )
             else:
                 opening *= raw
             if midpoint is not None:
                 log_prob = log_prob + ml * enabled
-            anchored = self.parent is not None and self.anchor_weight > 0.
+            anchored = self.parent is not None and self.anchor_weight > 0.0
             if anchored:
+
                 def reference_policy(batch):
                     if self.legacy_parent:
                         batch = batch.clone()
-                        batch[:, 113:197] = 0.
+                        batch[:, 113:197] = 0.0
                     return self.parent(batch)
+
                 reference = torch.cat([reference_policy(batch) for batch in batches])
             if self._lessons is not None:
                 states, labels, scale = self._lessons
                 lesson_prior = self._distribution(model(states))
 
         def objectives(output, rows):
-            dist = self._distribution(output, trial[rows] if trial is not None else None)
+            dist = self._distribution(
+                output, trial[rows] if trial is not None else None
+            )
             ll = _log_prob(dist, action[rows])
             entropies = sum(d.entropy().sum(-1) for d in dist)
             if choices is not None:
@@ -566,7 +634,9 @@ class Actor:
             if midpoint is not None:
                 second = self._distribution(model(mx[rows]))
                 ll = ll + enabled[rows] * _log_prob(second, ma[rows])
-                entropies = entropies + enabled[rows] * sum(d.entropy().sum(-1) for d in second)
+                entropies = entropies + enabled[rows] * sum(
+                    d.entropy().sum(-1) for d in second
+                )
             ratio = (ll - log_prob[rows]).clamp(-16.0, 16.0).exp()
             policy = -(
                 policy_weight[rows]
@@ -582,11 +652,14 @@ class Actor:
                 current = self.driver._distribution(output)
                 if steering is not None:
                     from league_steering import anchor_cost
+
                     cost = anchor_cost(x[rows], frozen, current)
                 else:
-                    cost = sum(torch.distributions.kl_divergence(a, b).sum(-1)
-                               for a, b in zip(frozen, current))
-                drift = (weight[rows]*cost).mean()
+                    cost = sum(
+                        torch.distributions.kl_divergence(a, b).sum(-1)
+                        for a, b in zip(frozen, current)
+                    )
+                drift = (weight[rows] * cost).mean()
             return policy, critic, entropy, ratio, drift
 
         params = tuple(model.parameters())
@@ -607,7 +680,12 @@ class Actor:
                     model(batch), slice(start, start + len(batch))
                 )
                 (
-                    (policy + 0.5 * critic - 0.001 * entropy + self.anchor_weight * drift)
+                    (
+                        policy
+                        + 0.5 * critic
+                        - 0.001 * entropy
+                        + self.anchor_weight * drift
+                    )
                     * (len(batch) / n)
                 ).backward()
             if steering is not None:
@@ -617,12 +695,15 @@ class Actor:
                 # launch or saved sequence. A mirror is an auxiliary target,
                 # never a fabricated on-policy action or return.
                 from league_symmetry import symmetry_loss
+
                 index = torch.randint(n, (min(n, 2048),), device=x.device)
                 index = index[raw[index] & (x[index, 13] == 0)]
                 if index.numel():
                     examples = x[index]
                     if midpoint is not None:
-                        half = enabled[index] & (torch.rand(len(index), device=x.device) < .5)
+                        half = enabled[index] & (
+                            torch.rand(len(index), device=x.device) < 0.5
+                        )
                         examples = torch.where(half[:, None], mx[index], examples)
                     symmetry = symmetry_loss(model, examples)
                     (symmetry_weight * symmetry).backward()
@@ -630,7 +711,12 @@ class Actor:
                 # One auxiliary gradient per epoch, independent of chunk count.
                 # Never treat a demonstration as an on-policy action or reward.
                 imitation = _imitation(model(states), self.driver.bias, labels, scale)
-                (0.025 * self.rehearsal_strength * min(1.0, len(states) / 8.0) * imitation).backward()
+                (
+                    0.025
+                    * self.rehearsal_strength
+                    * min(1.0, len(states) / 8.0)
+                    * imitation
+                ).backward()
             torch.nn.utils.clip_grad_norm_(params, 0.75, error_if_nonfinite=True)
             # Same joint-distribution budget as the raw learner, including a
             # separate kickoff check so open play cannot hide run-up damage.
@@ -650,7 +736,9 @@ class Actor:
                     )
                     if choices is not None:
                         shift = choices.divergence(shift)
-                        proposal_kl = (shift*choices.available).sum()/choices.offered
+                        proposal_kl = (
+                            shift * choices.available
+                        ).sum() / choices.offered
                     if midpoint is not None:
                         shift = shift + enabled * sum(
                             torch.distributions.kl_divergence(a, b).sum(-1)
@@ -696,8 +784,17 @@ class Actor:
             mismatch = 1.0 - torch.maximum(probs, 1.0 - probs).prod(-1)
             diagnostics = {}
             if shares is not None:
-                diagnostics = dict(zip(("nextoPolicyRowsPct", "nextoAdvantageBeforePct",
-                                        "nextoAdvantageAfterPct"), shares.tolist(), strict=True))
+                diagnostics = dict(
+                    zip(
+                        (
+                            "nextoPolicyRowsPct",
+                            "nextoAdvantageBeforePct",
+                            "nextoAdvantageAfterPct",
+                        ),
+                        shares.tolist(),
+                        strict=True,
+                    )
+                )
             return dict(
                 decisions=n,
                 rawDecisions=count,
@@ -715,9 +812,10 @@ class Actor:
                 entropy=entropy.item(),
                 kl=kl.item(),
                 parentKL=drift.item(),
-                clipPct=100.0 * (policy_weight * ((ratio - 1.0).abs() > 0.18)).mean().item(),
+                clipPct=100.0
+                * (policy_weight * ((ratio - 1.0).abs() > 0.18)).mean().item(),
                 moveOffered=choices.offered if choices is not None else 0,
-                moveChosen=n-count if choices is not None else 0,
+                moveChosen=n - count if choices is not None else 0,
                 launchChosen=choices.launches if choices is not None else 0,
                 moveUpdates=int(accepted > 0 and choices is not None),
                 moveKl=move_kl.item(),
