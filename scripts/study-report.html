@@ -5359,8 +5359,9 @@ footer{margin:20px 3px;max-width:1030px}
     }
     if(p.review){
       const r=p.review,reason={kickoff:'kickoff',conceded:'goal conceded',giveaway:'lost possession',ownGoal:'own goal',unfamiliar:'unfamiliar deflection'}[r.lastKind];
-      box.append(el('p','Autonomous review · '+fmt(r.pending)+' queued · '+fmt(r.tried)+(r.tried===1?' retry':' retries')+
-        ' · '+fmt(r.improved)+' improved'+(reason?' · Latest focus · '+reason:''),'sub'));
+      box.append(el('p','Autonomous improved '+fmt(r.improved)+' of '+fmt(r.tried)+' retries'+
+        (r.paired?' · Instructor solved '+fmt(r.corrected)+' of '+fmt(r.paired)+' failed retries':'')+
+        ' · '+fmt(r.pending)+' queued'+(reason?' · Latest focus · '+reason:''),'sub'));
     }
   }
   function fullMatchDetails(box,p){
@@ -5390,9 +5391,35 @@ footer{margin:20px 3px;max-width:1030px}
     if(p.review){
       const r=p.review;
       box.append(el('h3','Autonomous review','separate'),
-        el('p',fmt(r.found)+' situations found · '+fmt(r.pending)+' queued · '+fmt(r.tried)+' retries · '+fmt(r.improved)+' improved'),
-        el('p','Norm revisits situations from his own games. A better retry is a practice result. Look for the improvement to carry over into new matches.','sub'));
+        el('p',fmt(r.found)+' situations found · '+fmt(r.pending)+' queued'+
+          (number(r.stalled)?' · '+fmt(r.stalled)+' stalled kickoffs':'')));
+      if(number(r.paired)){
+        aiTable(box,['Practice','Successful','Attempts'],[
+          ['Norm’s retries',fmt(r.improved),fmt(r.tried)],
+          ['Instructor alternatives',fmt(r.corrected),fmt(r.paired)]]);
+        box.append(el('p','The instructor replays selected misses from the same position. Successful alternatives provide examples. Only Norm’s own retries count as improvements.','sub'));
+      }else box.append(el('p','Norm improved '+fmt(r.improved)+' of '+fmt(r.tried)+' retries. Watch for those gains in new matches.','sub'));
     }
+  }
+  function retainedControls(box,r){
+    const kinds=r.byKind,source=r.bySource;
+    box.append(el('h3','Saved moves','separate'),
+      el('p',fmt(r.sequences)+' of '+fmt(r.capacity)+' open-play sequences saved'+
+        (number(r.launches)?' · '+fmt(r.launches)+' verified kickoffs':'')),
+      el('p','Autonomous '+fmt(source.autonomous??0)+' · Assisted '+fmt(source.assisted??0)+
+        ' · Instructor '+fmt(source.teacher??0),'sub'),
+      el('p','Saves '+fmt(kinds.save??0)+' · Shots '+fmt(kinds.shot??0)+' · Passes '+fmt(kinds.pass??0)+
+        ' · Control '+fmt(kinds.control??0)+' · Pressure '+fmt(kinds.pressure??0),'sub'));
+    if(r.offered){
+      box.append(el('p',(number(r.academy)?'Norm chose a proposed move on ':'Norm chose a saved move on ')+fmt(r.chosen)+' of '+fmt(r.offered)+
+        ' decisions with an option. He can change his mind on the next decision.'),
+        el('p',fmt(r.decisions)+' decisions tracked · '+fmt(r.runUps)+' on kickoff moves · '+fmt(r.openPlay)+
+          ' on saved open-play moves'+(number(r.academy)?' · '+fmt(r.academy)+' on Academy plans · '+
+          fmt(r.decisions-r.chosen)+' on direct controls':'')+' · '+fmt(r.interrupted)+' times he stopped a sequence early','sub'));
+    }
+    box.append(el('p',(r.sequences?'Coaching weight '+pc(r.strength,1):'Waiting for the first verified open-play example')+
+      ' · '+fmt(r.streak)+' of 4 consecutive checks passed'+(r.assessedAt?' · G'+fmt(r.assessedAt):''),'blue'),
+      el('p','Coaching fades as Norm matches Assisted in paired tests. He must concede no more goals, reach at least 85% of Assisted’s touches and record a goal, shot or save. A failed check restores coaching.','sub'));
   }
   function regulationSummary(m){
     const box=list('matchRegulation'),r=m.freedom?.regulation,live=m.active&&m.regulationMode;
@@ -5414,15 +5441,15 @@ footer{margin:20px 3px;max-width:1030px}
     }
     const t=a.totals,v=a.rivals,u=a.sources,s=a.selection,stats=el('dl',null,'pair');
     stats.append(desc('Updates',fmt(a.updates),null,'mint'),desc('Games',fmt(t.games)),desc('Decisions',fmt(t.decisions)));
-    box.append(stats,el('p','All eight controls come directly from the network. '+
-      (a.updates<a.coachingUpdates?'Example weight falls to zero after '+fmt(a.coachingUpdates)+' updates.':
-        'Further updates use simulation outcomes alone.')),
+    box.append(stats,el('p',a.retention?'Norm can adapt a saved move or choose all eight controls directly.':
+      'Norm practices all eight controls in simulation.'),
       el('p',fmt(t.goalsFor)+' scored · '+fmt(t.goalsAgainst)+' conceded · '+fmt(t.touches)+' touches · '+
         fmt(t.shots)+' shots · '+fmt(t.saves)+' saves','sub'));
     if(v)box.append(el('p','Opponents · '+fmt(v.self)+' self-play · '+fmt(v.protected)+' Protected · '+
       fmt(v.standard)+' Standard · '+fmt(v.Nexto)+' Nexto','sub'));
     if(u)box.append(el('p','Starts · '+fmt(u.varied)+' generated · '+fmt(u.replay)+' replay · '+
       fmt(u.lan)+' LAN · '+fmt(u.retry)+' retries · '+fmt(u.regulation??0)+' full games','sub'));
+    if(a.retention)retainedControls(box,a.retention);
     if(r){
       box.append(el('h3','Five-minute practice','separate'),
         el('p','Every '+fmt(r.interval)+' generations both learners play a full match from the same kickoff. Modes rotate through 1v1, 2v2 and 3v3. These results are training data.'),
@@ -5796,10 +5823,12 @@ footer{margin:20px 3px;max-width:1030px}
     check.append(el('p',r?title(r.skill)+' · '+fmt(r.passed)+' of '+fmt(r.checked)+' fresh starts passed ('+pc(r.passed,r.checked)+').':
       'Waiting for a fresh test of an Academy skill.'));
   }
-  function matchReplays(r){
+  function matchReplays(r,review){
     const panel=list('matchReplays');
     $('matchSource').textContent=r?.source||'Tactical examples from replay data';
-    $('matchUsage').textContent=r?'Counts include repeat samples. Archive counts include each pass through the files.':'Waiting for the replay sampler.';
+    $('matchUsage').textContent=(r?'Standard learns tactics from these samples. Counts include repeats.':'Waiting for the replay sampler.')+
+      (number(review?.replayStarts)?' Autonomous also practiced from '+fmt(review.replayStarts)+' replay positions and '+
+        fmt(review.lanStarts)+' LAN positions in simulation.':'');
     if(!r)return;
     const entries=[['available','Cached examples'],['used','Samples used'],['archiveUsed','From archive'],
       ['scanned','Replays scanned'],['accepted','Contributed'],['held','Held out'],['pro','Pro samples'],['ssl','SSL samples'],
@@ -5812,7 +5841,7 @@ footer{margin:20px 3px;max-width:1030px}
     $('matchDriverFold').hidden=!f;
     $('matchCoachFold').hidden=$('matchLearning').hidden;
     $('matchStrategyFold').hidden=$('matchPractice').hidden&&$('matchPressure').hidden;
-    $('matchIntro').textContent=f?.autonomous?'Autonomous chooses all eight controls. Assisted adjusts the protected driver’s inputs.':f?'Standard learns which play to make. The learner practices how to execute it.':
+    $('matchIntro').textContent=f?.autonomous?'Autonomous chooses how to drive. Assisted adjusts the protected driver’s inputs.':f?'Standard learns which play to make. The learner practices how to execute it.':
       'Norm learns when to use Academy skills in simulated matches.';
     $('matchCoachHint').textContent=m.demonstrations?fmt(m.demonstrations.accepted)+' verified examples · Full-speed tests':'Full-speed tests';
     $('matchStrategyHint').textContent=m.ladder?'Nexto tier '+fmt(m.ladder.tier)+' of '+fmt(m.ladder.tiers)+' · Planning and attack drills':'Planning and attack drills';
@@ -5839,7 +5868,9 @@ footer{margin:20px 3px;max-width:1030px}
     $('matchDriverHint').textContent=x?fmt(x.NextoExamples+x.standardExamples)+' examples · '+
       fmt(x.returnedTactics)+' tactics sent to Standard':'Button timing and practice sources';
     if(a)$('matchDriverHint').textContent=!a.ready?'Preparing the autonomous driver':
-      a.updates<a.coachingUpdates?'Example weight fading · '+fmt(a.coachingUpdates-a.updates)+' updates left':'Autonomous learns from outcomes alone';
+      a.retention?a.retention.sequences?fmt(a.retention.sequences)+' saved sequences · Coaching weight '+pc(a.retention.strength,1):
+        'Collecting verified open-play examples':
+      a.updates<a.coachingUpdates?'Example weight fading · '+fmt(a.coachingUpdates-a.updates)+' updates left':'Practice results and driver comparisons';
     $('matchResultsTitle').textContent=f.matchPlay?'Short tests':'Learner results';
     $('matchResultNote').textContent='Same starts for each driver. Short tests can swing on one goal.';
     function card(title,test,rolling){
@@ -5897,7 +5928,7 @@ footer{margin:20px 3px;max-width:1030px}
     matchForm(m);
     matchTests(m);
     matchSkills(m,lessons);
-    matchReplays(m.replays);
+    matchReplays(m.replays,m.freedom?.matchPlay?.review);
     matchOverview(m);
   }
   function showPractice(ai=practiceSnapshot?.practice,previous){

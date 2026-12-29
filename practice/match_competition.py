@@ -1,13 +1,15 @@
 """Continuous regulation lanes with bounded, outcome-triggered personal retries."""
 from concurrent.futures import wait
 from dataclasses import replace
+from random import Random
 
 import match_brain
 
 from match_exchange import Exercise
+from match_lan_experience import from_replay, recent
 from match_priorities import METRICS
 from match_rollout import MOTOR_HZ
-from match_self_review import Bank
+from match_self_review import Bank, verified_alternative
 
 TARGET = 85
 WINDOW = 18*MOTOR_HZ
@@ -66,6 +68,28 @@ def _exercise(start, source, rival, standard, actor):
     return Exercise(start, source, rival, fixed)
 
 
+def _position(home, generation, examples):
+    """Occasionally use the single short slot for a fresh on-policy play.
+
+    Only observed physics can be restored. Never take an action, result or
+    reward from the historical match. Favor higher-weight replay candidates.
+    """
+    seed = (1 << 134)+generation*4
+    if generation % 16:
+        if home is not None:
+            for i in range(3):
+                scene = recent(home, 1+(generation+i)%3, seed+i)
+                if scene is not None:
+                    return scene, "lan", "protected"
+    else:
+        rng = Random(seed)
+        for row in sorted(examples, key=lambda x: -rng.random()**(1./max(.01, x[2]))):
+            scene = from_replay(row[0])
+            if scene is not None:
+                return scene, "replay", "standard"
+    return None
+
+
 class Competition:
     """Only completed games and trained decision counts survive a trainer restart."""
     def __init__(self, independent, pool, generation):
@@ -77,6 +101,8 @@ class Competition:
             review=dict(pending=0, found=0, tried=0, improved=0)))
         if self.report["version"] != 1:
             raise ValueError("Incompatible match training history")
+        for key in ("stalled", "paired", "corrected", "lanStarts", "replayStarts"):
+            self.report["review"].setdefault(key, 0)
         self.report.setdefault("priorities", dict(version=1, started=generation, **dict.fromkeys(METRICS, 0)))
         self.clear()
 
@@ -85,10 +111,11 @@ class Competition:
         for name in DRIVERS:
             self.report[name]["liveGames"] = []
 
-    def start(self, home, standard, generation, nexto, heartbeat):
+    def start(self, home, standard, generation, nexto, heartbeat, *, examples=()):
         self.generation = generation
         self.home = home
         self.standard = standard
+        self.position = _position(home, generation, examples) if generation % 8 == 0 else None
         self.actors = dict(assisted=self.player.learner.export(),
                            autonomous=self.player.autonomy.learner.export())
         schedules = []
@@ -123,6 +150,7 @@ class Competition:
             self.jobs[slot] = self.pool.submit(slot, start, actor)
 
     def finish(self, submit, heartbeat):
+        self.player.autonomy.corrections = []
         pending = tuple(self.jobs.values())
         while wait(pending, timeout=5).not_done:
             heartbeat()
@@ -139,6 +167,7 @@ class Competition:
                 _check(game, spec)
                 _record_game(row, game)
                 if name == "autonomous":
+                    review["stalled"] += game["counts"].get("stalledKickoffs", 0)
                     if j == 0 and "observations" in game:
                         # This export produced the actions just collected, before learning.
                         match_brain.publish(self.home, self.actors[name], self.generation-1, game)
@@ -159,22 +188,53 @@ class Competition:
             # budget for the whole roster even if a retry ends in an early goal.
             room = row["fullDecisions"]*100//TARGET - row["decisions"]
             if room >= RETRY_SECONDS*MOTOR_HZ*3:
-                attempt = bank.take(self.generation)
-                if attempt is not None:
-                    scene, actor = attempt.scene, self.actors[name]
-                    exercise = _exercise(scene, "retry", attempt.rival, self.standard, actor)
-                    trial = submit(self.player.reference, actor, len(scene.cars)//2, scene.side,
-                                   exercise, (1 << 133)+self.generation*2+i, RETRY_SECONDS, True)
-                    result = trial.result()
-                    row["decisions"] += result["counts"]["decisions"]
-                    improved = bank.resolve(attempt, result, self.generation)
-                    if review is not None:
-                        review["tried"] += 1
-                        review["improved"] += int(improved)
-                        review["lastKind"] = attempt.kind
+                trial = self._practice(submit, name, i, review, heartbeat)
+                if trial is not None:
+                    row["decisions"] += trial.result()["counts"]["decisions"]
                     jobs.append(trial)
             if review is not None:
                 review["pending"] = len(bank)
             batches.append(jobs)
         self.jobs.clear()
         return batches
+
+    def _practice(self, submit, name, index, review, heartbeat):
+        bank, actor = self.banks[name], self.actors[name]
+        position = self.position if review is not None else None
+        if position is not None:
+            scene, source, rival = position
+        else:
+            attempt = bank.take(self.generation)
+            if attempt is None:
+                return None
+            scene, source, rival = attempt.scene, "retry", attempt.rival
+        exercise = _exercise(scene, source, rival, self.standard, actor)
+        seed = (1 << 133)+self.generation*2+index
+
+        def run(driver, field):
+            return submit(self.player.reference, driver, len(scene.cars)//2, scene.side,
+                          field, seed, RETRY_SECONDS, True)
+
+        trial = run(actor, exercise)
+        result = trial.result()
+        if position is not None:
+            review[source+"Starts"] += 1
+            return trial
+        improved = bank.resolve(attempt, result, self.generation)
+        if review is None:
+            return trial
+        review["tried"] += 1
+        review["improved"] += int(improved)
+        review["lastKind"] = attempt.kind
+        # Only the first failed attempt can request a demonstration. Do not
+        # substitute another rival when self-play uses a frozen direct policy.
+        if not improved and not attempt.tries and rival != "self" and not result["counts"].get("goalsFor"):
+            heartbeat()
+            alternative = run(None, replace(exercise, teacher=True)).result()
+            review["paired"] += 1
+            if verified_alternative(attempt.kind, alternative):
+                # The learner's failure stays in its own bank and its own PPO
+                # batch. A successful alternative only supplies fresh labels.
+                self.player.autonomy.corrections.append(alternative)
+                review["corrected"] += 1
+        return trial

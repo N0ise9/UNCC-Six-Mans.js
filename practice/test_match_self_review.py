@@ -9,8 +9,8 @@ from unittest import TestCase
 from arena import Controls
 from match_exchange import Exercise
 from match_free_play import play
-from match_openings import Challenger
-from match_self_review import Attempt, Bank, LIFETIME, LIMIT, MAX_TRIES, Review, Scene
+from match_openings import Challenger, Opening, WAIT
+from match_self_review import Attempt, Bank, LIFETIME, LIMIT, MAX_TRIES, Review, Scene, verified_alternative
 from simulation import Simulation, rs
 from test_match_direct_play import direct
 
@@ -26,6 +26,39 @@ def start(seed, side=0, mode=1, drill="midfield"):
 
 
 class SelfReview(TestCase):
+    def test_only_a_stalled_neutral_opening_queues_the_original_spawn_once(self):
+        sim = Simulation(48, 1)
+        sim.reset("kickoff")
+        board, counts, kickoffs = frames(sim), Counter(), Counter()
+        opening, review = Opening(board, 0, 0), Review(0, "self")
+        for tick in range(WAIT):
+            review.observe(sim, board, tick, tick == 0)
+            opening.step(tick, board, {}, kickoffs, lambda *row: None)
+            review.step(tick, board, counts, kickoffs)
+        self.assertEqual(kickoffs, Counter(games=1, neutral=1, stalled=1))
+        item, = review.finish()
+        self.assertEqual((item.kind, item.rival, item.scene.kickoff), ("kickoff", "self", True))
+        review.observe(sim, board, WAIT, True)
+        kickoffs.update(games=1, neutral=1)
+        review.step(WAIT, board, counts, kickoffs)
+        self.assertEqual(counts["stalledKickoffs"], 1)
+        self.assertFalse(review.finish())
+
+    def test_alternative_must_be_clean_active_and_have_labels(self):
+        game = dict(counts=dict(saves=1, openTouches=1), examples=[["frame"]])
+        self.assertTrue(verified_alternative("conceded", game))
+        for labels in ([], [[]]):
+            self.assertFalse(verified_alternative("conceded", dict(game, examples=labels)))
+        for disqualifier in ("goalsAgainst", "ownGoalTouches", "giveaways"):
+            counts = dict(game["counts"], **{disqualifier: 1})
+            self.assertFalse(verified_alternative("conceded", dict(game, counts=counts)))
+        self.assertFalse(verified_alternative("conceded", dict(game, counts=dict(openTouches=1))))
+        self.assertFalse(verified_alternative("conceded", dict(game, counts=dict(goalsFor=1))))
+        game.update(counts=dict(touches=1), kickoffs=dict(games=1, wins=1, unanswered=1))
+        self.assertFalse(verified_alternative("kickoff", game))
+        game["kickoffs"]["unanswered"] = 0
+        self.assertTrue(verified_alternative("kickoff", game))
+
     def test_delayed_turnover_rewinds_before_contact_across_chunks(self):
         sim = Simulation(321, 2)
         sim.reset("midfield")

@@ -96,6 +96,8 @@ class Results(TestCase):
         self.assertEqual((near[0], far[0]), (1, 1))
         self.assertLess(far[1], near[1])
         self.assertLess(near[1], assess(500, 0)[1])
+        self.assertLess(assess(4608, CONTEST+1)[1], assess(2500, CONTEST+1)[1])
+        self.assertEqual(assess(5200, CONTEST+1)[1], assess(6500, CONTEST+1)[1])
 
     def test_controlled_back_pass_beats_territory_and_stall_is_bounded(self):
         frames = spawn()
@@ -107,14 +109,14 @@ class Results(TestCase):
         for tick in range(WAIT):
             done = opening.step(50+tick, frames, {}, counts, lambda i, t, r: amounts.append(r))
             self.assertEqual(done, tick == WAIT-1)
-        self.assertEqual(counts, Counter(games=1, neutral=1))
+        self.assertEqual(counts, Counter(games=1, neutral=1, stalled=1))
         self.assertEqual(amounts, [-.25])
 
     def test_held_out_physics_cannot_supply_training_samples(self):
         actor = policy.Direct(zeros(policy.SHAPES))
         with patch("match_opponents.opponent", return_value=lambda f, fresh: [Controls()]):
             result = play(Path(), None, actor, 1, 1, "kickoff", 22, 6, False, kickoff_test=True)
-        self.assertEqual(result["kickoffs"], Counter(games=1, neutral=1))
+        self.assertEqual(result["kickoffs"], Counter(games=1, neutral=1, stalled=1))
         self.assertEqual(result["counts"]["decisions"], WAIT)
         self.assertEqual(result["paths"], [])
         for start, seconds, train in (("midfield", 6, False), ("kickoff", 1, False), ("kickoff", 6, True)):

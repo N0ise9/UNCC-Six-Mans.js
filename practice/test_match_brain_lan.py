@@ -145,9 +145,9 @@ class LanBrainTests(TestCase):
         threads = []
         real = match_brain.decision
 
-        def capture(*args):
+        def capture(*args, **kwargs):
             threads.append(get_ident())
-            return real(*args)
+            return real(*args, **kwargs)
 
         self.marker.touch()
         self.refresh()

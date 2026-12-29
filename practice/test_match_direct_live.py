@@ -15,7 +15,9 @@ from lan_teams import Teams
 from match_controls import FILE, lineup, publish_controls
 from match_freedom import Direct, SHAPES, sample
 import match_live
+from match_moves import Moves, SHAPES as MOVE_SHAPES, STATE, STEPS
 from match_policy import BASE_WIDTH, N, WIDTH
+from match_retention import LENGTH
 from match_rotation import SIGNALS
 from simulation import Simulation
 from test_bot import packet
@@ -23,6 +25,17 @@ from test_bot import packet
 
 def zeros(shapes):
     return tuple(np.zeros(s, np.float32) for s in shapes)
+
+
+def library(count):
+    launches, starts, actions = zeros(((5, STEPS, 8), (count, STATE), (count, LENGTH, 8)))
+    launches[:, 0, 0] = .375
+    launches[:, 0, 6] = 1.
+    starts[:, 0] = np.arange(count)
+    actions[:, :, 1] = -.25
+    network = zeros(MOVE_SHAPES)
+    network[-1][-1] = .5
+    return Moves(launches, starts, actions, network)
 
 
 class AutonomousLAN(unittest.TestCase):
@@ -60,6 +73,7 @@ class AutonomousLAN(unittest.TestCase):
         gen, reference, actor, mode, updates, base = self.load("learner")
         self.assertEqual((gen, mode, updates, base), (222, "learner", 12, 115))
         self.assertIsInstance(actor, Direct)
+        self.assertIsNone(actor.moves)
         self.assertFalse(any(w.flags.writeable for w in (*actor.weights, *reference)))
         self.assertEqual(reference[0][0, 0], 1.)
         for name, expected, marker in (("protected", 115, 1.), ("standard", 222, 0.)):
@@ -71,6 +85,56 @@ class AutonomousLAN(unittest.TestCase):
         self.assertIsInstance(actor, tuple)
         self.assertEqual(updates, 97)
         self.assertFalse(any(w.flags.writeable for w in actor))
+
+    def test_motion_selector_and_precise_controls_reach_the_live_driver_together(self):
+        for count in (0, 3):
+            original = library(count)
+            publish_controls(self.folder, self.report, self.reference, Direct(self.actor, original))
+            with np.load(self.folder/FILE, allow_pickle=False) as saved:
+                self.assertEqual(saved["header"].tolist(), [3, 222, 115, 12, 4, 1945, 1, count])
+                self.assertEqual(len(saved.files), 1+len(self.reference)+len(self.actor)+7)
+            gen, reference, actor, mode, updates, base = self.load("learner")
+            self.assertEqual((gen, mode, updates, base), (222, "learner", 12, 115))
+            self.assertIsInstance(actor.moves, Moves)
+            for src, dst in zip(original.arrays(), actor.moves.arrays(), strict=True):
+                np.testing.assert_array_equal(src, dst)
+                self.assertFalse(dst.flags.writeable)
+            self.assertIsNone(self.load("protected")[2])
+            self.assertIsNone(self.load("standard")[2])
+            sim = Simulation(22, 1)
+            sim.reset("kickoff")
+            driver = match_live.Driver(match_live.Session(self.home))
+            self.assertEqual(driver.step(sim.neural_frame(0)), Controls(.375, boost=True))
+            self.assertTrue(driver.direct.move.taken)
+
+    def test_invalid_moves_never_publish_or_silently_fall_back_to_raw_actor(self):
+        moves = library(2)
+        actor = Direct(self.actor, moves)
+        publish_controls(self.folder, self.report, self.reference, actor)
+        file = self.folder/FILE
+        with np.load(file, allow_pickle=False) as saved:
+            data = dict(saved)
+        moves.actions.flags.writeable = True
+        moves.actions[0, 0, 6] = .25
+        with self.assertRaises(ValueError):
+            publish_controls(self.folder, self.report, self.reference, actor)
+        self.assertIsInstance(self.load("learner")[2].moves, Moves)
+        offset = len(self.reference)+len(self.actor)
+        for i in range(7):
+            name = f"arr_{offset+i}"
+            bad = data[name].copy()
+            bad.flat[0] = np.nan
+            np.savez(file, **{**data, name: bad})
+            self.assertEqual(self.load("learner")[3], "standard")
+        header = data["header"].copy()
+        header[-1] += 1
+        for invalid in ({"header": header}, {"header": np.array([2, 222, 115, 12, 4, 1945, 1])},
+                        {f"arr_{offset+2}": moves.actions}, {f"arr_{offset+1}": moves.starts[:1]}):
+            np.savez(file, **{**data, **invalid})
+            self.assertEqual(self.load("learner")[3], "standard")
+        data.pop(f"arr_{offset+6}")
+        np.savez(file, **data)
+        self.assertEqual(self.load("learner")[3], "standard")
 
     def test_invalid_or_stale_files_never_reinterpret_an_actor(self):
         file = self.folder/FILE

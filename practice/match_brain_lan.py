@@ -65,16 +65,16 @@ class LanBrain:
         size = 1+len(frame.others)
         return size in (2, 4, 6) and sum(c.team != frame.me.team for c in frame.others) == size//2
 
-    def offer(self, play, weights, generation, frame, observation, command):
+    def offer(self, play, weights, generation, frame, observation, command, move=None):
         self.seat, self.last, self.tick = frame.me.id, monotonic(), _window(frame)
         captured = time_ns()//1_000_000
         try:
             self.pending = self.writer.submit(
-                self._publish, self.last, captured, self.tick, play, weights, generation, frame, observation, command)
+                self._publish, self.last, captured, self.tick, play, weights, generation, frame, observation, command, move)
         except RuntimeError:
             pass  # The writer may have shut down between packets.
 
-    def _publish(self, at, captured, tick, play, weights, generation, frame, observation, command):
+    def _publish(self, at, captured, tick, play, weights, generation, frame, observation, command, move=None):
         now = monotonic()
         if now >= self.until or now-at >= 1.:
             return
@@ -84,7 +84,7 @@ class LanBrain:
             # kickoff changes. The token and game IDs never leave this process.
             if self.play is not play or not 0 < tick-self.previous <= 15:
                 self.history.clear()
-            row = decision(weights, observation, frame, command, tick)
+            row = decision(weights, observation, frame, command, tick, move=move)
             self.play, self.previous = play, tick
             self.history.append(row)
             payload = snapshot("lan", weights, generation, "LAN", frame.me.team,

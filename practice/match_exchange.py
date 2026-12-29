@@ -20,6 +20,7 @@ class Exercise:
     weights: object = None
     bootstrap: bool = False
     monitor: bool = False
+    teacher: bool = False
 
 
 def values(cmd):

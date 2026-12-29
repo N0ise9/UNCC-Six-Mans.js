@@ -9,10 +9,12 @@ from zipfile import BadZipFile
 import numpy as np
 
 from match_freedom import Direct, SHAPES
+from match_moves import Moves, SHAPES as MOVE_SHAPES
 from policy import publish_checkpoint
 
 MODES = ("learner", "protected", "standard")
 FILE = "controls.npz"
+MOVE_ARRAYS = 3+len(MOVE_SHAPES)  # launches, matching states, commands and selector
 
 
 def selection(folder):
@@ -29,6 +31,11 @@ def _validate(actor):
         raise ValueError("Invalid independent control weights")
 
 
+def _moves(arrays):
+    launches, starts, actions, *network = arrays
+    return Moves(launches, starts, actions, tuple(network))
+
+
 def publish_controls(folder, report, reference, actor):
     from match_live import _validate as check_reference
     check_reference(reference)
@@ -37,12 +44,19 @@ def publish_controls(folder, report, reference, actor):
     _validate(arrays)
     r, academy = report["freedom"], report["academy"]
     updates = r["autonomous"]["updates"] if autonomous else r["updates"]
-    # Both policies have the same six shapes. Keep the original v1 file
-    # for residual control. Only an explicit v2 tag can select absolute
-    # controls, and an older reader will safely reject the new file.
+    # The base actors use identical shapes. Only explicit v2/v3 tags can
+    # select absolute controls. Older readers safely reject the entire v3
+    # bundle instead of loading a driver without its learned selector.
     metadata = (report["generation"], r["foundationGeneration"], updates,
                 academy["run"], academy["generation"])
-    header = np.array((2, *metadata, 1) if autonomous else (1, *metadata), np.int64)
+    if autonomous and actor.moves is not None:
+        if not isinstance(actor.moves, Moves):
+            raise ValueError("Invalid movement library")
+        moves = _moves(actor.moves.arrays())
+        arrays = (*arrays, *moves.arrays())
+        header = np.array((3, *metadata, 1, len(moves.starts)), np.int64)
+    else:
+        header = np.array((2, *metadata, 1) if autonomous else (1, *metadata), np.int64)
     # Do not mix two generations or copy optimizer states into LAN play.
     handle = tempfile.NamedTemporaryFile(dir=folder, delete=False)
     temp = Path(handle.name)
@@ -72,26 +86,31 @@ def lineup(home, generation, standard, *, mode=None):
             header = saved["header"]
             if header.dtype != np.int64:
                 return default
-            autonomous = header.shape == (7,) and header[0] == 2 and header[6] == 1
+            guided = header.shape == (8,) and header[0] == 3 and header[6] == 1
+            autonomous = guided or (header.shape == (7,) and header[0] == 2 and header[6] == 1)
             residual = header.shape == (6,) and header[0] == 1
+            end = len(REFERENCE)+len(SHAPES)
             if (not (autonomous or residual)
                     or header[1] != generation or not 0 <= header[2] <= generation
                     or not 0 <= header[3] <= generation-header[2]
-                    or len(saved.files) != len(REFERENCE)+len(SHAPES)+1):
+                    or len(saved.files) != end+1+(MOVE_ARRAYS if guided else 0)):
                 return default
             foundation, updates = map(int, header[2:4])
             motors = Skills(home/"academy", export=folder/"skills").rows
             if header[4] != motors["run"][0] or header[5] != motors["generation"][-1]:
                 return default
             arrays = tuple(saved[f"arr_{i}"] for i in range(len(saved.files)-1))
-        reference, actor = arrays[:len(REFERENCE)], arrays[len(REFERENCE):]
+        reference, actor = arrays[:len(REFERENCE)], arrays[len(REFERENCE):end]
         check_reference(reference)
         for w in arrays:
             w.flags.writeable = False
         if mode == "protected":
             return foundation, reference, None, mode, 0, foundation
         _validate(actor)
-        return generation, reference, Direct(actor) if autonomous else actor, mode, updates, foundation
+        moves = _moves(arrays[end:]) if guided else None
+        if moves is not None and len(moves.starts) != header[7]:
+            return default
+        return generation, reference, Direct(actor, moves) if autonomous else actor, mode, updates, foundation
     except (OSError, ValueError, KeyError, TypeError, IndexError, BadZipFile, EOFError):
         # A missing or incomplete optional export mustn't strand the roster.
         return default

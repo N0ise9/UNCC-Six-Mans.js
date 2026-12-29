@@ -1729,12 +1729,18 @@ async function verify(firstVisit, skills) {
     const games = { games: 5, wins: 2, draws: 1, losses: 2, goalsFor: 8, goalsAgainst: 7,
       decisions: 60000, fullDecisions: 51000, opponents: { self: 2, protected: 1, standard: 1, Nexto: 1 },
       liveGames: [regulationLive], nexto: nextoFull, last: { ...fullGame, mode: 1, side: 1, rival: "standard" } };
+    window.matchLesson.freedom.autonomous.retention = {
+      sequences: 4, capacity: 64, labels: 32, accepted: 7, bySource: { autonomous: 1, assisted: 1, teacher: 2 },
+      byKind: { save: 3, pass: 1 }, strength: .5, streak: 2, assessedAt: 96, launches: 5,
+      offered: 560, chosen: 250, runUps: 220, openPlay: 5, academy: 25, interrupted: 6, decisions: 1200,
+    };
     window.matchLesson.freedom.matchPlay = { version: 1, started: 92, target: 85, assisted: games,
       priorities: { version: 1, started: 94, decisions: 12000, goalsFor: 4, goalsAgainst: 3,
         saves: 6, assists: 1, ourPossessions: 38, theirPossessions: 27, denials: 12, shots: 7 },
       autonomous: { ...games, fullDecisions: 54000, liveGames: [regulationLive,
         { ...regulationLive, mode: 2, side: 1, goalsAgainst: 2, rival: "self", remaining: 0, overtime: true }] },
-      review: { pending: 2, found: 3, tried: 4, improved: 1, lastKind: "giveaway" } };
+      review: { pending: 2, found: 3, tried: 4, improved: 1, lastKind: "giveaway",
+        paired: 3, corrected: 2, replayStarts: 7, lanStarts: 6, stalled: 3 } };
     window.fastRevision++;
     byId("refresh").click();
     await until(() => shown("matchFull"), "Full matches did not replace the old schedule");
@@ -1748,14 +1754,25 @@ async function verify(firstVisit, skills) {
       "12,000 decisions in full matches, including games in progress", "Conceded 3 · Saves 6",
       "Denials 12 · Possessions 38 vs 27", "Goals 4 · Assists 1 · Shots 7"].every(s => freedom.textContent.includes(s)),
       "Autonomous full-match results missing or mixed into the live scoreboard");
+    check(board.textContent.includes("Autonomous improved 1 of 4 retries") &&
+      board.textContent.includes("Instructor solved 2 of 3 failed retries") &&
+      byId("matchDriverHint").textContent.includes("4 saved sequences · Coaching weight 50%") &&
+      ["5 verified kickoffs", "Autonomous 1 · Assisted 1 · Instructor 2", "250 of 560 decisions", "25 on Academy plans", "950 on direct controls",
+        "2 of 4 consecutive checks", "3 stalled kickoffs", "Instructor alternatives23"].every(s => freedom.textContent.includes(s)) &&
+      byId("matchUsage").textContent.includes("7 replay positions and 6 LAN positions"),
+      "Instructor alternatives, actual retries or replay practice mixed up");
     layout();
     delete window.matchLesson.freedom.matchPlay.priorities;
+    delete window.matchLesson.freedom.matchPlay.review;
+    delete window.matchLesson.freedom.autonomous.retention;
     window.matchLesson.phase = "paused";
     window.fastRevision++;
     byId("refresh").click();
     await until(() => !board.querySelector(".scoreline") && board.textContent.includes("Last 1v1 vs Standard"),
       "Stale game clocks shown while paused");
     check(!freedom.textContent.includes("Autonomous priorities"), "Stale priorities shown without measurements");
+    check(!board.textContent.includes("Instructor") && !freedom.textContent.includes("Saved moves") &&
+      !byId("matchUsage").textContent.includes("LAN positions"), "Stale coaching details");
     window.matchLesson.phase = previousPhase;
     delete window.matchLesson.freedom.matchPlay;
     delete window.matchLesson.freedom.kickoffs;

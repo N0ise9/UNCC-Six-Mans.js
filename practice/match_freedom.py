@@ -36,6 +36,7 @@ MAX_PRIME = 8192
 class Direct:
     """An absolute-control actor. A plain tuple still denotes a residual actor."""
     weights: tuple[np.ndarray, ...]
+    moves: object = None
 
 
 class _DirectRecord(NamedTuple):
@@ -136,13 +137,19 @@ class Path(list):
     next_value = 0.
 
 
-def _batch(paths, gamma=.992, lam=.993, *, direct=None):
+def _batch(paths, gamma=.992, lam=.993, *, direct=None, choices=None):
     """Per-seat generalized advantage estimates, cut at every terminal."""
+    from match_moves import Record
     rows = []
     for path in paths:
         following = getattr(path, "next_value", 0.)
         trace = 0.
         for record, reward, done in reversed(path):
+            if isinstance(record, Record):
+                if choices is None:
+                    raise ValueError("Movement records require a branch-aware optimizer")
+                choices.append((len(rows), record.move))
+                record = record.raw
             if direct is not None and isinstance(record, _DirectRecord) != direct:
                 raise ValueError("Incompatible raw control trajectory")
             x, action, output = record
@@ -302,9 +309,15 @@ class Learner:
         from torch.nn import functional as F
         from torch.distributions import kl_divergence
 
-        rows = _batch(paths, direct=self._direct)
+        from match_moves import Batch
+        choices = []
+        rows = _batch(paths, direct=self._direct, choices=choices)
         x, action, old, adv, targets = (torch.as_tensor(a, device=self.bias.device) for a in rows)
         adv = (adv-adv.mean())/adv.std(unbiased=False).clamp_min(.03)
+        strategy = getattr(self, "strategy", None)
+        if choices and strategy is None:
+            raise ValueError("Movement policy missing for collected choices")
+        moves = Batch(strategy, choices, len(x), x.device) if choices else None
         previous = self._distribution(old)
         examples = _lesson_batch(lessons, direct=self._direct)
         batch = x
@@ -318,8 +331,9 @@ class Learner:
         opening = np.flatnonzero((rows[0][:, 13] == 1.) & (rows[0][:, 26] == 0.))
         opening = torch.as_tensor(opening, device=x.device, dtype=torch.long)
 
-        def likelihood(dist):
-            return dist[0].log_prob(action[:, :5]).sum(1) + dist[1].log_prob(action[:, 5:]).sum(1)
+        def likelihood(dist, *, old=False):
+            raw = dist[0].log_prob(action[:, :5]).sum(1) + dist[1].log_prob(action[:, 5:]).sum(1)
+            return moves.likelihood(raw, old) if moves else raw
 
         def divergence(before, output):
             dist = self._distribution(output)
@@ -327,12 +341,16 @@ class Learner:
 
         def within_budget(output):
             shifts = divergence(previous, output[:n])
+            if moves:
+                shifts = moves.divergence(shifts)
             kl = shifts.mean()
             if opening.numel():
                 kl = torch.maximum(kl, shifts.index_select(0, opening).mean())
             if lesson_count:
                 # Never let one source dilute the other's trust region.
                 kl = torch.maximum(kl, divergence(lesson_prior, output[n:]).mean())
+            if moves:
+                kl = torch.maximum(kl, shifts.index_select(0, moves.indices).mean())
             return kl.item() <= MAX_KL
 
         def imitation(output):
@@ -345,10 +363,11 @@ class Learner:
             ratio = (likelihood(dist)-old_log).clamp(-16., 16.).exp()
             policy = -torch.minimum(ratio*adv, ratio.clamp(.82, 1.18)*adv).mean()
             critic = F.smooth_l1_loss(output[:, -1], targets)
-            entropy = sum(d.entropy().sum(1) for d in dist).mean()
+            entropies = sum(d.entropy().sum(1) for d in dist)
+            entropy = moves.entropy(entropies) if moves else entropies.mean()
             return policy, critic, entropy, ratio
 
-        old_log = likelihood(previous)
+        old_log = likelihood(previous, old=True)
         with torch.no_grad():
             initial = self.model(batch)
             if lesson_count:
@@ -356,6 +375,10 @@ class Learner:
             if not within_budget(initial):
                 raise ValueError("Raw action batch is stale or invalid")
         params = tuple(self.model.parameters())
+        optimizers = [self.optimizer]
+        if moves:
+            params += tuple(strategy.model.parameters())
+            optimizers.append(strategy.optimizer)
         for _ in range(4):
             output = self.model(batch)
             policy, critic, entropy, _ = objectives(output[:n])
@@ -364,7 +387,8 @@ class Learner:
                 # Clipped means/logits bound this term even for opposing
                 # commands. Ramp it in when evidence is sparse.
                 loss = loss + strength*.05*min(1., lesson_count/8.)*imitation(output)
-            self.optimizer.zero_grad(set_to_none=True)
+            for optimizer in optimizers:
+                optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(params, .75, error_if_nonfinite=True)
             # Bound the actual change in the joint distribution. If a step
@@ -372,8 +396,9 @@ class Learner:
             # any extra moments. Never train another epoch past the limit.
             with torch.no_grad():
                 before = [p.clone() for p in params]
-                moments = deepcopy(self.optimizer.state_dict())
-                self.optimizer.step()
+                moments = [deepcopy(opt.state_dict()) for opt in optimizers]
+                for optimizer in optimizers:
+                    optimizer.step()
                 for attempt in range(9):
                     if within_budget(self.model(batch)):
                         break
@@ -382,7 +407,8 @@ class Learner:
                 else:
                     for p, prior in zip(params, before):
                         p.copy_(prior)
-                    self.optimizer.load_state_dict(moments)
+                    for optimizer, state in zip(optimizers, moments):
+                        optimizer.load_state_dict(state)
                 if attempt:
                     break
 
@@ -392,6 +418,8 @@ class Learner:
             metrics = dict(decisions=len(x), policyLoss=policy.item(), valueLoss=critic.item(),
                            entropy=entropy.item(), clipPct=100.*((ratio-1.).abs() > .18).float().mean().item(),
                            lessonSamples=lesson_count, lessonLoss=imitation(output).item())
+        if moves:
+            metrics.update(moves.metrics)
         if not all(isfinite(v) for v in metrics.values()):
             raise ValueError("Non-finite raw policy statistics")
         self.steps += 1
@@ -399,12 +427,13 @@ class Learner:
 
 
 class DirectLearner(Learner):
-    """Drive all eight controls without a reference motor or a proposal."""
+    """Learn all eight controls and optionally select and adjust proposed moves."""
     _version = 2
     _direct = True
 
     def __init__(self, device, state=None):
         super().__init__(device, state)
+        self.strategy = self.launches = self.memory = None
         self._fresh = state is None
         if self._fresh:
             import torch
@@ -412,7 +441,8 @@ class DirectLearner(Learner):
                 self.model[-1].bias[0] = .9  # initial throttle ~.79
 
     def export(self):
-        return Direct(super().export())
+        moves = self.strategy.export(self.launches, self.memory) if self.strategy is not None else None
+        return Direct(super().export(), moves)
 
     def update(self, paths, *, lessons=(), imitation=1.):
         if (not isinstance(imitation, Real) or isinstance(imitation, bool)

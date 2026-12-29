@@ -5,12 +5,14 @@ from copy import deepcopy
 import pickle
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from match_competition import Competition, RIVALS, TARGET, _check, _record_game, _row
 from match_freedom import INPUTS, OUTPUTS, Path, _batch
+from match_self_review import Attempt, Scene
+from simulation import Simulation
 
 
 def ready(game):
@@ -61,6 +63,123 @@ def trainer(report=None):
 
 
 class Games(TestCase):
+    def test_real_retake_can_supply_a_verified_shot_but_no_teacher_trajectory(self):
+        from math import pi
+        from pathlib import Path as Folder
+        from arena import Controls
+        from match_free_play import play
+        from match_freedom import Direct, SHAPES
+        from match_live import SHAPES as REFERENCE
+        from match_retention import Retention
+        from simulation import rs
+        from test_match_free_play import zeros
+        from test_match_kickoff import motor
+
+        sim = Simulation(1, 1)
+        sim.reset("midfield")
+        sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(0, 4020, 93)))
+        sim._cars[0].set_state(rs.CarState(pos=rs.Vec(0, 3250, 17), vel=rs.Vec(0, 560, 0),
+                                          rot_mat=rs.Angle(yaw=pi/2).as_rot_mat(), boost=90))
+        sim._cars[1].set_state(rs.CarState(pos=rs.Vec(2500, -1530, 17)))
+        sim._observe()
+        scene = Scene.capture(sim, sim.neural_frame(0, 155))
+        # The learner reverses away from a chance. Only the alternative
+        # approaches the ball, makes contact and scores from this state.
+        actor = Direct(zeros(SHAPES))
+        actor.weights[-1][0] = -5.
+        actor.weights[-1][10:13] = -25.
+        player = trainer()
+        player.autonomy.learner.export = lambda: actor
+        player.reference = zeros(REFERENCE)
+        league = Competition(player, Fields(), 90)
+        league.banks["autonomous"].add([Attempt("giveaway", scene, "Nexto")], 90)
+        league.start(None, object(), 91, True, lambda: None)
+        with (patch("match_opponents.opponent", return_value=lambda f, fresh: [Controls()]),
+              patch("match_skills.Skills", side_effect=[motor()])):
+            _, batch = league.finish(lambda *args: ready(play(Folder(), *args)), lambda: None)
+        trial = batch[-1].result()
+        self.assertEqual(trial["counts"]["touches"], 0)
+        self.assertEqual(len(trial["paths"][0]), 120)
+        teacher, = player.autonomy.corrections
+        self.assertEqual(teacher["paths"], [])
+        self.assertEqual((teacher["counts"]["shots"], teacher["counts"]["goalsFor"]), (1, 1))
+        np.testing.assert_array_equal(teacher["examples"][0][0][0], trial["paths"][0][0][0].x)
+        self.assertGreater(Retention().collect([teacher], direct=True), 0)
+        self.assertEqual(league.report["review"]["improved"], 0)
+        self.assertEqual(len(league.banks["autonomous"]), 1)
+
+    def test_teacher_alternative_never_earns_learner_credit_or_replaces_the_retry(self):
+        for rival in RIVALS:
+            sim = Simulation(75, 2)
+            sim.reset("midfield")
+            scene = Scene.capture(sim, sim.neural_frame(1))
+            league = Competition(trainer(), Fields(), 90)
+            bank = league.banks["autonomous"]
+            bank.add([Attempt("conceded", scene, rival)], 90)
+            loss = dict(counts=dict(decisions=240, goalsAgainst=1))
+            alternative = dict(counts=dict(decisions=240, saves=1, openTouches=1), examples=[["label"]])
+            calls = []
+            def retry(reference, actor, mode, side, exercise, seed, seconds, train):
+                self.assertEqual((mode, side, seconds, train), (2, 1, 8, True))
+                self.assertEqual((exercise.source, exercise.rival), ("retry", rival))
+                self.assertIs(exercise.start, scene)
+                calls.append((seed, exercise.weights, actor))
+                if exercise.teacher:
+                    self.assertIsNone(actor)
+                    return ready(alternative)
+                self.assertIs(actor, league.actors["autonomous"])
+                return ready(loss)
+            league.start(None, object(), 91, True, lambda: None)
+            _, batch = league.finish(retry, lambda: None)
+            self.assertEqual(len(batch), 3)
+            self.assertIs(batch[-1].result(), loss)
+            review = league.report["review"]
+            row = league.report["autonomous"]
+            self.assertEqual(row["decisions"]-row["fullDecisions"], 240)
+            self.assertEqual((review["tried"], review["improved"], review["pending"]), (1, 0, 1))
+            if rival != "self":
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0][:2], calls[1][:2])
+                self.assertEqual((review["paired"], review["corrected"]), (1, 1))
+                self.assertEqual(league.player.autonomy.corrections, [alternative])
+            else:
+                self.assertEqual(len(calls), 1)
+                self.assertEqual((review["paired"], review["corrected"]), (0, 0))
+                self.assertFalse(league.player.autonomy.corrections)
+            calls.clear()
+            league.start(None, object(), 92, True, lambda: None)
+            league.finish(retry, lambda: None)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(review["tried"], 2)
+            self.assertFalse(league.player.autonomy.corrections)
+
+    def test_observed_replay_and_lan_starts_use_one_short_on_policy_slot_only(self):
+        sim = Simulation(12, 1)
+        sim.reset("midfield")
+        frame = sim.neural_frame(1)
+        for generation, source, rival in ((16, "replay", "standard"), (24, "lan", "protected")):
+            league = Competition(trainer(), Fields(), generation-1)
+            bank = league.banks["autonomous"]
+            bank.add([Attempt("conceded", Scene.capture(sim, frame))], generation)
+            observed = SimpleNamespace(cars=range(2), side=1)
+            def fresh(reference, actor, mode, side, exercise, seed, seconds, train):
+                self.assertEqual((mode, side, seconds, train), (1, 1, 8, True))
+                self.assertEqual((exercise.source, exercise.rival), (source, rival))
+                self.assertIs(exercise.start, observed)
+                self.assertIs(actor, league.actors["autonomous"])
+                self.assertFalse(exercise.teacher)
+                return ready(dict(counts=dict(decisions=120)))
+            with (patch("match_competition.from_replay", return_value=observed) as replay,
+                  patch("match_competition.recent", return_value=observed) as lan):
+                league.start(object(), object(), generation, True, lambda: None, examples=[(frame, None, 1.)])
+                _, batch = league.finish(fresh, lambda: None)
+            self.assertEqual((replay.call_count, lan.call_count), (1, 0) if source == "replay" else (0, 1))
+            self.assertEqual(len(batch), 3)
+            row, review = league.report["autonomous"], league.report["review"]
+            self.assertEqual((review[source+"Starts"], review["tried"], review["pending"]), (1, 0, 1))
+            self.assertEqual(row["decisions"]-row["fullDecisions"], 120)
+            self.assertGreaterEqual(100*row["fullDecisions"], TARGET*row["decisions"])
+
     def test_full_rotation_and_no_mandatory_clips(self):
         pool = Fields()
         league = Competition(trainer(), pool, 100)

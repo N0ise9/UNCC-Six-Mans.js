@@ -14,7 +14,7 @@ from neural_kickoff import spawn_role
 SETTLE = round(1.2*MOTOR_HZ)
 CONTEST = round(.15*CONTROL_HZ)
 WAIT = 4*MOTOR_HZ
-METRICS = ("games", "wins", "neutral", "losses", "first", "unanswered")
+METRICS = ("games", "wins", "neutral", "losses", "first", "unanswered", "stalled")
 
 
 def advantage(frames, side):
@@ -82,7 +82,7 @@ class Opening:
                 if tick-self.start+1 < WAIT:
                     return False
                 # Both teams stalled. No repeat payment for a stationary ball.
-                counts.update(games=1, neutral=1)
+                counts.update(games=1, neutral=1, stalled=1)
                 credit(self.taker, tick, -.25)
                 return True
             self.impact = tick
@@ -106,6 +106,8 @@ class Opening:
             weight = .45 if i == self.taker else .12
             reward = weight*value
             if i == self.taker and missed and value <= 0.:
-                reward -= .05 + .20*min(1., self.gap/2000.)
+                # Keep fine differences near the ball and some slope all
+                # the way back to the deepest spawn. Cap the cost at .25.
+                reward -= .05 + .15*min(1., self.gap/2000.) + .05*min(1., self.gap/5000.)
             credit(i, self.impact, reward)
         return True

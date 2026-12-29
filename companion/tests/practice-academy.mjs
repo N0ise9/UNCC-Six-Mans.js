@@ -1118,6 +1118,26 @@ test("full-game practice keeps current scores separate from completed matches an
   assert.equal(altered({ nexto: { ...nexto, games: 2, draws: 1 } }).nexto, undefined);
   assert.equal(read({ review: { ...review, lastKind: "private" } }).matchPlay.review.lastKind, undefined);
   assert.equal(read({ review: { ...review, improved: 6 } }).matchPlay.review, undefined);
+  const coaching = { ...review, paired: 3, corrected: 1, replayStarts: 4, lanStarts: 2, stalled: 6 };
+  assert.deepEqual(read({ review: { ...coaching, scene: "private" } }).matchPlay.review, coaching);
+  for (const change of [{ paired: 4 }, { corrected: 4 }, { corrected: -1 }])
+    assert.equal(read({ review: { ...coaching, ...change } }).matchPlay.review.paired, undefined);
+  assert.equal(read({ review: { ...coaching, replayStarts: 2800 } }).matchPlay.review.lanStarts, undefined);
+  assert.equal(read({ review: { ...coaching, stalled: -1 } }).matchPlay.review.stalled, undefined);
+
+  const retention = { sequences: 3, capacity: 64, labels: 24, accepted: 4, streak: 1, assessedAt: 195, strength: .75,
+    byKind: { save: 2, pass: 1 }, bySource: { autonomous: 1, teacher: 2 }, launches: 5,
+    offered: 160, chosen: 107, decisions: 18000, runUps: 100, openPlay: 7, interrupted: 2 };
+  const retained = patch => read({}, { autonomous: { ...autonomous, retention: { ...retention, ...patch } } })
+    .autonomous.retention;
+  assert.deepEqual(retained({ states: ["private"], commands: [1], byKind: { ...retention.byKind, secret: 1 },
+    bySource: { ...retention.bySource, path: "private" } }), retention);
+  for (const bad of [{ accepted: 2 }, { labels: 32 }, { capacity: 65 }, { assessedAt: 197 }, { strength: 1 },
+    { byKind: { shot: 4 } }, { bySource: { autonomous: 2, secret: 1 } }]) assert.equal(retained(bad), undefined);
+  assert.equal(retained({ openPlay: 2, academy: 5 }).academy, 5);
+  for (const bad of [{ offered: 106 }, { launches: 6 }, { openPlay: 8 }, { academy: 2 },
+    { academy: -1, openPlay: 8 }, { interrupted: 54 }, { decisions: 18001 }])
+    assert.equal(retained(bad).chosen, undefined);
   const priorities = { version: 1, started: 195, decisions: 8000, goalsFor: 4, goalsAgainst: 2,
     saves: 7, assists: 2, ourPossessions: 31, theirPossessions: 19, denials: 10, shots: 5 };
   assert.deepEqual(read({ priorities: { ...priorities, frames: ["private"] } }).matchPlay.priorities, priorities);

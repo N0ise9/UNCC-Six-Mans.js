@@ -63,7 +63,7 @@ def play(case, weights, actor=None, *, home=HOME):
     absolute = isinstance(actor, match_freedom.Direct)
     reference = None if absolute else MatchTeam(home, weights)
     opponent = NextoTeam(home/"sparring"/"nexto", sim, range(1-side, n, 2))
-    direct = [Adapter(actor, None) for _ in slots] if actor is not None else []
+    direct = [Adapter(actor, None, home=home, foundation=weights) for _ in slots] if actor is not None else []
     rotation = Rotation()
     players = [CarStats(car.get_state()) for car in sim._cars]
     contests = (Attacks(0), Attacks(1))

@@ -175,6 +175,14 @@ function matchPractice(p, generation) {
   if (Object.keys(review).length === 4 && review.pending <= review.found && review.improved <= review.tried) {
     if (["kickoff", "conceded", "giveaway", "ownGoal", "unfamiliar"].includes(p.review.lastKind))
       review.lastKind = p.review.lastKind;
+    // Only failed learner retries can receive a separate instructor run.
+    const { paired, corrected, replayStarts, lanStarts, stalled } = p.review;
+    if (count(paired) && paired <= review.tried - review.improved && count(corrected) && corrected <= paired)
+      Object.assign(review, { paired, corrected });
+    const driver = result.autonomous;
+    if (count(stalled) && stalled <= driver.fullDecisions) review.stalled = stalled;
+    if (count(replayStarts) && count(lanStarts) && replayStarts + lanStarts <= driver.decisions - driver.fullDecisions)
+      Object.assign(review, { replayStarts, lanStarts });
     result.review = review;
   }
   // These events can start later than match training and include unfinished games.
@@ -209,6 +217,32 @@ function kickoffTests(test, foundation, generation, autonomous) {
   return result;
 }
 
+function retainedControls(row, generation, decisions) {
+  if (!row) return;
+  const { sequences, capacity, labels, accepted, strength, streak, assessedAt } = row;
+  if (!count(sequences) || capacity !== 64 || sequences > capacity || labels !== 8 * sequences ||
+      !count(accepted) || accepted < sequences || !count(streak) || streak > 4 || strength !== 1 - streak / 4 ||
+      !count(assessedAt) || assessedAt > generation) return;
+  const result = { sequences, capacity, labels, accepted, strength, streak, assessedAt };
+  // The checkpoint contains observations and control sequences. Expose only
+  // counts for known categories, including sparse groups in a new bank.
+  for (const [key, names] of [["byKind", ["shot", "save", "pass", "control", "pressure"]],
+    ["bySource", ["autonomous", "assisted", "teacher"]]]) {
+    const groups = counts(row[key], names);
+    if (Object.values(groups).reduce((n, value) => n + value, 0) !== sequences) return;
+    result[key] = groups;
+  }
+  const keys = ["launches", "offered", "chosen", "runUps", "openPlay", "decisions", "interrupted"];
+  const usage = counts(row, keys);
+  const academy = row.academy ?? 0;
+  if (Object.keys(usage).length === keys.length && usage.launches === 5 && usage.decisions <= decisions &&
+      usage.chosen <= usage.offered && usage.offered <= usage.decisions &&
+      count(academy) && usage.runUps + usage.openPlay + academy === usage.chosen &&
+      usage.interrupted <= usage.offered - usage.chosen)
+    Object.assign(result, usage, row.academy == null ? {} : { academy });
+  return result;
+}
+
 function autonomousTraining(a, generation, continuous) {
   if (a?.version !== 1 || !count(a.started) || !count(a.updates) || a.started + a.updates > generation ||
       !count(a.initialTarget) || !a.initialTarget || !count(a.initialExamples) || a.initialExamples > a.initialTarget ||
@@ -222,6 +256,8 @@ function autonomousTraining(a, generation, continuous) {
       !!(continuous ? totals.decisions : totals.games) !== !!a.updates) return;
   const result = { started: a.started, updates: a.updates, ready: a.ready, selected: a.selected,
     initialTarget: a.initialTarget, initialExamples: a.initialExamples, coachingUpdates: a.coachingUpdates, totals };
+  const retention = a.ready && retainedControls(a.retention, generation, totals.decisions);
+  if (retention) result.retention = retention;
   for (const [key, names] of [["sources", ["varied", "replay", "retry", "lan", ...(a.sources?.regulation === undefined ? [] : ["regulation"])]],
     ["rivals", rivals]]) {
     const values = counts(a[key], names);

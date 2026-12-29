@@ -561,7 +561,7 @@ class Training:
                 def heartbeat():
                     self.publish("learning")
                 heartbeat()
-                self.competition.start(self.home, players[-1], r["generation"]+1, self.nexto, heartbeat)
+                self.competition.start(self.home, players[-1], r["generation"]+1, self.nexto, heartbeat, examples=examples)
             else:
                 # Collect the one-time bootstrap before full games are possible.
                 pending = self.independent.practice(submit, r["generation"]+1, home=self.home,
@@ -620,7 +620,8 @@ class Training:
         r["history"] = (r["history"] + [sample])[-100:]
         if learned_controls:
             self.independent.report["exchange"]["returnedTactics"] += learned["discoverySamples"]
-            if (self.independent.learner.steps % EVERY == 0 or
+            initial_moves = self.independent.report["autonomous"].get("retention", {}).get("assessedAt") == 0
+            if (initial_moves or self.independent.learner.steps % EVERY == 0 or
                     (self.nexto and "kickoffs" not in self.independent.report) or
                     self.independent.autonomy.report["updates"] == 1 or
                     "buttons" not in (self.independent.report.get("benchmark") or {})):
@@ -650,6 +651,7 @@ class Training:
                     if self.independent is not None and self.independent.autonomy.learner is not None:
                         from match_competition import Competition
                         from match_stream_pool import StreamPool
+                        self.independent.autonomy.enable_moves(self.home, self.independent.reference)
                         lanes = stack.enter_context(StreamPool(count, context, slots))
                         count -= lanes.reserved
                         self.competition = Competition(self.independent, lanes, self.report["generation"])

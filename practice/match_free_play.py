@@ -16,7 +16,7 @@ from match_context import Context
 from match_outcomes import Outcomes
 from match_openings import Challenger, Opening
 from match_policy import BASE_WIDTH, N, goal_lane, read
-from match_priorities import Objectives
+from match_priorities import Objectives, Verified
 from match_regulation import BallDown, FLOOR, MAX_SECONDS, Regulation, SECONDS as REGULATION_SECONDS
 from match_rollout import (FINISHES, MOTOR_HZ, STARTS, MatchTeam, _pickup, _potential,
                            finishing_start, reset)
@@ -73,10 +73,16 @@ def _apply(reference, delta):
 
 class Adapter:
     """One car, one play. The live and simulation paths use the same commands."""
-    def __init__(self, weights, rng):
+    def __init__(self, weights, rng, *, home=None, foundation=None):
         self.weights, self.rng = weights, rng
         self.direct = isinstance(weights, match_freedom.Direct)
         self.context = Context()
+        self.sequence = self.move = None
+        self.academy = None
+        if self.direct and weights.moves is not None and home is not None and foundation is not None:
+            from match_rollout import Seat
+            self.academy = Seat(home, foundation, None)
+            self.counts, self.skills = Counter(), Counter()
         self.held = self.previous = Controls()
         self.last = self.key = self.opening = self.delta = None
 
@@ -95,7 +101,17 @@ class Adapter:
             return proposal, None
         obs = self.prepare(frame, assignment, proposal) if prepared is None else prepared
         if self.direct:
-            self.held, record = match_freedom.sample(self.weights, obs, self.rng)
+            if self.weights.moves is not None:
+                if self.sequence is None:
+                    from match_moves import Sequence
+                    self.sequence = Sequence()
+                plan = None
+                if self.academy is not None and not frame.kickoff:
+                    plan = self.academy.drive(frame, self.counts, self.skills, assignment)
+                self.held, record, self.move = self.sequence.choose(
+                    self.weights, obs, frame, self.opening, self.rng, academy=plan)
+            else:
+                self.held, record = match_freedom.sample(self.weights, obs, self.rng)
             self.last, self.previous = frame, self.held
             return self.held, record
         action, record = match_freedom.sample(self.weights, obs, self.rng)
@@ -145,6 +161,10 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
     self_play = exercise is not None and exercise.rival == "self"
     restored = False
     clock = None
+    instructor = bool(exercise and exercise.teacher)
+    if instructor and (weights is not None or exercise.source != "retry" or self_play
+                       or exercise.bootstrap or not training):
+        raise ValueError("Instructor must be an isolated protected retake")
     if exercise:
         if exercise.source == "regulation":
             if (exercise.start != "kickoff" or seconds != REGULATION_SECONDS
@@ -152,7 +172,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
                     or (exercise.rival in ("standard", "self")) != (exercise.weights is not None)):
                 raise ValueError("Invalid regulation match")
             clock = Regulation(MOTOR_HZ)
-        if (not training or weights is None or (clock is None and seconds > 12)
+        if (not training or (weights is None and not instructor) or (clock is None and seconds > 12)
                 or exercise.rival not in ("protected", "standard", "Nexto", "self")
                 or self_play and not (direct and isinstance(exercise.weights, match_freedom.Direct)
                                      or (window or exercise.source == "retry") and not direct
@@ -181,15 +201,25 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         opponent = MatchTeam(home, exercise.weights)
     else:
         opponent = MatchTeam(home, foundation)
-    if exercise and not direct and not clock and exercise.rival != "protected":
+    if exercise and not direct and not clock and not instructor and exercise.rival != "protected":
         shadow = MatchTeam(home, foundation)
-    exchange = Exchange(side, shadow) if exercise and not direct and not clock else None
+    exchange = Exchange(side, shadow) if exercise and not direct and not clock and not instructor else None
     labels = [] if exchange and exercise.bootstrap else None
     slots = range(side, 2*size, 2)
     commands = [Controls()]*(2*size)
     rotation = Rotation()
     rng = np.random.default_rng(seed) if training and weights is not None else None
     paths = [match_freedom.Path() for _ in slots] if rng is not None else []
+    # Only successful, causally attributed training movements enter retention.
+    # Teacher runs have neither an exploratory actor nor PPO trajectories.
+    collect = bool(window or exercise and exercise.source in ("retry", "lan", "replay"))
+    events = []
+    issued_controls = [[] for _ in slots]
+    examples = [[] for _ in slots] if instructor else None
+    # A full-speed sparring opponent can supply successful alternatives even
+    # when Norm fails for an entire game. Never observe an evaluation run.
+    mentor = bool(window and direct and native)
+    mentor_events, mentor_rows = [], [[] for _ in slots]
     counts = Counter(dict.fromkeys(("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst",
                                     "touches", "shots", "saves", "ownGoalTouches", "decisions",
                                     "changed", "jumps", "boosts", "handbrakes"), 0))
@@ -226,10 +256,14 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         if observed is not None:
             trace["observations"] = list(observed)
             observed.clear()
+        if mentor and mentor_events:
+            trace["mentor"] = dict(source="regulation", sparring=True, firstTick=first_tick,
+                                   examples=mentor_rows, events=mentor_events)
         return dict(paths=paths, counts=delta, complete=complete, source="regulation", **trace,
                     mode=size, side=side, rival=exercise.rival, firstTick=first_tick,
                     regulation=clock.report(), remaining=clock.remaining, overtime=clock.overtime,
                     score=tuple(score), touches=counts["touches"],
+                    events=events, commands=issued_controls,
                     reviews=review.finish() if review is not None else [])
 
     def refine(_, frames):
@@ -287,10 +321,13 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             outlets = set()
             last_touch = tick-43
             rotation.clear()
-            drivers = [Adapter(weights, rng) for _ in slots]
+            drivers = [Adapter(weights, rng, home=home, foundation=foundation) for _ in slots]
+            if mentor:
+                observers = [Adapter(None, None) for _ in slots]
+                mentor_checks, mentor_counts, mentor_roles = Outcomes(1-side), Counter(), Rotation()
             if self_play:
                 rival_rotation.clear()
-                rivals = [Adapter(exercise.weights, None) for _ in slots]
+                rivals = [Adapter(exercise.weights, None, home=home, foundation=foundation) for _ in slots]
 
         remaining = clock.remaining if clock else max(0., window_clock-(tick-paused_ticks)/MOTOR_HZ)
         scoreboard = (prior[0]+score[0], prior[1]+score[1])
@@ -345,7 +382,18 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             for driver in drivers:
                 driver.weights = weights
             paths = [match_freedom.Path() for _ in slots]
+            events, issued_controls = [], [[] for _ in slots]
+            mentor_events, mentor_rows = [], [[] for _ in slots]
             first_tick = tick
+        if mentor:
+            assignments = {}
+            if size > 1:
+                view = forecast(theirs[0])
+                assignments, _ = mentor_roles.observe(view, goal_lane(view, side), Counter())
+            for i, (f, driver, cmd) in enumerate(zip(theirs, observers, commands[1-side::2], strict=True)):
+                state = driver.prepare(f, assignments.get(f.me.id), None)
+                mentor_rows[i].append((state, cmd, 1.))
+                driver.previous, driver.last = cmd, f
         if observed is not None and not (tick-first_tick) % 2:
             # The learner already stores the precise input, action and return.
             # Only retain the matching field geometry for the first seat.
@@ -357,6 +405,12 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         for i, slot in enumerate(slots):
             f, ref = ours[i], references[i]
             action, record = drivers[i].step(f, roles.get(f.me.id), ref, key=keys[i], prepared=prepared[i])
+            if instructor:
+                state = drivers[i].prepare(f, roles.get(f.me.id), None)
+                drivers[i].last = f
+                examples[i].append((state, action, 1.))
+            elif collect:
+                issued_controls[i].append(action)
             commands[slot] = action
             records.append(record)
             counts["decisions"] += 1
@@ -400,14 +454,27 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             after[side] = sim.neural_frame(side)
             bonuses = outcomes.step(frames, after, tick, counts, credit,
                                     terminal=bool(clock and (restart or finished)), result=result)
+            verified = outcomes.verified
             shared = 0.
         else:
-            bonuses = outcomes.step(frames, after, keys, tick, counts, original=credit, receive=receive)
+            verified = Verified() if collect else None
+            bonuses = outcomes.step(frames, after, keys, tick, counts, original=credit, receive=receive,
+                                    verified=verified)
             shared = 4.*(end.scores[side]-end.scores[1-side]) - _potential(first)
             if not goal and not (clock and (restart or finished)):
                 shared += _potential(end)
             if finished:
                 shared += 1.25*((score[side] > score[1-side]) - (score[side] < score[1-side]))
+        if mentor:
+            witnessed = Verified()
+            mentor_checks.step(frames, after, [None]*size, tick, mentor_counts, verified=witnessed)
+            witnessed.append_to(mentor_events)
+            if end.scores[side]:
+                mentor_events.append((tick, 0, "conceded"))
+        if collect:
+            verified.append_to(events)
+            if end.scores[1-side]:
+                events.append((tick, 0, "conceded"))
         if self_play:
             for i, rival in enumerate(rivals):
                 rival.executed(Controls(*_values(sim._cars[2*i+1-side].get_controls())))
@@ -474,6 +541,10 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         result["regulation"] = clock.report()
     if exchange:
         result.update(exchange.finish())
+    if instructor:
+        result.update(examples=examples, events=events)
+    elif collect:
+        result.update(commands=issued_controls, events=events)
     if labels is not None:
         result["bootstrap"] = labels
     yield chunk(True) if window else result

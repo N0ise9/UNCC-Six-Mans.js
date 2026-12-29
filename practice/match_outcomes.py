@@ -230,6 +230,8 @@ class Outcomes:
                 self.own_goal = None
             elif net < 0:
                 counts["ownGoalTouches"] += 1
+                if verified is not None:
+                    verified.own_goal = slot, when
                 pay(slot, when, -.32)
                 self.own_goal = None
 
@@ -249,6 +251,8 @@ class Outcomes:
                     self.recovery = None
                     counts["giveaways"] += 1
                     counts["delayedGiveaways"] += 1
+                    if verified is not None:
+                        verified.giveaway = lost.owner, lost.release
                     pay(lost.owner, lost.release, -.12 if counter else -.06)
                 if net:
                     self.recovery = None
@@ -365,6 +369,8 @@ class Outcomes:
                 counter = net < 0 or (on_target(a, them) and not on_target(f, them))
                 if controlled(theirs[0]) or counter:
                     counts["giveaways"] += 1
+                    if verified is not None:
+                        verified.giveaway = prev.slot, prev.last
                     pay(prev.slot, prev.last, -.18 if counter else -.12)
                 elif not net and not on_target(f, them):
                     self.recovery = Recovery(prev.slot, prev.last, after.index(theirs[0]), tick)
@@ -491,6 +497,8 @@ class Outcomes:
             if feedback is not None:
                 feedback.confirm(prev.tick)
             counts["retained"] += 1
+            if verified is not None:
+                verified.control = prev.slot, prev.tick
             # A pressure win is an advance on possession credit. A later
             # carry or controlled reception only pays the remaining amount.
             pay(prev.slot, prev.tick, .055-prev.advance)

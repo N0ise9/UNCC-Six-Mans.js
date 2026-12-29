@@ -20,7 +20,7 @@ def _axes(command):
                                         command.yaw, command.roll)]
 
 
-def decision(weights, x, frame, command, tick, reward=None, *, expected=None):
+def decision(weights, x, frame, command, tick, reward=None, *, expected=None, move=None):
     """Re-run the exact inference without exploration. Never take a new random draw."""
     direct = isinstance(weights, Direct)
     h1, h2, out = layers_for(weights, x)
@@ -28,7 +28,10 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None):
         raise ValueError("Policy changed before inspection")
     mean, _, logits = _parameters(out, np.tanh)
     chance = 1./(1.+np.exp(-((PRESSES if direct else TOGGLES)+logits)))
-    if direct:
+    if move is not None and move.taken:
+        from match_moves import center as adjusted
+        center, chance = adjusted(move)
+    elif direct:
         center = Controls(*np.clip(mean, -1., 1.))
     else:
         # Assisted predicts a change to a command, including button toggles.
@@ -80,7 +83,8 @@ def publish(home, weights, generation, game):
             record, reward, _ = game["paths"][0][tick-game["firstTick"]]
             x, action, out = record
             command = Controls(*np.clip(action[:5], -1., 1.), *map(bool, action[5:]))
-            frames.append(decision(weights, x, frame, command, tick, reward, expected=out))
+            frames.append(decision(weights, x, frame, command, tick, reward, expected=out,
+                                   move=getattr(record, 'move', None)))
         packet = snapshot("training", weights, generation, game["rival"], game["side"],
                           game["mode"], frames)
         save_snapshot(folder/"brain-training.json", packet)

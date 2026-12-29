@@ -86,7 +86,7 @@ class Review:
         self.pending = deque(maxlen=8)
         self.spawn = self.touch = None
         self.before = self.surprise = None
-        self.giveaways = self.own_goals = self.losses = 0
+        self.giveaways = self.own_goals = self.losses = self.stalled = 0
 
     def observe(self, sim, frames, tick, fresh):
         f = frames[self.side]
@@ -103,12 +103,16 @@ class Review:
         if any(f.touched for f in after[us::2]):
             self.touch = tick
         lost = kickoffs.get("losses", 0) > self.losses
+        stalled = kickoffs.get("stalled", 0) > self.stalled
         giveaway = counts.get("giveaways", 0) > self.giveaways
         own_goal = counts.get("ownGoalTouches", 0) > self.own_goals
         self.losses = kickoffs.get("losses", 0)
+        self.stalled = kickoffs.get("stalled", 0)
         self.giveaways = counts.get("giveaways", 0)
         self.own_goals = counts.get("ownGoalTouches", 0)
-        if lost and self.spawn is not None:
+        if stalled:
+            counts["stalledKickoffs"] = counts.get("stalledKickoffs", 0)+1
+        if (lost or stalled) and self.spawn is not None:
             self.pending.append(Attempt("kickoff", self.spawn, self.rival))
             self.spawn = None
             self.history.clear()
@@ -163,6 +167,17 @@ def _improved(kind, game):
     return bool(c.get("saves") or c.get("pressureWins") or c.get("retained")
                 or c.get("completedPasses") or c.get("shots")
                 or (c.get("goalsFor") and c.get("openTouches")))
+
+
+def verified_alternative(kind, game):
+    """Stricter than a successful retry. Only teach an actual, timely play."""
+    if not _improved(kind, game) or not any(game.get("examples", ())):
+        return False
+    if kind == "kickoff":
+        # A later touch after an uncontested opponent kickoff cannot teach
+        # the original approach, even if the opponent gave away possession.
+        return not game["kickoffs"].get("unanswered")
+    return bool(game["counts"].get("openTouches"))
 
 
 class Bank:

@@ -209,7 +209,8 @@ class Driver:
         self.trace_play = object()
         if self.actor is not None:
             from match_free_play import Adapter
-            self.direct = Adapter(self.actor, None)
+            self.direct = Adapter(self.actor, None, home=getattr(self.session, "home", None),
+                                  foundation=self.weights)
 
     def step(self, f, roster=(), *, bots_only=False):
         if self.changed:
@@ -242,7 +243,8 @@ class Driver:
                 action, _ = self.direct.step(frame, assignment, action, prepared=prepared,
                                              key=None if self.autonomous else self.seat.key)
                 if observe:
-                    brain.offer(self.trace_play, self.actor, self.session.generation, frame, prepared, action)
+                    brain.offer(self.trace_play, self.actor, self.session.generation, frame, prepared, action,
+                                self.direct.move)
                 if eligible and self.session.experience is not None:
                     self.session.experience.offer(frame)
         else:

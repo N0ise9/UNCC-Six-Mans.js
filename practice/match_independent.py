@@ -251,6 +251,10 @@ class Independent:
         if self.matches and self.matches[-1]["generation"] == generation:
             for k in score:
                 score[k].update(self.matches[-1][k])
+        memory = getattr(self.autonomy.learner, "memory", None)
+        if memory is not None:
+            memory.assess(generation, score["direct"], score["candidate"])
+            self.autonomy._progress({})
         screen = advantage(score["direct"], score["candidate"])
         result = dict(generation=generation, screen=screen, starts=score["direct"]["games"])
         r["selection"] = result

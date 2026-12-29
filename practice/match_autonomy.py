@@ -1,4 +1,4 @@
-"""A teacher-free car policy. The demonstrations phase is finite, even on resume."""
+"""Independent controls with learned movement selection and recoverable coaching."""
 from collections import Counter
 from random import Random
 
@@ -36,14 +36,50 @@ class Autonomy:
             raise ValueError("Inconsistent autonomous checkpoint")
         self.learner = None if state is None else DirectLearner(device, state)
         self.positions = []
+        self.corrections = []
+        if state is not None and "movement" in state:
+            self.enable_moves(None, None, state["movement"])
         # A restart during the first few batches simply recollects examples.
-        # No raw state histories or instructor commands go into the checkpoint.
+        # Only verified sequences persist. The bootstrap buffer stays in memory.
         self.examples = []
         if self.learner is None:
             r["initialExamples"] = 0
 
+    def enable_moves(self, home, reference, saved=None):
+        """Upgrade a trained driver without resetting its critic or Adam moments."""
+        from match_moves import Strategy
+        from match_retention import Retention
+        car = self.learner
+        if car.strategy is not None:
+            return
+        if saved is None:
+            from match_launch_library import build
+            car.launches = build(home, reference)
+        else:
+            if saved["version"] != 1:
+                raise ValueError("Unknown movement checkpoint")
+            car.launches = saved["launches"].detach().cpu().numpy().copy()
+        car.memory = Retention(saved["memory"] if saved is not None else None)
+        car.strategy = Strategy(self.device, saved["strategy"] if saved is not None else None)
+        car.export()  # Validate shapes and control ranges before the first worker receives them.
+        self._progress({})
+
+    def _progress(self, metrics):
+        r = self.report.setdefault("retention", {})
+        r.update(self.learner.memory.report(), launches=len(self.learner.launches))
+        for key in ("offered", "chosen", "runUps", "openPlay", "academy", "decisions", "interrupted"):
+            r[key] = r.get(key, 0)+metrics.get(key, 0)
+
     def state(self):
-        return self.learner.state() if self.learner is not None else None
+        car = self.learner
+        if car is None:
+            return None
+        state = car.state()
+        if car.strategy is not None:
+            import torch
+            state["movement"] = dict(version=1, launches=torch.tensor(car.launches),
+                                     memory=car.memory.state(), strategy=car.strategy.state())
+        return state
 
     def practice(self, submit, reference, standard, generation, nexto):
         if self.learner is None:
@@ -118,7 +154,20 @@ class Autonomy:
             # Only the command is a label. Strip the previous tactic and
             # teacher proposal from the observation, just as during warm-up.
             rows = [(bootstrap(x)[0], action, weight) for x, action, weight in lessons]
+        memory = self.learner.memory
+        if memory is not None:
+            memory.collect(assisted, direct=False)
+            memory.collect(games, direct=True)
+            memory.collect(self.corrections, direct=False)
+            memory.collect((g["mentor"] for g in games if "mentor" in g), direct=False)
+            self.corrections.clear()
+            retained = memory.lessons(self.learner.steps)
+            if retained:
+                rows.extend(retained)
+                strength = max(strength, memory.strength)
         metrics = self.learner.update(paths, lessons=rows, imitation=strength)
+        if memory is not None:
+            self._progress(metrics)
         r.update(updates=self.learner.steps, optimizer=metrics, coachingWeight=strength)
         r["exampleUses"] += metrics["lessonSamples"]
         for key in METRICS:

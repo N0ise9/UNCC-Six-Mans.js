@@ -29,6 +29,16 @@ class Verified:
     shot: tuple | None = None
     save: tuple | None = None
     pressure: tuple | None = None
+    control: tuple | None = None
+    giveaway: tuple | None = None
+    own_goal: tuple | None = None
+
+    def append_to(self, events):
+        for label, hit in (("shot", self.shot), ("save", self.save), ("pass", self.passed),
+                           ("pressure", self.pressure), ("control", self.control),
+                           ("giveaway", self.giveaway), ("ownGoal", self.own_goal)):
+            if hit is not None:
+                events.append((hit[1], hit[0], label))
 
 
 def potential(frame):
@@ -88,7 +98,7 @@ class Objectives:
             if amount < 0:
                 pay(i, when, amount)
 
-        events = Verified()
+        self.verified = events = Verified()
         raw = self.outcomes.step(before, after, [None]*len(bonus), tick, counts,
                                  original=cost, verified=events)
         for i, value in enumerate(raw):
