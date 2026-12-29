@@ -51,6 +51,7 @@ function skill(row) {
   const modes = area === "passing" ? [2, 3] : [1, 2, 3];
   const focusMode = modes.includes(row.focusMode) ? row.focusMode : null;
   return { area, name, tier, delayMs, qualified, attempts, passed, requiredRate, windowSize, recent, focusMode,
+    gpuStarts: count(row.gpuStarts) ? row.gpuStarts : 0, lastPlacement: sample(row.lastPlacement, true),
     placement: sample(row.placement, true), exam: sample(row.exam, true), retention: sample(row.retention, true) };
 }
 
@@ -60,7 +61,14 @@ function gpuPractice(row) {
   // Never forward the trainer's failure reason, which can include a local path.
   if (![fields, starts, decisions, updates].every(count) || !Number.isFinite(seconds) ||
       seconds < 0 || (enabled && !fields) || ![1, 2, 3, 0, null].includes(mode)) return null;
-  return { enabled, fields, starts, decisions, updates, seconds, mode: mode || null };
+  const gpu = { enabled, fields, starts, decisions, updates, seconds, mode: mode || null };
+  if (row.continuous === true && enabled) {
+    gpu.continuous = true;
+    for (const key of ["duringTests", "moveOffered", "moveChosen", "launchChosen", "moveUpdates", "acceptedSequences"])
+      if (count(row[key])) gpu[key] = row[key];
+    if (Number.isFinite(row.startsPerSecond) && row.startsPerSecond >= 0) gpu.startsPerSecond = row.startsPerSecond;
+  }
+  return gpu;
 }
 
 export function competitiveSnapshot(row) {
@@ -76,6 +84,9 @@ export function competitiveSnapshot(row) {
         (areas.has(active) || (active === null && skills.every(s => s.qualified)))) {
       Object.assign(metrics, { parentGeneration, updates, attempts, active, workers, certificates, skills });
       if (areas.has(row.assessing)) metrics.assessing = row.assessing;
+      for (const key of ["testingUpdate", "qualifiedUpdate"])
+        if (count(row[key]) && row[key] <= updates) metrics[key] = row[key];
+      if (count(row.testedStarts)) metrics.testedStarts = row.testedStarts;
       if (count(row.decisions)) metrics.decisions = row.decisions;
       if (Number.isFinite(row.lastBatchSeconds) && row.lastBatchSeconds > 0 && row.lastBatchSeconds < 3600)
         metrics.lastBatchSeconds = row.lastBatchSeconds;

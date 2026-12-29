@@ -1,5 +1,6 @@
 """Verify the competitive Academy batch import independently of the optimizer."""
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 import torch
 
@@ -43,6 +44,79 @@ class Starts(TestCase):
 
 @skipUnless(LIBRARY.is_file() and torch.cuda.is_available(), "Requires the optional CUDA simulator")
 class DeviceStarts(TestCase):
+    def test_device_import_matches_reference_dynamics_and_reports_contact_ticks(self):
+        with torch.cuda.stream(torch.cuda.Stream()), Fields(8, 3, 382) as fields:
+            if not hasattr(fields.dll, "norm_load_device"):
+                self.skipTest("Rebuild optional GPU bridge")
+            controls = fields.cars.new_zeros((8, 6, 8))
+            controls[..., 0] = controls[..., 6] = 1.
+            offsets = set()
+            for area in ("kickoff", "defense", "aerial"):
+                rows = prepare(3, area, 7, range(8), [0, 1]*4)
+                fields.load(rows, 1)
+                initial = fields._buffer.clone()
+                for _ in range(45):
+                    fields.step(controls)
+                end = fields._buffer.clone()
+                fields.load_device(rows.to(fields.device), 1)
+                self.assertFalse(fields.touch_tick.any())
+                torch.testing.assert_close(initial, fields._buffer, atol=0., rtol=0.)
+                ticks, hits = [], []
+                for _ in range(45):
+                    fields.step(controls)
+                    ticks.append(fields.touch_tick.clone())
+                    hits.append(fields.touched.clone())
+                torch.testing.assert_close(end, fields._buffer, atol=0., rtol=0.)
+                ticks, hits = torch.stack(ticks), torch.stack(hits)
+                self.assertTrue(torch.equal(ticks > 0., hits > 0.))
+                offsets.update(ticks.unique().tolist())
+            self.assertTrue(offsets.issubset(range(9)))
+            self.assertGreater(len(offsets), 2)
+
+    def test_device_scenarios_use_both_colors_and_never_construct_a_cpu_field(self):
+        with torch.cuda.stream(torch.cuda.Stream()), Fields(32, 3, 62) as fields:
+            if not hasattr(fields.dll, "norm_load_device"):
+                self.skipTest("Rebuild optional GPU bridge")
+            seeds = [101+i//2 for i in range(32)]
+            sides = [0, 1]*16
+            with patch("gpu_starts._template", side_effect=AssertionError("CPU preparation")):
+                for area in AREAS:
+                    with self.subTest(area=area):
+                        load(fields, area, 7, seeds, sides)
+                        self.assertFalse(fields.touch_tick.any())
+                        cars = fields.cars.cpu()
+                        ball = fields.ball.cpu()
+                        self.assertTrue(torch.isfinite(fields._buffer).all())
+                        self.assertFalse(fields.scores.any() or fields.pads.any())
+                        self.assertTrue(cars[..., 16:18].all())
+                        self.assertTrue(((cars[..., 15] >= 0.) & (cars[..., 15] <= 100.)).all())
+                        self.assertTrue((torch.pdist(cars[0, :, :2]) > 400.).all())
+                        for k in (0, 3, 9):
+                            # The same seed for Orange reverses both teams and
+                            # all horizontal vectors, including the heading.
+                            torch.testing.assert_close(cars[::2, :, k:k+2],
+                                                       -cars[1::2, :, k:k+2].roll(3, 1),
+                                                       atol=.001, rtol=0.)
+                        torch.testing.assert_close(ball[::2, :2], -ball[1::2, :2])
+                        torch.testing.assert_close(ball[::2, 3:5], -ball[1::2, 3:5])
+                        if area == "kickoff":
+                            self.assertGreater(len(cars[:, 0, 0].round().unique()), 3)
+                            self.assertFalse(ball[:, 3:].any())
+                        else:
+                            self.assertEqual(len(ball[::2, :2].unique(dim=0)), 16)
+                            if area == "boost":
+                                self.assertTrue((cars[::2, 0, 15] < 10.).all())
+                            if area == "aerial":
+                                self.assertTrue((ball[:, 2] > 300.).all())
+                            if area == "passing":
+                                self.assertTrue((cars[::2, 1, 0]*ball[::2, 0] < 0.).all())
+                            if area == "defense":
+                                self.assertTrue((ball[::2, 4] < 0.).all())
+                        # The exact same batch after a fresh reset remains reproducible.
+                        load(fields, area, 7, seeds, sides)
+                        torch.testing.assert_close(cars, fields.cars.cpu(), atol=0., rtol=0.)
+                        torch.testing.assert_close(ball, fields.ball.cpu(), atol=0., rtol=0.)
+
     def test_imported_states_match_all_physical_views(self):
         with torch.cuda.stream(torch.cuda.Stream()), Fields(4, 3, 991) as fields:
             for area in AREAS:

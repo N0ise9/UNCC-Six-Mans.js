@@ -4,7 +4,7 @@ from unittest import TestCase, skipUnless
 
 import torch
 
-from gpu_contested_rewards import Feedback
+from gpu_contested_rewards import Feedback, _lane
 from gpu_observations import PADS
 
 AREAS = ("kickoff", "defense", "challenge", "boost", "dribble", "shooting", "aerial", "passing")
@@ -31,7 +31,10 @@ class FeedbackChecks(TestCase):
             self.assertFalse(feedback.step(f, controls).any(), area)
             f.touched.zero_()
             for _ in range(25):
-                self.assertFalse(feedback.step(f, controls).any(), area)
+                earned = feedback.step(f, controls)
+                # A losing opponent can be charged a missed challenge.
+                self.assertFalse(earned[:, :3].any(), area)
+                self.assertFalse((earned > 0.).any(), area)
 
     def test_first_contact_can_win_or_lose_only_after_the_exit(self):
         f, controls = scene(size=2)
@@ -45,7 +48,7 @@ class FeedbackChecks(TestCase):
         out = feedback.step(f, controls)
         self.assertGreater(out[0, 0], 0.)
         self.assertLess(out[1, 0], 0.)
-        torch.testing.assert_close(out[:, 0], out[:, 1])
+        torch.testing.assert_close(out[:, 0]*.12, out[:, 1]*.45)
         self.assertFalse(feedback.step(f, controls).any())
         f.scores[:, 1] = 1.
         cancelled = feedback.step(f, controls)
@@ -54,6 +57,81 @@ class FeedbackChecks(TestCase):
         f.scores.zero_()
         feedback.reset()
         self.assertFalse(feedback.step(f, controls).any())
+
+    def test_shot_proxy_counts_ball_entering_goal_and_rejects_ceiling_rebound(self):
+        f, _ = scene(n=3)
+        f.ball[:, 1] = torch.tensor([5150., 5110., 3000.])
+        f.ball[:, 4] = torch.tensor([200., 450., 1400.])
+        f.ball[2, 2], f.ball[2, 5] = 1952., -600.
+        self.assertEqual(_lane(f.ball, torch.tensor([1.])).flatten().tolist(), [True, True, False])
+
+    def test_arrival_race_beats_nearest_car_and_reuses_gpu_forecast(self):
+        f, controls = scene()
+        # The farther car is driving at the free ball, the closer car is
+        # facing and moving away. Both are outside control range.
+        f.cars[:, 0, 0], f.cars[:, 1, 0] = -1050., 450.
+        f.cars[..., 3] = 2100.
+        f.cars[..., 9] = 1.
+        f.cars[..., 14] = 1.
+        f.ball[:, 3] = 300.
+        feedback = Feedback(f, "kickoff")
+        for i in range(19):
+            f.touched.fill_(i == 0)
+            reward = feedback.step(f, controls)
+        self.assertTrue((reward[:, 0] > 0.).all())
+        feedback.reset()
+        obs = torch.zeros(2, 2, 22)
+        obs[..., 21] = torch.tensor([.55, .4])
+        for i in range(19):
+            f.touched.fill_(i == 0)
+            reward = feedback.step(f, controls, obs)
+        torch.testing.assert_close(reward[:, 0], torch.full((2,), -.45*.4*.45/.65))
+
+    def test_contest_boundary_subticks_and_causal_credit_for_mirrored_takers(self):
+        f, controls = scene(size=2)
+        f.cars[..., 0] = torch.tensor([-2048., 2048., 2048., -2048.])
+        f.touch_tick = torch.zeros_like(f.touched)
+        feedback = Feedback(f, "kickoff")
+        obs = torch.zeros(2, 4, 22)
+        for i in range(24):
+            f.touched.zero_()
+            f.touch_tick.zero_()
+            if i == 5:
+                # Only the original taker gets the missed-contest penalty,
+                # even when a different car is now closer to the ball.
+                f.cars[:, 0, 0] = 0.
+                f.cars[:, 1, 0] = 1000.
+                f.touched[:, 3] = 1.
+                f.touch_tick[:, 3] = 1.
+            if i == 7:
+                f.touched[:, 1] = 1.
+                f.touch_tick[:, 1] = torch.tensor([3., 4.])  # 18 ticks versus 19
+            f.ball[:, 1] = -2200.
+            feedback.step(f, controls, obs)
+        reward = torch.zeros(24, 4)
+        feedback.credit(reward, torch.tensor([0, 1, 4, 5]))
+        self.assertFalse(reward[:5].any() or reward[6:].any())
+        expected = torch.tensor([-.12*.45, -.45*.45, -.12*.45, -.45*.45-.135])
+        torch.testing.assert_close(reward[5], expected)
+
+    def test_early_goal_credits_impact_and_stall_never_credits_late_contact(self):
+        f, controls = scene(size=2)
+        feedback = Feedback(f, "kickoff")
+        obs = torch.zeros(2, 4, 22)
+        for i in range(90):
+            f.touched.zero_()
+            if i == 4:
+                f.touched[0, 2] = 1.
+            if i == 8:
+                f.scores[0, 0] = 1.
+            if i == 61:
+                f.touched[1, 0] = 1.
+            feedback.step(f, controls, obs)
+        reward = torch.zeros(90, 4)
+        feedback.credit(reward, torch.tensor([0, 1, 4, 5]))
+        self.assertEqual(int(reward.count_nonzero()), 3)
+        torch.testing.assert_close(reward[4], torch.tensor([.45, .12, 0., 0.]))
+        self.assertAlmostEqual(float(reward[59, 2]), -.25)
 
     def test_shot_needs_flight_and_untouched_goal_to_upgrade_and_is_capped(self):
         f, controls = scene()
@@ -93,6 +171,7 @@ class FeedbackChecks(TestCase):
 
     def test_only_a_live_contest_with_a_useful_exit_counts(self):
         f, controls = scene(n=3)
+        f.cars[0, 0, 0] = 280.
         feedback = Feedback(f, "challenge")
         f.cars[:2, 1, :2] = 0.
         f.touched[:, 0] = 1.
@@ -106,6 +185,49 @@ class FeedbackChecks(TestCase):
             out = feedback.step(f, controls)
         self.assertGreater(out[0, 0], 0.)
         self.assertFalse(out[1:].any())
+
+    def test_contested_advance_is_credited_at_impact_and_cancelled_by_rival_touch(self):
+        f, controls = scene(size=2)
+        f.cars[:, 0, 0] = -180.
+        f.cars[:, 0, 3] = 800.
+        f.cars[:, 2, 0] = 300.
+        feedback = Feedback(f, "challenge")
+        f.touched[:, 0] = 1.
+        f.ball[:, 4] = 1000.
+        self.assertFalse(feedback.step(f, controls).any())
+        f.touched.zero_()
+        for tick in range(5):
+            f.ball[:, 1] += 65.
+            f.touched[1, 2] = float(tick == 3)
+            feedback.step(f, controls)
+        reward = torch.zeros(6, 4)
+        feedback.credit(reward, torch.tensor([0, 1, 4, 5]))
+        self.assertEqual(int(reward.count_nonzero()), 1)
+        self.assertAlmostEqual(float(reward[0, 0]), .12)
+
+    def test_late_control_is_recognized_after_six_intervals(self):
+        f, controls = scene()
+        f.ball[:, 2] = 500.
+        feedback = Feedback(f, "aerial")
+        controls[:, 0, 5] = 1.
+        f.cars[:, 0, 16] = 0.
+        feedback.step(f, controls)
+        f.touched[:, 0] = 1.
+        f.cars[:, 0, 2] = 440.
+        f.ball[:, 4] = 800.
+        feedback.step(f, controls)
+        f.touched.zero_()
+        for i in range(7):
+            f.ball[:, 1] += 45.
+            if i == 6:
+                f.cars[0, 0, 0] = 0.
+                f.cars[0, 0, 1] = 200.
+                f.cars[0, 0, 4] = 770.
+            feedback.step(f, controls)
+        reward = torch.zeros(9, 2)
+        feedback.credit(reward, torch.tensor([0, 2]))
+        self.assertEqual(int(reward.count_nonzero()), 1)
+        self.assertAlmostEqual(float(reward[1, 0]), .4)
 
     def test_pickup_checks_nearby_cooldown_and_net_fuel_gain_then_conversion(self):
         f, controls = scene(n=5)
@@ -191,6 +313,10 @@ class FeedbackChecks(TestCase):
         self.assertGreater(out[0, 0], 0.)
         self.assertEqual(out[0, 0], out[0, 1])
         self.assertFalse(out[1:].any())
+        reward = torch.zeros(11, 2)
+        feedback.credit(reward, torch.tensor([0, 1]))
+        self.assertEqual(int(reward.count_nonzero()), 2)
+        self.assertEqual(reward[0, 0], reward[8, 1])
 
     @skipUnless(torch.cuda.is_available(), "CUDA device required")
     def test_cuda_graph_replay_observes_new_data_and_clear_state_between_trials(self):

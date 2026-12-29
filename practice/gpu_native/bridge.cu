@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 #include <rocketgpu/rocketgpu.h>
 #include <rocketgpu/detail/car_ref.hpp>
+#include <rocketgpu/detail/cuda_api.hpp>
 #include <rocketgpu/detail/step.hpp>
 #include <memory>
 #include <stdexcept>
@@ -41,18 +42,18 @@ namespace
         uint64_t last_touch;
         float brake;
         float pedal;
-        bool touched;
+        uint8_t first_tick;
 
         // Match Simulation._observe: a continuous hit, even with one
         // physics tick of separation, is a single touch. Accumulate every
         // new contact over the eight substeps, including across windows.
-        __device__ void observe(const BallHitInfo &hit)
+        __device__ void observe(const BallHitInfo &hit, int tick)
         {
             if (!hit.is_valid)
                 return;
             uint64_t now = hit.tick_count_when_hit;
-            if (last_touch == ~0ULL || now > last_touch + 2)
-                touched = true;
+            if (!first_tick && (last_touch == ~0ULL || now > last_touch + 2))
+                first_tick = tick;
             last_touch = now;
         }
     };
@@ -72,6 +73,7 @@ namespace
         Storage<CarControls> controls;
         Storage<EnvCommand> commands;
         Storage<Driver> drivers;
+        float *touch_tick = nullptr;
         Fields(SimConfig cfg, ArenaLayout &arena, uint64_t seed)
             : count(cfg.env_count), cars(cfg.max_cars_per_env), sim(cfg, arena),
               controls(count * cars), commands(count), drivers(count * cars)
@@ -96,14 +98,55 @@ namespace
         dst[2] = v.z;
     }
 
-    Vec3 xyz(const float *src)
+    __host__ __device__ Vec3 xyz(const float *src)
     {
         return Vec3(src[0], src[1], src[2]);
     }
 
+    __host__ __device__ void pose(BallState &ball, const float *p)
+    {
+        ball.pos = xyz(p);
+        ball.vel = xyz(p + 3);
+        ball.ang_vel = xyz(p + 6);
+    }
+
+    __host__ __device__ void pose(CarState &car, const float *p)
+    {
+        car.pos = xyz(p);
+        car.vel = xyz(p + 3);
+        car.ang_vel = xyz(p + 6);
+        car.basis_forward = xyz(p + 9);
+        car.basis_right = xyz(p + 12);
+        car.basis_up = xyz(p + 15);
+        car.basis_authoritative = 1;
+        car.boost = p[18];
+        car.boost_amount = p[18] * .01f;
+    }
+
+    // Import public coordinates into the simulator's tiled storage, using
+    // fresh grounded cars. Never retain a previous play's suspension.
+    __global__ void load_device(DeviceView view, int n, int c, const float *starts)
+    {
+        int i = blockIdx.x * blockDim.x + threadIdx.x;
+        if (i >= n * c)
+            return;
+        int env = i / c;
+        const float *p = starts + env * (9 + 19 * c);
+        if (i % c == 0)
+        {
+            BallState ball{};
+            pose(ball, p);
+            view.ball_states[env] = ball;
+        }
+        CarState car{};
+        pose(car, p + 9 + (i % c) * 19);
+        detail::CarSpanFromBytes(view.car_states)[i] = car;
+        const_cast<detail::WheelRuntimeState *>(view.wheel_runtime)[i] = detail::WheelRuntimeState{};
+    }
+
     // Contiguous cars, balls, pads, scores, touches and final throttle.
     __global__ void read_state(DeviceView view, int n, int c, Driver *drivers,
-                               float *dst, bool initial, const uint8_t *reset)
+                               float *dst, bool initial, const uint8_t *reset, float *touch_tick)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i >= n * c)
@@ -131,11 +174,13 @@ namespace
         float *executed = touches + n * c;
         executed[i] = initial || reset ? 0.f : drivers[i].pedal;
         if (initial || reset)
-            drivers[i] = Driver{~0ULL, 0.f, 0.f, false};
+            drivers[i] = Driver{~0ULL, 0.f, 0.f, 0};
         else
-            drivers[i].observe(car.ball_hit_info);
-        touches[i] = drivers[i].touched;
-        drivers[i].touched = false;
+            drivers[i].observe(car.ball_hit_info, ticks);
+        touches[i] = drivers[i].first_tick != 0;
+        if (touch_tick)
+            touch_tick[i] = drivers[i].first_tick;
+        drivers[i].first_tick = 0;
         if (i % c)
             return;
         auto &ball = view.ball_states[env];
@@ -149,14 +194,14 @@ namespace
     }
 
     __global__ void drive(int total, DeviceView view, const float *inputs,
-                          Driver *driver, CarControls *out)
+                          Driver *driver, CarControls *out, int tick)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i >= total)
             return;
         const float *x = inputs + i * 8;
         auto car = detail::CarSpanFromBytes(view.car_states)[i];
-        driver[i].observe(car.ball_hit_info);
+        driver[i].observe(car.ball_hit_info, tick);
         CarControls a{x[0], x[1], x[2], x[3], x[4], uint8_t(x[5] > .5f),
                       uint8_t(x[6] > .5f), uint8_t(x[7] > .5f)};
         Vec3 v = car.vel, f = car.basis_forward;
@@ -210,9 +255,16 @@ API norm_create(Fields **result, const char *directory, int count, int cars,
         cfg.no_ball_rot = 0;
         auto fields = std::make_unique<Fields>(cfg, arena, seed);
         read_state<<<(count*cars+127)/128,128,0,stream>>>(fields->sim.device_view(),
-            count, cars, fields->drivers.ptr, dst, true, nullptr);
+            count, cars, fields->drivers.ptr, dst, true, nullptr, nullptr);
         check(cudaStreamSynchronize(stream));
         *result = fields.release(); });
+}
+
+// Optional separately allocated view keeps the original buffer ABI intact.
+API norm_bind_touch_tick(Fields *f, float *touch_tick)
+{
+    f->touch_tick = touch_tick;
+    return nullptr;
 }
 
 API norm_step(Fields *f, float *dst, const float *inputs, cudaStream_t stream)
@@ -222,11 +274,11 @@ API norm_step(Fields *f, float *dst, const float *inputs, cudaStream_t stream)
         int total = f->cars * f->count;
         int blocks = (total+127) / 128;
         for (int t = 0; t < ticks; ++t) {
-            drive<<<blocks,128,0,stream>>>(total, f->sim.device_view(), inputs, f->drivers.ptr, f->controls.ptr);
+            drive<<<blocks,128,0,stream>>>(total, f->sim.device_view(), inputs, f->drivers.ptr, f->controls.ptr, t);
             f->sim.step_with_device_controls(f->controls.ptr, 1, total, stream);
         }
         read_state<<<blocks,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
-            f->drivers.ptr, dst, false, nullptr); });
+            f->drivers.ptr, dst, false, nullptr, f->touch_tick); });
 }
 
 // One host call between rollouts. All supplied poses are fresh grounded
@@ -241,22 +293,10 @@ API norm_load(Fields *f, float *dst, const float *starts, uint64_t seed, cudaStr
         std::vector<BallState> balls(f->count);
         for (int env = 0; env < f->count; ++env) {
             const float *p = starts + env * (9 + 19 * f->cars);
-            auto &ball = balls[env];
-            ball.pos = xyz(p);
-            ball.vel = xyz(p + 3);
-            ball.ang_vel = xyz(p + 6);
+            pose(balls[env], p);
             p += 9;
             for (int slot = 0; slot < f->cars; ++slot, p += 19) {
-                auto &car = cars[env * f->cars + slot];
-                car.pos = xyz(p);
-                car.vel = xyz(p + 3);
-                car.ang_vel = xyz(p + 6);
-                car.basis_forward = xyz(p + 9);
-                car.basis_right = xyz(p + 12);
-                car.basis_up = xyz(p + 15);
-                car.basis_authoritative = 1;
-                car.boost = p[18];
-                car.boost_amount = p[18] * .01f;
+                pose(cars[env * f->cars + slot], p);
             }
         }
         // Clear retained contacts, timers, scores, pads and previous inputs.
@@ -266,9 +306,27 @@ API norm_load(Fields *f, float *dst, const float *starts, uint64_t seed, cudaStr
         f->sim.upload_wheel_runtime_states(wheels.data(), total, stream);
         f->sim.upload_ball_states(balls.data(), f->count, stream);
         read_state<<<(total+127)/128,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
-            f->drivers.ptr, dst, true, nullptr);
+            f->drivers.ptr, dst, true, nullptr, f->touch_tick);
         // The upload sources above are scoped to this call.
         check(cudaStreamSynchronize(stream)); });
+}
+
+API norm_load_device(Fields *f, float *dst, const float *starts, uint64_t seed, cudaStream_t stream)
+{
+    return guard([&]
+                 {
+        int total = f->count * f->cars;
+        f->sim.reset_to_kickoff(seed, stream);
+        auto view = f->sim.device_view();
+        const auto &cfg = f->sim.config();
+        load_device<<<(total+127)/128,128,0,stream>>>(view, f->count, f->cars, starts);
+        // The same two public-state conversions that BatchSim uses for CPU
+        // imports. They set Bullet coordinates, basis and ball plane contacts.
+        detail::LaunchCanonicalizeImportedCars(detail::CarSpanFromBytes(view.car_states), total, stream, true);
+        detail::LaunchCanonicalizeImportedBalls(view.ball_states, f->count,
+            const_cast<detail::WorldSolverScratch*>(view.solver_scratch), cfg.mutator, cfg.tick_dt, stream);
+        read_state<<<(total+127)/128,128,0,stream>>>(view, f->count, f->cars,
+            f->drivers.ptr, dst, true, nullptr, f->touch_tick); });
 }
 
 API norm_reset(Fields *f, float *dst, const uint8_t *reset, const int64_t *seeds, cudaStream_t stream)
@@ -278,7 +336,7 @@ API norm_reset(Fields *f, float *dst, const uint8_t *reset, const int64_t *seeds
         commands<<<(f->count+127)/128,128,0,stream>>>(f->count, reset, seeds, f->commands.ptr);
         f->sim.apply_env_commands_device(f->commands.ptr, f->count, stream);
         read_state<<<(f->count*f->cars+127)/128,128,0,stream>>>(f->sim.device_view(),
-            f->count, f->cars, f->drivers.ptr, dst, false, reset); });
+            f->count, f->cars, f->drivers.ptr, dst, false, reset, f->touch_tick); });
 }
 
 API norm_destroy(Fields *f)

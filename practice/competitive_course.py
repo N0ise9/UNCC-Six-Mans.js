@@ -75,7 +75,7 @@ def current(report, area=None):
 
 
 def begin(report, state, kind, area):
-    """A pending assessment pins the weights until ALL its starts are counted."""
+    """A pending assessment pins one copy until ALL its starts are counted."""
     if kind not in ("placement", "exam", "retention") or state["pending"]:
         raise ValueError("Invalid or overlapping competitive assessments")
     skill = current(report, area)
@@ -85,6 +85,8 @@ def begin(report, state, kind, area):
     needed = dict(placement=WINDOW, exam=EXAM, retention=RETENTION)[kind]
     report["assessments"] += 1
     state["pending"] = dict(kind=kind, seed=randbits(96), area=area, tier=tier, rows=[])
+    if kind == "placement" and skill[kind] and skill[kind]["qualified"] is not None:
+        skill["lastPlacement"] = skill[kind]
     skill[kind] = dict(**score([]), tier=tier, needed=needed, requiredRate=RATES[tier-1],
                        qualified=None, update=report["updates"])
     report["assessing"] = area

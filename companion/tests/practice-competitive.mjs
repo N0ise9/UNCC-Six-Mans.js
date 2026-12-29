@@ -46,6 +46,25 @@ test("competitive progress distinguishes active tests, stale reports, rechecks a
   assert.equal(done.skills.length, 8);
 });
 
+test("continuous practice distinguishes the live learner and the frozen exam", () => {
+  const row = report();
+  row.gpuPractice = { enabled:true, continuous:true, fields:256, starts:6144, decisions:99999,
+    updates:24, seconds:16, mode:2, duringTests:7, moveUpdates:18, startsPerSecond:310.5, private:"private" };
+  row.testingUpdate = 15;
+  row.skills[0].gpuStarts = 6144;
+  row.skills[0].lastPlacement = { ...row.skills[0].placement, qualified:false };
+  const { metrics } = competitiveSnapshot(row);
+  assert.equal(metrics.testingUpdate, 15);
+  assert.equal(metrics.updates, 21);
+  assert.equal(metrics.gpuPractice.startsPerSecond, 310.5);
+  assert.equal(metrics.gpuPractice.duringTests, 7);
+  assert.equal(metrics.skills[0].gpuStarts, 6144);
+  assert.equal(metrics.skills[0].lastPlacement.qualified, false);
+  assert.equal(JSON.stringify(metrics).includes("private"), false);
+  row.testingUpdate = 99;
+  assert.equal(competitiveSnapshot(row).metrics.testingUpdate, undefined);
+});
+
 test("GPU practice and weakest-mode focus stay separate from official results and hide private reasons", () => {
   const row = report();
   row.gpuPractice = { enabled:true, fields:128, starts:5400, decisions:148200, updates:15, seconds:5.75, mode:3,

@@ -1,7 +1,7 @@
 """Tensor-only rollouts and PPO for an isolated copy of Norm's direct driver.
 
-The movement selector is frozen. Only the raw eight-control policy and
-its critic are trained. The live trainer and promotion state are untouched.
+Competitive practice can include the movement selector and its correction
+policy. Standalone self-play excludes controls from frozen movements.
 """
 
 from copy import deepcopy
@@ -13,13 +13,11 @@ from typing import NamedTuple
 import torch
 from torch.nn import functional as F
 
-from arena import Controls
 from match_freedom import (
     DirectLearner,
     INPUTS,
     MAX_KL,
     _imitation,
-    _lesson_batch,
     _parameters,
 )
 from match_retention import LENGTH, LIMIT
@@ -99,6 +97,7 @@ class Actor:
         self.movement = None
         self.foundation = None
         self._lessons = None
+        self.rehearsal_strength = 1.
         # Captured rollouts read this same address after every schedule change.
         self._scale = self.driver.bias.new_ones(())
         self.exploration = 1.0
@@ -161,13 +160,15 @@ class Actor:
         for group in self.optimizer.param_groups:
             group["lr"] = min(group["lr"], 3e-5)
 
+    @torch.no_grad()
     def rehearse(self, memory):
-        """Prepare immutable, previously verified commands once before training.
+        """Prepare immutable commands on the learner device when memory changes.
 
         Preserve all rows, including releases between consecutive jumps. The
-        live driver's lesson encoder uses each row's executed input history
-        to weight button edges and mask mechanically unavailable controls.
+        direct-driver lesson weights match match_freedom._lesson_batch with
+        equal per-row quality. Executed input history determines button edges.
         """
+        self._lessons = None
         if memory is None:
             return 0
         x, y = memory.get("states"), memory.get("actions")
@@ -184,16 +185,24 @@ class Actor:
             raise ValueError("Invalid retained driver lessons")
         if not x.numel():
             return 0
-        states = x.detach().cpu().float().reshape(-1, INPUTS).numpy()
-        commands = y.detach().cpu().float().reshape(-1, 8).tolist()
-        lessons = [
-            (s, Controls(*a), 1.0) for s, a in zip(states, commands, strict=True)
-        ]
-        rows = _lesson_batch(lessons, direct=True, limit=LIMIT * LENGTH)
-        self._lessons = tuple(
-            torch.as_tensor(row, device=self.driver.bias.device) for row in rows
-        )
-        return len(lessons)
+        device = self.driver.bias.device
+        x = x.detach().to(device, dtype=torch.float32, copy=True).reshape(-1, INPUTS)
+        y = y.detach().to(device, dtype=torch.float32, copy=True).reshape(-1, 8)
+        valid = (torch.isfinite(x).all() & (x[:, -8:] == 0.).all()
+                 & (y[:, :5].abs() <= 1.).all() & ((y[:, 5:] == 0.) | (y[:, 5:] == 1.)).all())
+        if not valid.item():
+            raise ValueError("Invalid retained control observation or command")
+        fuel, ground = x[:, 10] > 0., x[:, 11] > .5
+        was, down = x[:, -12:-9] > .5, y[:, 5:].bool()
+        air = ~ground | down[:, 0]
+        jump = ground | (x[:, -9] > .5) | was[:, 0]
+        axes = torch.stack((~(fuel & down[:, 1]), ground, air, air, air), -1).float()
+        buttons = torch.stack((jump, fuel, ground), -1).float()/len(x)
+        timed = buttons * torch.where(down == was, 1., torch.where(down, 3., 4.))
+        scale = torch.cat((axes/axes.sum(-1, keepdim=True)/len(x),
+                           .30*timed*(buttons.sum(0)/timed.sum(0).clamp_min(1e-12))), -1)
+        self._lessons = x, y, scale
+        return len(x)
 
     @torch.no_grad()
     def retention_metrics(self):
@@ -293,6 +302,7 @@ class Actor:
         timeout=None,
         timeout_value=None,
         policy_mask=None,
+        movements=None,
         first_play_only=False,
         epochs=4
     ):
@@ -322,6 +332,12 @@ class Actor:
             or policy_mask.device != value.device
         ):
             raise ValueError("Expected a boolean policy mask matching the value tensor")
+        if movements is not None:
+            from gpu_moves import Choices
+            if (policy_mask is None or movements.shape != (*value.shape, Choices.width)
+                    or movements.device != value.device):
+                raise ValueError("Expected matching movement samples and control mask")
+            movements = movements.reshape(n, Choices.width)
         model, optim = self.driver.model, self.driver.optimizer
         with torch.no_grad():
             last = self.values(next_x)
@@ -345,9 +361,16 @@ class Actor:
                 action = action.reshape(n, 8).index_select(0, indices)
                 log_prob, value = select(log_prob), select(value)
                 targets, adv, raw = select(targets), select(adv), select(raw)
+                if movements is not None:
+                    movements = movements.index_select(0, indices)
                 n = len(indices)
             count = n if policy_mask is None else int(raw.sum().item())
-            if not count:
+            choices = None
+            if movements is not None:
+                choices = Choices(self.driver.strategy, x.reshape(n, INPUTS), raw.reshape(n), movements)
+                if not choices.offered:
+                    choices = None
+            if not count and choices is None:
                 return dict(
                     decisions=n,
                     rawDecisions=0,
@@ -364,7 +387,7 @@ class Actor:
                     sampledJumpPct=0.0,
                     **self.retention_metrics(),
                 )
-            if count == n:
+            if count == n or choices is not None:
                 adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(0.03)
             else:
                 centered = (adv - (adv * raw).sum() / count) * raw
@@ -375,7 +398,8 @@ class Actor:
             raw = raw.reshape(n)
             # Losses are averaged by minibatch, then accumulated by row count.
             # Undo dilution by frozen rows for every term except the critic.
-            weight = raw.to(adv.dtype) * (n / count)
+            weight = raw.to(adv.dtype) * (n / max(1, count))
+            policy_weight = torch.ones_like(weight) if choices is not None else weight
             x, action, log_prob = (
                 x.reshape(n, INPUTS),
                 action.reshape(n, 8),
@@ -405,7 +429,11 @@ class Actor:
             )
             if not valid.item():
                 raise ValueError("Stale or invalid direct control rollout")
-            opening = ((x[:, 13] == 1.0) & (x[:, 26] == 0.0) & raw).float()
+            opening = ((x[:, 13] == 1.0) & (x[:, 26] == 0.0)).float()
+            if choices is not None:
+                log_prob = choices.likelihood(slice(None), choices.dist(slice(None), old=True), log_prob)
+            else:
+                opening *= raw
             if self.parent is not None:
                 reference = torch.cat([self.parent(batch) for batch in batches])
             if self._lessons is not None:
@@ -414,17 +442,19 @@ class Actor:
 
         def objectives(output, rows):
             dist = self._distribution(output)
-            ratio = (
-                (_log_prob(dist, action[rows]) - log_prob[rows])
-                .clamp(-16.0, 16.0)
-                .exp()
-            )
+            ll = _log_prob(dist, action[rows])
+            entropies = sum(d.entropy().sum(-1) for d in dist)
+            if choices is not None:
+                branch = choices.dist(rows)
+                ll = choices.likelihood(rows, branch, ll)
+                entropies = choices.entropy(rows, branch, entropies)
+            ratio = (ll - log_prob[rows]).clamp(-16.0, 16.0).exp()
             policy = -(
-                weight[rows]
+                policy_weight[rows]
                 * torch.minimum(ratio * adv[rows], ratio.clamp(0.82, 1.18) * adv[rows])
             ).mean()
             critic = F.smooth_l1_loss(output[:, -1], targets[rows])
-            entropy = (weight[rows] * sum(d.entropy().sum(-1) for d in dist)).mean()
+            entropy = (policy_weight[rows] * entropies).mean()
             drift = output.new_zeros(())
             if self.parent is not None:
                 # Anchor the underlying deployed policy. Annealing must not
@@ -441,10 +471,16 @@ class Actor:
             return policy, critic, entropy, ratio, drift
 
         params = tuple(model.parameters())
+        optimizers = [optim]
+        if choices is not None:
+            params += tuple(choices.model.parameters())
+            optimizers.append(choices.optimizer)
         accepted = 0
         output, kl = old, old.new_zeros(())
+        move_kl = old.new_zeros(())
         for _ in range(epochs):
-            optim.zero_grad(set_to_none=True)
+            for opt in optimizers:
+                opt.zero_grad(set_to_none=True)
             for i, batch in enumerate(batches):
                 start = i * self.chunk
                 policy, critic, entropy, _, drift = objectives(
@@ -458,14 +494,15 @@ class Actor:
                 # One auxiliary gradient per epoch, independent of chunk count.
                 # Never treat a demonstration as an on-policy action or reward.
                 imitation = _imitation(model(states), self.driver.bias, labels, scale)
-                (0.025 * min(1.0, len(states) / 8.0) * imitation).backward()
+                (0.025 * self.rehearsal_strength * min(1.0, len(states) / 8.0) * imitation).backward()
             torch.nn.utils.clip_grad_norm_(params, 0.75, error_if_nonfinite=True)
             # Same joint-distribution budget as the raw learner, including a
             # separate kickoff check so open play cannot hide run-up damage.
             with torch.no_grad():
                 before = [p.clone() for p in params]
-                moments = deepcopy(optim.state_dict())
-                optim.step()
+                moments = [deepcopy(opt.state_dict()) for opt in optimizers]
+                for opt in optimizers:
+                    opt.step()
                 for attempt in range(9):
                     proposed = torch.cat([model(batch) for batch in batches])
                     current = self._distribution(proposed)
@@ -473,10 +510,15 @@ class Actor:
                         torch.distributions.kl_divergence(a, b).sum(-1)
                         for a, b in zip(previous, current)
                     )
+                    if choices is not None:
+                        shift = choices.divergence(shift)
+                        proposal_kl = (shift*choices.available).sum()/choices.offered
                     change = torch.maximum(
-                        (shift * weight).mean(),
+                        (shift * policy_weight).mean(),
                         (shift * opening).sum() / opening.sum().clamp_min(1),
                     )
+                    if choices is not None:
+                        change = torch.maximum(change, proposal_kl)
                     if self._lessons is not None:
                         # Safety on scarce verified states cannot be diluted
                         # by a much larger batch of unrelated self-play rows.
@@ -488,6 +530,8 @@ class Actor:
                         change = torch.maximum(change, lesson_kl)
                     if change.item() <= MAX_KL:
                         output, kl = proposed, change
+                        if choices is not None:
+                            move_kl = proposal_kl
                         accepted += 1
                         break
                     for p, prior in zip(params, before):
@@ -495,7 +539,8 @@ class Actor:
                 else:
                     for p, prior in zip(params, before):
                         p.copy_(prior)
-                    optim.load_state_dict(moments)
+                    for opt, state in zip(optimizers, moments, strict=True):
+                        opt.load_state_dict(state)
                     # Keep any earlier accepted epochs and their exact metrics.
                     break
                 if attempt:
@@ -520,6 +565,11 @@ class Actor:
                 entropy=entropy.item(),
                 kl=kl.item(),
                 parentKL=drift.item(),
-                clipPct=100.0 * (weight * ((ratio - 1.0).abs() > 0.18)).mean().item(),
+                clipPct=100.0 * (policy_weight * ((ratio - 1.0).abs() > 0.18)).mean().item(),
+                moveOffered=choices.offered if choices is not None else 0,
+                moveChosen=n-count if choices is not None else 0,
+                launchChosen=choices.launches if choices is not None else 0,
+                moveUpdates=int(accepted > 0 and choices is not None),
+                moveKl=move_kl.item(),
                 **self.retention_metrics(),
             )

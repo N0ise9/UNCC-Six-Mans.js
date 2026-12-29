@@ -1138,7 +1138,7 @@ footer{margin:20px 3px;max-width:1030px}
           <dl class="metrics" id="competitiveMetrics"></dl>
           <div id="competitiveGPU" hidden>
             <div class="row"><b id="competitiveGPUState"></b><div class="inline" id="competitiveGPUTotals"></div></div>
-            <p>Extra GPU starts are separate from RocketSim practice. Only RocketSim tests count toward tier advancement and graduation.</p>
+            <p id="competitiveGPUHelp"></p>
           </div>
           <div id="competitiveSkills" role="group" aria-label="Choose a skill to inspect"></div>
           <p id="competitiveNotes"></p>
@@ -5463,7 +5463,8 @@ footer{margin:20px 3px;max-width:1030px}
     const skills=c.skills;
     $('competitiveReport').hidden=!skills?.length;
     if(!skills?.length)return;
-    const current=skills.find(s=>s.area===(c.assessing||c.active));
+    const gpu=c.gpuPractice,continuous=gpu?.continuous;
+    const current=skills.find(s=>s.area===((continuous?c.active:c.assessing)||c.active));
     const selected=skills.find(s=>s.area===competitiveArea)??current??skills[0];
     const tier=s=>'Tier '+fmt(s.tier)+'/7';
     const delay=s=>s.delayMs?fmt(s.delayMs)+' ms delay':'Full speed';
@@ -5471,19 +5472,31 @@ footer{margin:20px 3px;max-width:1030px}
       c.phase==='retention'?'Checking original Academy precision':'Course results';
     $('competitiveCount').textContent=fmt(skills.filter(s=>s.qualified).length)+' of '+fmt(skills.length)+' qualified';
     list('competitiveMetrics').append(
-      desc('RocketSim starts',fmt(c.attempts),number(c.decisions)?fmt(c.decisions)+' decisions':'Excludes assessments'),
+      continuous?desc('GPU practice',fmt(gpu.starts),c.running&&number(gpu.startsPerSecond)?num(gpu.startsPerSecond,' starts/s',1):'Total simulated starts'):
+        desc('RocketSim starts',fmt(c.attempts),number(c.decisions)?fmt(c.decisions)+' decisions':'Excludes assessments'),
       desc('Network updates',fmt(c.updates),'From generation '+fmt(c.parentGeneration)),
-      desc('Simulation workers',fmt(c.workers),[c.device,c.lastBatchSeconds?num(c.lastBatchSeconds,' s last batch',2):''].filter(Boolean).join(' · ')),
+      continuous?desc('RocketSim checks',number(c.testingUpdate)?'Update '+fmt(c.testingUpdate):'Between tests',fmt(c.workers)+' CPU workers'):
+        desc('Simulation workers',fmt(c.workers),[c.device,c.lastBatchSeconds?num(c.lastBatchSeconds,' s last batch',2):''].filter(Boolean).join(' · ')),
       desc('Academy certificates',fmt(c.certificates),'Original precision training'));
-    const gpu=c.gpuPractice;
     $('competitiveGPU').hidden=!gpu;
     if(gpu){
       const label=$('competitiveGPUState');
-      label.textContent='GPU practice · '+(gpu.enabled?'Enabled':'Off')+(gpu.mode?' · '+format(gpu.mode):'');
-      label.className=gpu.enabled?'mint':'sub';
-      list('competitiveGPUTotals').append(...[fmt(gpu.fields)+' fields',fmt(gpu.starts)+' starts',
-        fmt(gpu.decisions)+' decisions',fmt(gpu.updates)+' updates',num(gpu.seconds,' s',1)]
-        .map(value=>el('small',value)));
+      const active=gpu.enabled&&c.running&&!c.stopping&&!!c.active;
+      label.textContent=(continuous?'Continuous GPU practice':'GPU practice')+' · '+
+        (!gpu.enabled?'Off':active?'Running':'Stopped')+(gpu.mode?' · '+format(gpu.mode):'');
+      label.className=active?'mint':'sub';
+      const totals=continuous?[fmt(gpu.fields)+' fields',fmt(gpu.decisions)+' decisions',
+        fmt(gpu.moveUpdates??0)+' movement updates',fmt(gpu.duringTests??0)+' updates during tests']:
+        [fmt(gpu.fields)+' fields',fmt(gpu.starts)+' starts',fmt(gpu.decisions)+' decisions',
+        fmt(gpu.updates)+' updates',num(gpu.seconds,' s',1)];
+      list('competitiveGPUTotals').append(...totals.map(value=>el('small',value)));
+      const tested=skills.find(s=>s.area===c.assessing);
+      $('competitiveGPUHelp').textContent=continuous?
+        (tested&&number(c.testingUpdate)?(active?'RocketSim is checking ':'Saved test for ')+tested.name+
+          ' at update '+fmt(c.testingUpdate)+'. '+(active?'The learner continues at update '+fmt(c.updates)+'. ':''):'')+
+          'Only frozen RocketSim tests can advance Norm.'+
+          (number(c.qualifiedUpdate)?' Last qualified copy at update '+fmt(c.qualifiedUpdate)+'.':''):
+        'GPU starts are separate from RocketSim practice. Only RocketSim tests count toward tier advancement and graduation.';
     }
     const grid=$('competitiveSkills');
     for(const [i,s] of skills.entries()){
@@ -5492,15 +5505,18 @@ footer{margin:20px 3px;max-width:1030px}
       button.onclick=()=>{competitiveArea=s.area;showCompetitive(c);};
       button.setAttribute('aria-pressed',String(s===selected));
       const title=el('span',null,'row'),line=el('span',null,'row');
-      const {passed,total}=s.recent;
-      const badge=s.qualified?'Qualified':s.focusMode?format(s.focusMode)+' focus':s===current?'Current':s.attempts?'Practiced':'Upcoming';
+      const paper=s.placement?.qualified==null?s.lastPlacement:s.placement;
+      const {passed,total}=(continuous?paper:s.recent)??{passed:0,total:0};
+      const badge=c.assessing===s.area&&continuous?'Testing':s.qualified?'Qualified':s.focusMode?format(s.focusMode)+' focus':s===current?'Current':s.attempts||s.gpuStarts?'Practiced':'Upcoming';
       title.append(el('b',s.name),el('small',badge,s.qualified?'mint':s===current?'blue':''));
       const track=el('span',null,'ticks'),fill=el('i');
       fill.style.width=(total?100*passed/total:0)+'%';
-      fill.className=total&&passed<s.requiredRate*total?'amber':'mint';
+      fill.className=(continuous?paper?.qualified===false:total&&passed<s.requiredRate*total)?'amber':'mint';
       track.append(fill);
       line.append(el('small',tier(s)+' · '+delay(s)),el('b',total?pc(passed,total):'—'));
-      button.replaceChildren(title,line,track,el('small',fmt(passed)+'/'+fmt(total)+' in practice · '+pc(s.requiredRate,1)+' target'));
+      const outcome=continuous?(total?fmt(passed)+'/'+fmt(total)+' on tier '+fmt(paper.tier)+' test':'No completed test'):
+        fmt(passed)+'/'+fmt(total)+' in practice';
+      button.replaceChildren(title,line,track,el('small',outcome+' · '+pc(s.requiredRate,1)+' target'));
     }
     const audit=c.mechanical;
     const skillName=id=>practiceSnapshot?.practice?.academy?.suite?.lessons?.find(s=>s.id===id)?.name||id.replaceAll('_',' ');
@@ -5509,14 +5525,17 @@ footer{margin:20px 3px;max-width:1030px}
         (audit.lastSkill?' · '+skillName(audit.lastSkill)+' test '+fmt(audit.lastTest)+'/3 · '+
           fmt(audit.lastPassed)+'/'+fmt(audit.lastTotal)+(audit.lastQualified?' passed':' needs review'):'')+
         (audit.failed.length?' · Review needed for '+audit.failed.map(skillName).join(', '):'')+'.':'');
-    $('competitiveDetail').textContent=selected.name+' · '+tier(selected)+' · '+fmt(selected.attempts)+' practice starts';
+    $('competitiveDetail').textContent=selected.name+' · '+tier(selected)+' · '+
+      (continuous?fmt(selected.gpuStarts??0)+' GPU starts since switch':fmt(selected.attempts)+' practice starts');
     $('competitiveMode').hidden=!selected.focusMode;
     $('competitiveMode').textContent=selected.focusMode?'Half of practice is reserved for '+format(selected.focusMode)+
       ', the weakest mode. The rest rotates through all modes. Tests stay balanced.':'';
     $('competitiveFollow').hidden=!competitiveArea||!current;
     const checks=list('competitiveChecks');
-    checks.append(competitiveResult('Practice',selected.recent,selected.requiredRate,selected.windowSize),
-      competitiveResult('Tier test',selected.placement),competitiveResult('Full-speed exam',selected.exam));
+    if(!continuous)checks.append(competitiveResult('Practice',selected.recent,selected.requiredRate,selected.windowSize));
+    if(continuous&&selected.placement?.qualified==null&&selected.lastPlacement)
+      checks.append(competitiveResult('Last completed test',selected.lastPlacement));
+    checks.append(competitiveResult('Tier test',selected.placement),competitiveResult('Full-speed exam',selected.exam));
     if(selected.retention)checks.append(competitiveResult('Retention test',selected.retention));
   }
   $('competitiveFollow').onclick=()=>{competitiveArea=null;showCompetitive(practiceSnapshot.practice.competitive);};

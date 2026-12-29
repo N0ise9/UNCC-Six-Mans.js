@@ -1,7 +1,5 @@
-"""Frozen LAN launch and retained-movement controller for batched self-play.
-
-Keep the selector and its corrections deterministic. Only the raw policy
-receives gradients, and only when it actually controlled the car.
+"""Batched launches and retained movements. Competitive practice samples the
+selector and corrections. Standalone self-play keeps deterministic proposals.
 """
 import torch
 from torch.nn.functional import linear
@@ -85,7 +83,7 @@ class Library:
         self.attempted.masked_fill_(restart[:, None], False)
         self.blocked.masked_fill_(restart[:, None], 0)
 
-    def select(self, x, raw, demo):
+    def select(self, x, raw, demo, *, training=False):
         launch = x[..., 13].bool()
         valid = ~demo.bool()
         lead = launch & (x[..., 26] == 0)
@@ -126,8 +124,20 @@ class Library:
         w1, b1, w2, b2 = self.network
         output = linear(linear(features, w1, b1).tanh(), w2, b2)
         gate = torch.where(launch, 5.5, torch.where(index > 0, 4.5, 2.1))
-        taken = available & (output[..., 13]+gate >= 0)
-        mean, _, shift = _parameters(output, torch.tanh)
+        odds = output[..., 13]+gate
+        mean, log_std, shift = _parameters(output, torch.tanh)
+        toggles = shift - torch.where(launch, 8., 6.)[..., None]
+        if training:
+            taken = available & (torch.rand_like(odds) < odds.sigmoid())
+            mean = mean + log_std.exp()*torch.randn_like(mean)
+            flips = torch.rand_like(toggles) < toggles.sigmoid()
+            # Preserve the unsaturated sample. The observation prefix is
+            # already present in the rollout. Keep a fixed graph shape.
+            record = torch.cat((available[..., None], features[..., STATE:], output,
+                                mean, flips), -1)
+        else:
+            taken = available & (odds >= 0)
+            flips = toggles >= 0
         full = mean.sign()*((mean.abs()-.85)/.15).clamp(0., 1.)
         precision = torch.cat((.02*mean[..., :2]+.98*full[..., :2],
                                .002*mean[..., 2:]+.998*full[..., 2:]), -1)
@@ -135,10 +145,71 @@ class Library:
         offset = torch.where(launch[..., None], precision, normal)
         axes = proposal[..., :5]
         axes = (axes + offset*(1.+axes.abs())).clamp(-1., 1.)
-        buttons = proposal[..., 5:].bool() ^ (shift >= torch.where(launch, 8., 6.)[..., None])
+        buttons = proposal[..., 5:].bool() ^ flips
         controls = torch.where(taken[..., None], torch.cat((axes, buttons), -1), raw)
         self.blocked.masked_fill_(available & ~launch & ~taken, 3)
         more = taken & (index+1 < length)
         self.row.copy_(row.masked_fill(~more, -1))
         self.index.copy_((index+1).masked_fill(~more, 0))
-        return controls, taken
+        return (controls, taken, record) if training else (controls, taken)
+
+
+class Choices:
+    """Device counterpart of match_moves.Batch for launches and saved runs.
+
+    The previous car state determines whether a proposal exists. Its gate
+    contributes to both acceptance and rejection. Only the chosen control
+    branch contributes its action probability.
+    """
+    width = 1 + 11 + 14 + 8
+
+    def __init__(self, strategy, x, raw, records):
+        if strategy is None or records.shape != (len(x), self.width):
+            raise ValueError("Expected a movement strategy and one record per row")
+        self.model, self.optimizer = strategy.model, strategy.optimizer
+        self.available = records[:, 0].bool()
+        self.features = torch.cat((x[:, :STATE], records[:, 1:12]), -1)
+        self.output = records[:, 12:26]
+        self.adjustment = records[:, 26:]
+        self.taken = (~raw).float()
+        launch = self.features[:, -3].bool()
+        self.gate = torch.where(launch, 5.5, torch.where(self.features[:, -1] > 0, 4.5, 2.1))
+        self.bias = torch.where(launch, -8., -6.)
+        buttons = self.adjustment[:, 5:]
+        valid = (torch.isfinite(records).all() & (records[:, 0] == self.available).all()
+                 & (self.available | raw).all() & ((buttons == 0.) | (buttons == 1.)).all()
+                 & (torch.isclose(self.model(self.features), self.output, atol=.0005).all(-1)
+                    | ~self.available).all())
+        ok, self.offered, self.launches = torch.stack((
+            valid, self.available.sum(), (launch & ~raw).sum())).tolist()
+        if not ok:
+            raise ValueError("Stale or invalid movement rollout")
+
+    def dist(self, rows, old=False):
+        from torch.distributions import Normal, Bernoulli
+        out = self.output[rows] if old else self.model(self.features[rows])
+        mean, log_std, shift = _parameters(out, torch.tanh)
+        return (Bernoulli(logits=out[:, 13]+self.gate[rows], validate_args=False),
+                Normal(mean, log_std.exp(), validate_args=False),
+                Bernoulli(logits=shift+self.bias[rows, None], validate_args=False))
+
+    def likelihood(self, rows, dist, raw):
+        gate, analog, toggles = dist
+        sample = self.adjustment[rows]
+        branch = analog.log_prob(sample[:, :5]).sum(1) + toggles.log_prob(sample[:, 5:]).sum(1)
+        return (self.available[rows]*gate.log_prob(self.taken[rows])
+                + torch.where(self.taken[rows].bool(), branch, raw))
+
+    def entropy(self, rows, dist, raw):
+        gate, analog, toggles = dist
+        branch = analog.entropy().sum(1) + toggles.entropy().sum(1)
+        # The gate should not prefer one branch just because its controls
+        # have wider dispersion.
+        return raw + self.available[rows]*(gate.entropy()+gate.probs.detach()*(branch-raw))
+
+    def divergence(self, raw):
+        from torch.distributions import kl_divergence
+        prev = self.dist(slice(None), old=True)
+        a, b, c = (kl_divergence(p, q) for p, q in zip(prev, self.dist(slice(None))))
+        # Chain rule, including the alternate controls even when not chosen.
+        return raw + self.available*(a+prev[0].probs*(b.sum(1)+c.sum(1)-raw))

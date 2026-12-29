@@ -208,27 +208,36 @@ class Retention:
         for game in games:
             source = "teacher" if game.get("examples") else "autonomous" if direct else "assisted"
             for kind, x, commands in _windows(game, self.width):
-                # Identical retries should not fill the library. A new outcome
-                # can replace the previous one only when it is stronger.
-                duplicate = next((i for i, row in enumerate(self.entries)
-                                  if np.array_equal(x[0], row[2][0])), None)
-                if duplicate is not None:
-                    if QUALITY[self.entries[duplicate][1]] >= QUALITY[kind]:
-                        continue
-                    self.entries.pop(duplicate)
-                elif len(self.entries) == LIMIT:
-                    # Keep the source and skill mix balanced, then evict the
-                    # oldest overrepresented situation. Count the incoming
-                    # approach too so repeated retries replace similar runs.
-                    counts = Counter(row[:2] for row in self.entries)
-                    groups = [_situation(row) for row in self.entries]
-                    demand = Counter(groups)
-                    demand[_situation((source, kind, x, commands))] += 1
-                    i = max(range(LIMIT), key=lambda j: (counts[self.entries[j][:2]], demand[groups[j]]))
-                    self.entries.pop(i)
-                self.entries.append((source, kind, x, commands))
-                self.accepted += 1
+                self.admit(source, kind, x, commands)
         return self.accepted-before
+
+    def admit(self, source, kind, x, commands):
+        """One verified, finite sequence after its play's outcome is known."""
+        if (source not in SOURCES or kind not in QUALITY or
+                x.shape != (LENGTH, self.width) or x.dtype != np.float16 or
+                commands.shape != (LENGTH, 8) or commands.dtype != np.float32 or
+                not _valid(x, commands) or not commands.any()):
+            raise ValueError("Invalid retained sequence")
+        # Identical retries should not fill the library. A new outcome
+        # can replace the previous one only when it is stronger.
+        duplicate = next((i for i, row in enumerate(self.entries)
+                          if np.array_equal(x[0], row[2][0])), None)
+        if duplicate is not None:
+            if QUALITY[self.entries[duplicate][1]] >= QUALITY[kind]:
+                return
+            self.entries.pop(duplicate)
+        elif len(self.entries) == LIMIT:
+            # Keep the source and skill mix balanced, then evict the
+            # oldest overrepresented situation. Count the incoming
+            # approach too so repeated retries replace similar runs.
+            counts = Counter(row[:2] for row in self.entries)
+            groups = [_situation(row) for row in self.entries]
+            demand = Counter(groups)
+            demand[_situation((source, kind, x, commands))] += 1
+            i = max(range(LIMIT), key=lambda j: (counts[self.entries[j][:2]], demand[groups[j]]))
+            self.entries.pop(i)
+        self.entries.append((source, kind, x, commands))
+        self.accepted += 1
 
     def assess(self, generation, direct, reference):
         """Fade on repeated independent comparisons. Regression reopens coaching."""

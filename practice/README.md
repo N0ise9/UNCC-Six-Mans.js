@@ -30,14 +30,13 @@ after contact or an earlier goal. A pass needs a real reception and an
 advantage afterward. Passing uses doubles and standard. The other seven
 lessons use all three modes on both colors.
 
-Each tier starts with 120 RocketSim practice trials. Nexto makes its own
-decisions at 15 Hz. The delay applied to its controls drops one decision at
+Nexto makes its own decisions at 15 Hz. The delay applied to its controls drops one decision at
 a time from six to zero. Roughly one quarter of practice starts use full
 speed even at earlier tiers. A missed check with a gap of at least ten
 percentage points across modes reserves half the practice schedule for the
 weakest mode. The remaining half still includes all eligible modes.
 
-* A separate 120-start check freezes the driver at the current pressure.
+* A separate 120-start check freezes a copy of the driver at the current pressure.
   The required success rates are 55%, 60%, 65%, 70%, 75%, 85% and 98%.
   Each mode and every criterion must meet the target. The overall count
   requires all criteria on the same attempt.
@@ -51,18 +50,45 @@ weakest mode. The remaining half still includes all eligible modes.
   rules. A failed paper is preserved for review. It prevents a clean final
   qualification without erasing the original certificates.
 
-Run `npm run practice:setup-gpu` to build the CUDA simulator with scenario
-loading. When available, each RocketSim practice batch also trains the
-same direct policy on 256 GPU fields, or 64 with less available memory.
-The CPU prepares the starting states. The GPU runs each six-second play,
-including physics, observations, Nexto, the saved movement selector, rewards
-and a separate PPO update. The first goal ends credit for that field. GPU
-practice uses approximate outcomes. The full Academy fallback and selector
-updates use RocketSim, as do all checks and exams. The dashboard separates
-the two sets of counts. The course can run without CUDA using RocketSim.
+#### Continuous GPU practice
+
+Run `npm run practice:setup-gpu` to build the CUDA simulator with device
+scenario loading and contact timing. With a current build and sufficient
+memory, practice runs continuously on 256 GPU fields, or 64 with less
+headroom. The GPU generates the starts, screens out passive solutions,
+simulates the cars and ball, computes forecasts, runs Nexto and Norm,
+evaluates play outcomes and trains both control networks. No CPU simulation
+batch is required for a learning step. Without CUDA, the updated bridge or
+enough memory, the dashboard shows GPU practice off. The fallback uses
+120 RocketSim practice starts before each tier check.
+
+Each play lasts up to six seconds. The first goal ends learning credit
+for that field. PPO trains the decision to accept or reject a move and
+the controls actually used, including fine corrections to saved moves.
+Norm also rehearses retained commands. An uncontested final strike that
+adds forward speed and leads to a goal can enter the movement library.
+Kickoff rewards use contact times at 120 Hz and the advantage after the
+challenge. Pressure tests still use the independent RocketSim judge.
+
+After 12 accepted GPU updates, CPU workers test a frozen copy in the
+background. The live learner continues against Nexto while the copy takes
+its tests. The dashboard identifies both update numbers. It shows the
+latest completed tier result during a new test. Practice starts per second
+include checkpoint and scheduling time. Historical GPU totals carry over
+from earlier versions, while per-skill GPU counts begin at the switch.
+
+Placement, final exam and retention checks in a single qualification run
+all use the same weights, including after a restart. Only that copy can
+qualify. The GPU uses the launches and saved movements available to the
+neural selector. RocketSim also has the full Academy fallback used by LAN
+play. Physics, forecasts and some reward estimates can differ between the
+simulators. Qualification always depends on the independent tests.
 
 The `competitive` directory under the practice data folder holds the
 resumable checkpoint, progress report and frozen comparison snapshots.
+The latest learner is `candidate.pt`. A successful exam and all required
+retention tests produce `qualified.pt` with the tested weights. Check the
+dashboard for which lessons have passed and any precision review flags.
 The match trainer and LAN champion retain their own weights. Use a
 separate full-speed check to measure transfer, for example from the
 repository root.

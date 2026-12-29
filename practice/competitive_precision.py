@@ -48,15 +48,19 @@ def check(root, pool, key, variant):
     return result
 
 
-def recheck(home, pool, report, state):
+def next_paper(state):
     results = state.setdefault("precision", {})
     # Repeat all three independent exams per skill. Count a skill only when
     # every paper is finished. Preserve failures instead of re-rolling a pass.
     key = next((k for k in ORDER if len(results.get(k, ())) < 3), None)
-    if key is None:
-        return
-    tests = results.setdefault(key, [])
-    paper = check(home / "academy", pool, key, len(tests))
+    if key is not None:
+        return key, len(results.get(key, ()))
+
+
+def record(report, state, key, variant, paper):
+    if (key, variant) != next_paper(state):
+        raise ValueError("Out-of-order precision paper")
+    tests = state["precision"].setdefault(key, [])
     tests.append(paper)
     status = report["mechanical"]
     status.update(lastSkill=key, lastTest=len(tests), lastPassed=paper["passed"],
@@ -65,3 +69,9 @@ def recheck(home, pool, report, state):
         status["failed"].append(key)
     if len(tests) == 3:
         status["checked"] += 1
+
+
+def recheck(home, pool, report, state):
+    request = next_paper(state)
+    if request:
+        record(report, state, *request, check(home / "academy", pool, *request))

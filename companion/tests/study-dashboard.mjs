@@ -1588,6 +1588,16 @@ async function verify(firstVisit, skills) {
       byId("competitiveGPUTotals").textContent.includes("384 starts") && byId("competitiveMetrics").textContent.includes("120") &&
       byId("competitiveSkills").textContent.includes("3v3 focus") && byId("competitiveMode").textContent.includes("reserved for 3v3"),
       "GPU volume mixed with tier tests or weak mode missing");
+    window.competitiveLesson = { ...window.competitiveLesson, phase:"placement", assessing:"kickoff",
+      testingUpdate:6, gpuPractice:{...window.competitiveLesson.gpuPractice, continuous:true,
+        startsPerSecond:212.3, moveUpdates:8, duringTests:4} };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("competitiveGPUHelp").textContent.includes("update 6") &&
+      byId("competitiveGPUHelp").textContent.includes("update 10") &&
+      byId("competitiveGPUTotals").textContent.includes("4 updates during tests") &&
+      byId("competitiveMetrics").textContent.includes("starts/s"), "Live and frozen GPU progress not distinguished");
+    check(!contested.textContent.includes("Practice"), "Stale CPU practice rate republished as GPU training");
     layout();
     byId("competitiveSkills").children[1].click();
     check(!visible("competitiveMode"), "Inactive skill inherited an unrelated focus");

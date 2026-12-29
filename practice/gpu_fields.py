@@ -21,6 +21,12 @@ def _load():
     if hasattr(dll, "norm_load"):
         dll.norm_load.argtypes = (ptr, ptr, ptr, ct.c_uint64, ptr)
         dll.norm_load.restype = ct.c_char_p
+    if hasattr(dll, "norm_load_device"):
+        dll.norm_load_device.argtypes = (ptr, ptr, ptr, ct.c_uint64, ptr)
+        dll.norm_load_device.restype = ct.c_char_p
+    if hasattr(dll, "norm_bind_touch_tick"):
+        dll.norm_bind_touch_tick.argtypes = (ptr, ptr)
+        dll.norm_bind_touch_tick.restype = ct.c_char_p
     dll.norm_destroy.argtypes = (ptr,)
     for func in (dll.norm_create, dll.norm_step, dll.norm_reset, dll.norm_destroy):
         func.restype = ct.c_char_p
@@ -50,11 +56,16 @@ class Fields:
         self.scores = scores.view(n, 2)
         self.touched = touched.view(n, c)
         self.pedal = pedal.view(n, c)
+        self.touch_tick = torch.zeros_like(self.touched) if hasattr(self.dll, "norm_bind_touch_tick") else None
+        self._probe = None
+        self._screen = None
         self.handle = ct.c_void_p()
         with TemporaryDirectory() as tmp:
             mesh = write_field(tmp)
             _check(self.dll.norm_create(ct.byref(self.handle), bytes(mesh), n, c, seed,
                                         self._buffer.data_ptr(), self.stream.cuda_stream))
+        if self.touch_tick is not None:
+            _check(self.dll.norm_bind_touch_tick(self.handle, self.touch_tick.data_ptr()))
 
     def _pointer(self, tensor, dtype, shape):
         if not self.handle or torch.cuda.current_stream() != self.stream:
@@ -90,13 +101,64 @@ class Fields:
         _check(self.dll.norm_load(self.handle, self._buffer.data_ptr(), starts.data_ptr(),
                                   seed & ((1 << 64)-1), self.stream.cuda_stream))
 
+    def load_device(self, starts, seed):
+        """Install generated GPU starts on this stream without a host round trip."""
+        if not hasattr(self.dll, "norm_load_device"):
+            raise RuntimeError("Rebuild the GPU simulator for device-generated starts")
+        if type(seed) is not int or seed < 0 or not torch.is_tensor(starts):
+            raise ValueError("Invalid device start")
+        ptr = self._pointer(starts, torch.float32, (self.n, 9 + 19*self.c))
+        _check(self.dll.norm_load_device(self.handle, self._buffer.data_ptr(), ptr,
+                                         seed & ((1 << 64)-1), self.stream.cuda_stream))
+
+    def probe(self, count):
+        """Reuse a separate batch for passive-control checks, releasing it with this one."""
+        if self._probe is None or self._probe.n != count:
+            if self._probe is not None:
+                self._probe.__exit__(None, None, None)
+            self._probe = Fields(count, 1, 71)
+        return self._probe
+
+    def passive_contacts(self):
+        """Run three seconds of coast, throttle and boost in equal thirds."""
+        if self.c != 2 or self.n % 3:
+            raise ValueError("Use three equal batches of solo probe cars")
+        n = self.n//3
+        if self._screen is None:
+            actions = self.cars.new_zeros((self.n, 2, 8))
+            actions[n:, 0, 0] = 1.
+            actions[2*n:, 0, 6] = 1.
+            touched = torch.zeros_like(self.touched[:, 0], dtype=torch.bool)
+            graph = None
+            if self.stream != torch.cuda.default_stream(self.device):
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph, stream=self.stream):
+                    for _ in range(5):
+                        self.step(actions)
+                        touched.logical_or_(self.touched[:, 0].bool())
+            self._screen = actions, touched, graph
+        actions, touched, graph = self._screen
+        touched.zero_()
+        if graph is None:
+            for _ in range(45):
+                self.step(actions)
+                touched.logical_or_(self.touched[:, 0].bool())
+        else:
+            for _ in range(9):
+                graph.replay()
+        return touched.view(3, n).any(0)
+
     def __enter__(self):
         return self
 
     def __exit__(self, *args):
+        if self._probe is not None:
+            self._probe.__exit__(*args)
+            self._probe = None
         if self.handle:
             try:
                 self.stream.synchronize()
             finally:
+                self._screen = None
                 handle, self.handle = self.handle, None
                 _check(self.dll.norm_destroy(handle))

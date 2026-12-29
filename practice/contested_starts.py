@@ -16,8 +16,15 @@ from neural_intercept import intercepts
 AREAS = ("kickoff", "defense", "challenge", "boost", "dribble", "shooting", "aerial", "passing")
 
 
-def _scene(rng, area, size, tier, pads):
-    """Generate one candidate in coordinates where the learner attacks +Y."""
+def _scene(rng, area, size, tier, pads, *, batch=None):
+    """Generate scalar or batched candidates where the learner attacks +Y.
+
+    The training tensors and independent RocketSim tests share distributions.
+    Scalar draws stay lazy to preserve the existing seeded examinations.
+    """
+    heading, sine, cosine = (atan2, sin, cos) if batch is None else (batch.atan2, batch.sin, batch.cos)
+    floor_at = max if batch is None else lambda low, y: y.clamp_min(low)
+    cap_at = min if batch is None else lambda high, y: y.clamp_max(high)
     u = rng.uniform
     sign = lambda: rng.choice((-1, 1))
     wing = sign()
@@ -28,7 +35,7 @@ def _scene(rng, area, size, tier, pads):
     ours, theirs = [], []
 
     def place(team, px, py, tx, ty, speed, fuel, turn=0.):
-        team.append((px, py, atan2(ty - py, tx - px) + turn, speed, fuel))
+        team.append((px, py, heading(ty - py, tx - px) + turn, speed, fuel))
 
     z, vz = rs.RLConst.BALL_REST_Z, 0.
     if area == "defense":
@@ -48,10 +55,16 @@ def _scene(rng, area, size, tier, pads):
         # A small pad on the way to midfield, or the large side pad on
         # the way back inside. No car begins inside the pickup volume.
         pad_x, pad_y, big = rng.choice(pads)
-        wing = 1 if pad_x >= 0 else -1
-        px = pad_x + u(-340, 340) if not big else pad_x - wing*u(130, 460)
+        if batch is None:
+            wing = 1 if pad_x >= 0 else -1
+            px = pad_x + u(-340, 340) if not big else pad_x - wing*u(130, 460)
+        else:
+            wing = pad_x.sign()
+            px = batch.where(big, pad_x-wing*u(130, 460), pad_x+u(-340, 340))
         py = pad_y - u(550, 860)
-        x = pad_x - wing*(u(580, 880) if big else u(-160, 540))
+        offset = ((u(580, 880) if big else u(-160, 540)) if batch is None else
+                  batch.where(big, u(580, 880), u(-160, 540)))
+        x = pad_x - wing*offset
         y = pad_y + u(685, 1030)
         vx, vy = u(-150, 150), u(-155, 120)
         place(ours, px, py, pad_x, pad_y, u(490, 940), u(0, 9), sign()*u(.39, .63))
@@ -76,15 +89,17 @@ def _scene(rng, area, size, tier, pads):
         vx, vy = u(-215, 215), u(-135, 135)
         gap, speed = u(760, 1490), u(770, 1200)
         angle = u(-.51, .51)
-        place(ours, x+gap*sin(angle), y-gap*cos(angle), x, y,
+        place(ours, x+gap*sine(angle), y-gap*cosine(angle), x, y,
               speed, u(17, 89), sign()*u(.2, .46))
         gap += u(-125, 180) + extra*.55
-        place(theirs, x-gap*sin(angle)+u(-320, 320), y+gap*cos(angle), x, y,
+        place(theirs, x-gap*sine(angle)+u(-320, 320), y+gap*cosine(angle), x, y,
               speed+u(-130, 130), u(17, 89), u(-.38, .38))
     else:
         if area == "shooting":
             x, y = wing*u(110, 1840), u(1540, 3130)
-            vx = -wing*u(460, 1040) if rng.random() < .45 else u(-275, 275)
+            cross = rng.random() < .45
+            vx = ((-wing*u(460, 1040) if cross else u(-275, 275)) if batch is None else
+                  batch.where(cross, -wing*u(460, 1040), u(-275, 275)))
             vy, vz = u(-340, 35), u(0, 205)
             gap = u(670, 1350)
             tx = x + vx*gap/1600
@@ -99,7 +114,11 @@ def _scene(rng, area, size, tier, pads):
             place(ours, x+u(-250, 250), y-gap, x, y, u(450, 860), u(15, 80), sign()*u(.28, .61))
             # A shadowing defender sometimes has its nose toward its net.
             px, py = x + u(-450, 450), y + u(1580, 2390) + extra
-            tx, ty = (0, 5120) if rng.random() < .24 else (x, y)
+            retreat = rng.random() < .24
+            if batch is None:
+                tx, ty = (0, 5120) if retreat else (x, y)
+            else:
+                tx, ty = batch.where(retreat, 0., x), batch.where(retreat, 5120., y)
             place(theirs, px, py, tx, ty, u(290, 840), u(10, 92), u(-.56, .56))
 
     if size >= 2:
@@ -107,7 +126,7 @@ def _scene(rng, area, size, tier, pads):
             place(ours, -wing*u(650, 1680), y+u(410, 1300), -wing*230, 4550,
                   u(380, 840), u(18, 85), u(-.47, .47))
         else:
-            place(ours, -wing*u(1580, 2700), max(-4010, y-u(980, 2100)), x, y,
+            place(ours, -wing*u(1580, 2700), floor_at(-4010, y-u(980, 2100)), x, y,
                   u(390, 1010), u(16, 88), u(-.49, .49))
         if area in ("defense", "shooting"):
             place(theirs, -wing*u(1470, 2560), y+u(240, 1130), x, y,
@@ -121,9 +140,9 @@ def _scene(rng, area, size, tier, pads):
                   u(430, 780), u(11, 84), u(-.37, .37))
             place(theirs, u(-830, 830), u(1340, 2590), x, y, u(240, 990), u(10, 94))
         else:
-            place(ours, u(-1060, 1060), max(-4500, y-u(2390, 3420)), x, y,
+            place(ours, u(-1060, 1060), floor_at(-4500, y-u(2390, 3420)), x, y,
                   u(320, 1220), u(8, 88), u(-.5, .5))
-            place(theirs, -wing*u(1670, 2670), min(4410, y+u(1550, 2570)), 0, y,
+            place(theirs, -wing*u(1670, 2670), cap_at(4410, y+u(1550, 2570)), 0, y,
                   u(260, 970), u(12, 94), u(-.46, .46))
     return (x, y, z, vx, vy, vz), ours, theirs
 
