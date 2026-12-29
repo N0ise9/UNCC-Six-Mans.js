@@ -101,8 +101,11 @@ class CreditTests(TestCase):
 class ExampleTests(TestCase):
     def test_all_six_skills_supply_simulator_verified_examples(self):
         examples = Examples(42)
-        observed = {examples.attempt(TEACHER) for _ in range(160)}
-        self.assertEqual(observed, {None, *SKILLS})
+        observed = [examples.attempt(TEACHER) for _ in range(160)]
+        self.assertEqual(set(observed), {None, *SKILLS})
+        # A useful instructor needs repeatable ground finishes across the
+        # seeded approaches. A single lucky strike would also fill the set.
+        self.assertGreaterEqual(observed.count("ground"), 32)
         self.assertGreaterEqual(examples.launch.sum(), 24)
         # Every recorded launch window must include the release and
         # centered second jump, in the order actually simulated.

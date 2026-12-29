@@ -13,7 +13,7 @@ import neural_joint
 import neural_sequences
 import neural_tactics
 from arena import Controls
-from controller import Controller, _ground, _intercept
+from controller import Controller, _approach, _ground, _intercept
 from neural_coordination import owns_ball
 from neural_features import CHANNELS, History, INPUTS, LEGACY_WIDTH, V4_WIDTH, V5_WIDTH, WIDTH, commands, labels, pass_role
 from neural_freestyle import STAGED, prerequisite
@@ -67,7 +67,13 @@ def aerial(frame):
                     yaw=steer)
 
 
-PROPOSALS = {"aerial": aerial, "wall": wall}
+def ground(frame):
+    """Aim a grounded strike without the match controller's optional dodge."""
+    _, point = _intercept(frame, True)
+    return _ground(frame.me, _approach(frame, "strike", point), "strike", 2300.)
+
+
+PROPOSALS = {"aerial": aerial, "wall": wall, "ground": ground}
 
 
 def _arrays(path):

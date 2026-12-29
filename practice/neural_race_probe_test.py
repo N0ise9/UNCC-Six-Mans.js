@@ -80,7 +80,7 @@ class RaceProbeTests(unittest.TestCase):
 
     def test_acceleration_scores_late_takeoffs_and_keeps_the_drivers_clock(self):
         sim = Simulation(0, 1, reference=True)
-        for kind, index in (("speed_flip", 6), ("wave_dash", 1), ("chain_dash", 1)):
+        for kind, index in (("speed_flip", 9), ("wave_dash", 1), ("chain_dash", 1)):
             path, _, _ = accel._trial(sim, 1, index % 2, 8533151 + index, kind)
             self.assertGreater(next(f.time for f, action in path if action.jump), .55)
 

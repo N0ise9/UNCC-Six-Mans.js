@@ -147,7 +147,7 @@ class SteeringTests(unittest.TestCase):
                 patch("academy_mechanics.episode", side_effect=retry) as replay:
             guide.for_attempt(args, pilot, miss)
             states[0, V2_WIDTH+26] = -.4
-            guide.for_attempt(args, pilot, dict(miss, success=True))
+            guide.for_attempt(args, pilot, dict(miss, success=True, error=good["error"]))
             self.assertFalse(replay.called)
             self.assertEqual(guide.for_attempt(args, pilot, miss), dict(good, proposals=1, earlierBoost=True))
             good["error"] = 2.01

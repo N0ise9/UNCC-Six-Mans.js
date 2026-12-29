@@ -13,7 +13,8 @@ from simulation import Simulation
 
 class AccelerationTests(TestCase):
     def test_uncued_history_and_same_clock_gain_in_each_mode(self):
-        for kind, size, slot, seed in (("speed_flip", 3, 4, 23), ("speed_flip", 1, 1, 6),
+        for kind, size, slot, seed in (("speed_flip", 3, 4, 23), ("speed_flip", 1, 1, 17),
+                                       ("speed_flip", 2, 2, 38),
                                        ("wave_dash", 2, 3, 1), ("wave_dash", 3, 4, 3),
                                        ("chain_dash", 1, 0, 3), ("chain_dash", 3, 5, 3)):
             with self.subTest(kind=kind, size=size, slot=slot):
@@ -35,6 +36,15 @@ class AccelerationTests(TestCase):
                 self.assertEqual(len(presses), 3 if kind == "chain_dash" else 2)
                 self.assertTrue(path[warm + presses[0]][0].me.grounded)
                 self.assertTrue(path[-1][0].me.grounded)
+                if kind == "speed_flip":
+                    # All seven settled observations must precede the touch.
+                    # A collision that rights the car cannot complete a lesson.
+                    for frame, _ in path[-7:]:
+                        self.assertTrue(frame.me.grounded)
+                        self.assertGreaterEqual(frame.me.direction * frame.me.vel[1], 1800.)
+                        self.assertLessEqual(abs(frame.me.roll), .25)
+                        self.assertLessEqual(abs(frame.me.pitch), .22)
+                        self.assertFalse(frame.touched)
                 self.assertGreater(max(hypot(*f.me.vel) for f, _ in path), 2200)
                 self.assertGreater(sim.frame(slot).me.direction * sim.frame(slot).velocity[1], 650)
                 plain = acceleration._trial(sim, size, slot, trial_seed, kind, baseline=len(path) - 1)
@@ -43,7 +53,7 @@ class AccelerationTests(TestCase):
 
     def test_extended_approach_supplies_real_play_history_before_the_first_label(self):
         sim = Simulation(22, 3, reference=True)
-        for kind, seed in (("speed_flip", 72), ("wave_dash", 8), ("chain_dash", 8)):
+        for kind, seed in (("speed_flip", 60), ("wave_dash", 8), ("chain_dash", 8)):
             with self.subTest(kind=kind):
                 x, y = acceleration.try_run(sim, 3, 5, Random(seed), kind)
                 # Prior movement spans the 1.5–3 second memory bin before
@@ -67,8 +77,8 @@ class AccelerationTests(TestCase):
 
     def test_reject_a_real_landing_without_a_clear_advantage(self):
         sim = Simulation(7, 1, reference=True)
-        seed = Random(40).getrandbits(60)
+        seed = Random(6).getrandbits(60)
         path, _, _ = acceleration._trial(sim, 1, 0, seed, "speed_flip")
         plain = acceleration._trial(sim, 1, 0, seed, "speed_flip", baseline=len(path) - 1)
         self.assertLess(dist(plain.me.pos, plain.ball), 235)
-        self.assertIsNone(acceleration.try_run(sim, 1, 0, Random(40), "speed_flip"))
+        self.assertIsNone(acceleration.try_run(sim, 1, 0, Random(6), "speed_flip"))

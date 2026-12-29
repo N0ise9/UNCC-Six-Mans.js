@@ -27,7 +27,9 @@ def _reset(sim, size, slot, rng, kind, *, longer=False):
     u = rng.uniform
     if kind == "speed_flip":
         speed, fuel = u(730, 1230), u(34, 72)
-        reach, turn = (3530, 4200), (-.16, -.10)
+        # The verifier needs seven consecutive stable ground observations
+        # before contact. Budget the exit as well as the diagonal dodge.
+        reach, turn = (4080, 4750), (-.16, -.10)
     elif kind == "wave_dash":
         speed, fuel = u(1240, 1790), u(0, 5)
         reach, turn = (3290, 3900), (-.06, .06)
@@ -40,11 +42,16 @@ def _reset(sim, size, slot, rng, kind, *, longer=False):
         warm = rng.randint(32, 56)
         speed = u(225, 360)
         run = 1000 + (warm - 18) * 300 / 15
-        x, y = u(-1650, 1650), -d * u(4320, 4710)
+        depth = 4515 if kind == "speed_flip" else 4320
+        x, y = u(-1650, 1650), -d * u(depth, 4710)
     else:
         warm = rng.randint(0, 10)
         run = warm * speed / 15
         x, y = u(-1700, 1700), -d * min(4580, u(2500, 3930) + run)
+        if kind == "speed_flip":
+            # Extend the approach from deeper in the runner's own half.
+            # Keep the target and the rival's challenge on the same clock.
+            y = -d*min(4710, abs(y)+550)
     gap = u(*reach) + run
     bx, by = x + u(-490, 490), y + d * gap
     vx, vy = u(-130, 130), u(-135, 145)
@@ -82,7 +89,13 @@ def _drive(frame):
 def _maneuver(frame, kind, side, phase):
     if kind == "speed_flip":
         # Tap jump, release, diagonal dodge and immediately cancel the pitch.
+        # Counter the tire impulse on touchdown, then steer by the actual
+        # ball line throughout the sustained landing check. Keep the exact
+        # discrete controls that this learner can reproduce.
+        if phase >= 20 and frame.me.grounded:
+            return _drive(frame)
         return Controls(throttle=1, boost=frame.me.boost > 0 and hypot(*frame.me.vel) < 2250,
+                        steer=side if phase in (18, 19) else 0,
                         jump=phase in (0, 2), yaw=side if phase == 2 else 0,
                         pitch=-1 if phase == 2 else int(3 <= phase <= 11))
     # Low jump with an active nose lift before the rear wheels land. Use

@@ -30,9 +30,18 @@ def intercept(x):
     """A deterministic fixture to make a real, aimed ground shot in RocketSim."""
     scores = parked(x)
     scores[:, 0, 2] = 2.
-    turn = x[:, 25] * x[:, 10] - x[:, 26] * x[:, 9]
-    scores[:, 1, 2] = turn + .99
-    scores[:, 1, 0] = .99 - turn
+    # Lead the moving ball by the remaining drive to bumper contact, then
+    # approach from behind the strike line to the opposing goal.
+    delta = x[:, 9:11] * 5200
+    travel = (delta.norm(dim=1, keepdim=True) - 150.).clamp_min(0.) / 1600.
+    point = delta + x[:, 12:14] * 6000 * travel
+    behind = point + x[:, 19:21] * 5200
+    behind[:, 1] -= 5200.
+    offset = .2 * point.norm(dim=1, keepdim=True)
+    target = point + offset * behind / behind.norm(dim=1, keepdim=True).clamp_min(1.)
+    turn = (x[:, 25] * target[:, 1] - x[:, 26] * target[:, 0]) / target.norm(dim=1).clamp_min(1.)
+    scores[:, 1, 2] = turn + .92
+    scores[:, 1, 0] = .92 - turn
     scores[:, 6, 1] = 1.
     return scores
 
