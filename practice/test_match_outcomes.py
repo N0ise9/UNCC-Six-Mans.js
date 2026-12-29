@@ -17,6 +17,23 @@ def field(y, vy, *, touched=(), close=(), kickoff=False, scores=(0, 0), x=0., vx
 
 
 class TouchOutcomes(TestCase):
+    def test_self_created_danger_cannot_teach_a_save_and_new_opponent_touches_rearm_it(self):
+        from match_priorities import Verified
+        for side in (0, 1):
+            d = 1-2*side
+            judge, counts = Outcomes(side), Counter()
+            for tick, creator in ((0, side), (10, 1-side)):
+                threat = field(-3970*d, -2500*d, touched=(creator,))
+                block = field(-4100*d, 1800*d, touched=(2+side,))
+                judge.step(field(-3800*d, 0), threat, ("a", "b", "c"), tick, counts)
+                judge.step(threat, block, ("a", "b", "c"), tick+2, counts)
+                events = Verified()
+                rewards = judge.step(block, field(-3600*d, 1750*d), ("a", "b", "c"),
+                                     tick+6, counts, verified=events)
+                self.assertEqual(events.save, None if creator == side else (1, tick+2))
+                self.assertEqual(counts["saves"], int(creator != side))
+                self.assertEqual(rewards[1], 0. if creator == side else .32)
+
     def setUp(self):
         self.out = Outcomes(0)
         self.counts = Counter()

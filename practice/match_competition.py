@@ -101,7 +101,8 @@ class Competition:
             review=dict(pending=0, found=0, tried=0, improved=0)))
         if self.report["version"] != 1:
             raise ValueError("Incompatible match training history")
-        for key in ("stalled", "paired", "corrected", "lanStarts", "replayStarts"):
+        for key in ("stalled", "paired", "corrected", "lanStarts", "replayStarts",
+                    "attacksFound", "attacksTried", "attacksImproved"):
             self.report["review"].setdefault(key, 0)
         self.report.setdefault("priorities", dict(version=1, started=generation, **dict.fromkeys(METRICS, 0)))
         self.clear()
@@ -179,7 +180,7 @@ class Competition:
                     row["laneGames"][j] += 1
                 else:
                     self.running[slot] = (*spec[:3], game["regulation"]["ticks"])
-                found = bank.add(game.pop("reviews"), self.generation)
+                found = bank.add(game.pop("reviews"), self.generation, review)
                 if review is not None:
                     review["found"] += found
                 jobs.append(future)
@@ -225,6 +226,9 @@ class Competition:
             return trial
         review["tried"] += 1
         review["improved"] += int(improved)
+        if attempt.kind == "attack":
+            review["attacksTried"] += 1
+            review["attacksImproved"] += int(improved)
         review["lastKind"] = attempt.kind
         # Only the first failed attempt can request a demonstration. Do not
         # substitute another rival when self-play uses a frozen direct policy.

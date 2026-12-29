@@ -31,9 +31,12 @@ def drivers(home):
     """Read one publication, ignoring the LAN selection and refusing fallback."""
     for attempt in range(3):
         generation, standard = load(home)
-        version, reference, actor, mode, updates, foundation = lineup(home, generation, standard, mode="learner")
-        if version == generation and mode == "learner" and actor is not None:
-            return (dict(generation=generation, foundationGeneration=foundation, controlUpdates=updates),
+        publication = {}
+        version, reference, actor, mode, updates, foundation = lineup(
+            home, generation, standard, mode="learner", publication=publication)
+        paired = version == generation or publication == dict(generation=generation, driver=version)
+        if paired and mode == "learner" and actor is not None:
+            return (dict(generation=version, foundationGeneration=foundation, controlUpdates=updates),
                     dict(learner=(reference, actor), protected=(reference, None), standard=(standard, None)))
         if attempt < 2:
             sleep(.1)  # The two immutable exports are published individually.
@@ -95,7 +98,9 @@ def play(case, weights, actor=None, *, home=HOME):
         if direct:
             roles = {}
             if case.size > 1:
-                roles, _ = rotation.observe(ours[0], goal_lane(ours[0], 1-side), Counter())
+                from match_forecast import forecast
+                view = forecast(ours[0]) if absolute else ours[0]
+                roles, _ = rotation.observe(view, goal_lane(view, 1-side), Counter())
             for i, slot in enumerate(slots):
                 f, proposal = frames[slot], None if absolute else commands[slot]
                 commands[slot], _ = direct[i].step(f, roles.get(f.me.id), proposal, key=keys[i])

@@ -632,6 +632,11 @@ class Training:
                         self.independent.compare_kickoffs(self.home, r["generation"])
                 if not self.stopped():
                     self.independent.select_driver(submit, r["generation"])
+                    if self.competition is not None:
+                        self.independent.challenge(r["generation"], self.nexto)
+            if self.competition is not None and not self.stopped():
+                self.independent.promotion.advance(self.home, self.independent.reference,
+                                                   r["generation"], self.nexto)
         self.save()
         self.publish("learning")
 
@@ -652,6 +657,7 @@ class Training:
                         from match_competition import Competition
                         from match_stream_pool import StreamPool
                         self.independent.autonomy.enable_moves(self.home, self.independent.reference)
+                        self.independent.install_incumbent(self.report["generation"])
                         lanes = stack.enter_context(StreamPool(count, context, slots))
                         count -= lanes.reserved
                         self.competition = Competition(self.independent, lanes, self.report["generation"])

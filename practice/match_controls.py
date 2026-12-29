@@ -4,7 +4,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 
@@ -14,6 +14,7 @@ from policy import publish_checkpoint
 
 MODES = ("learner", "protected", "standard")
 FILE = "controls.npz"
+FROZEN = b"norm-lan-generation="
 MOVE_ARRAYS = 3+len(MOVE_SHAPES)  # launches, matching states, commands and selector
 
 
@@ -57,12 +58,26 @@ def publish_controls(folder, report, reference, actor):
         header = np.array((3, *metadata, 1, len(moves.starts)), np.int64)
     else:
         header = np.array((2, *metadata, 1) if autonomous else (1, *metadata), np.int64)
+    # Keep v1-v3 arrays readable by a LAN process already playing. The
+    # archive comment binds the actual driver generation to this same
+    # atomic publication. Older readers identify it by publication time.
+    promotion = r.get("autonomous", {}).get("promotion")
+    if promotion:
+        snapshot = promotion["generation"]
+        if (not r["foundationGeneration"] <= snapshot <= report["generation"]
+                or autonomous != r["autonomous"]["selected"]
+                or not 0 <= promotion["updates"] <= snapshot-r["foundationGeneration"]):
+            raise ValueError("Invalid frozen learner metadata")
+        header[3] = promotion["updates"]
     # Do not mix two generations or copy optimizer states into LAN play.
     handle = tempfile.NamedTemporaryFile(dir=folder, delete=False)
     temp = Path(handle.name)
     try:
         with handle:
             np.savez(handle, *reference, *arrays, header=header)
+            if promotion:
+                with ZipFile(handle, "a") as bundle:
+                    bundle.comment = FROZEN+str(snapshot).encode("ascii")
             handle.flush()
             os.fsync(handle.fileno())
         publish_checkpoint(temp, folder/FILE)
@@ -70,7 +85,7 @@ def publish_controls(folder, report, reference, actor):
         temp.unlink(missing_ok=True)
 
 
-def lineup(home, generation, standard, *, mode=None):
+def lineup(home, generation, standard, *, mode=None, publication=None):
     from match_live import SHAPES as REFERENCE, _validate as check_reference
     folder = home/"match"
     default = generation, standard, None, "standard", 0, generation
@@ -86,13 +101,19 @@ def lineup(home, generation, standard, *, mode=None):
             header = saved["header"]
             if header.dtype != np.int64:
                 return default
+            driver_generation = generation
+            if saved.zip.comment:
+                raw = saved.zip.comment.removeprefix(FROZEN)
+                if not saved.zip.comment.startswith(FROZEN) or not raw.isdigit():
+                    return default
+                driver_generation = int(raw)
             guided = header.shape == (8,) and header[0] == 3 and header[6] == 1
             autonomous = guided or (header.shape == (7,) and header[0] == 2 and header[6] == 1)
             residual = header.shape == (6,) and header[0] == 1
             end = len(REFERENCE)+len(SHAPES)
             if (not (autonomous or residual)
-                    or header[1] != generation or not 0 <= header[2] <= generation
-                    or not 0 <= header[3] <= generation-header[2]
+                    or header[1] != generation or not 0 <= header[2] <= driver_generation <= generation
+                    or not 0 <= header[3] <= driver_generation-header[2]
                     or len(saved.files) != end+1+(MOVE_ARRAYS if guided else 0)):
                 return default
             foundation, updates = map(int, header[2:4])
@@ -110,7 +131,9 @@ def lineup(home, generation, standard, *, mode=None):
         moves = _moves(arrays[end:]) if guided else None
         if moves is not None and len(moves.starts) != header[7]:
             return default
-        return generation, reference, Direct(actor, moves) if autonomous else actor, mode, updates, foundation
+        if publication is not None:
+            publication.update(generation=generation, driver=driver_generation)
+        return driver_generation, reference, Direct(actor, moves) if autonomous else actor, mode, updates, foundation
     except (OSError, ValueError, KeyError, TypeError, IndexError, BadZipFile, EOFError):
         # A missing or incomplete optional export mustn't strand the roster.
         return default

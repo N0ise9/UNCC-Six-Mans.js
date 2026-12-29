@@ -72,7 +72,6 @@ class Objectives:
         self.passer = self.strike = None
         self.progress = None
         self.denied = self.shot_paid = self.pass_paid = False
-        self.can_save = True
         self.hold = 0
 
     def step(self, before, after, tick, counts, credit, *, terminal=False, result=0):
@@ -113,8 +112,6 @@ class Objectives:
         if theirs or len(ours) > 1:
             self.passer = self.strike = self.recovery = None
             self.hold = 0
-        if theirs:
-            self.can_save = True
         if theirs and not ours and self.owner != them and self.lost is None:
             self.lost = tick
         if ours:
@@ -132,9 +129,8 @@ class Objectives:
             self.owner = us
             self.denied = self.shot_paid = self.pass_paid = False
 
-        if events.save and self.can_save and not conceded:
+        if events.save and not conceded:
             pay(*events.save, SAVE)
-            self.can_save = False
         if events.shot and not self.shot_paid and not conceded:
             pay(*events.shot, SHOT)
             self.shot_paid = True
@@ -144,10 +140,6 @@ class Objectives:
                 if self.passer and self.passer[2] != ours[0]:
                     self.passer = None
                 self.strike = None
-                # Steer a clearance toward our own net and then stop it:
-                # the apparent save should not create a training opportunity.
-                if not on_target(f, them) and on_target(end, them):
-                    self.can_save = False
             if events.passed and (not ours or events.passed[2] == ours[0]):
                 self.passer = events.passed
                 if not self.pass_paid and not conceded:

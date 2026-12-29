@@ -33,7 +33,12 @@ class LearnerProbe(TestCase):
                 lineup.return_value = reply
                 with self.assertRaises(RuntimeError):
                     probe.drivers(probe.HOME)
-            lineup.assert_called_with(probe.HOME, 8, "standard", mode="learner")
+            lineup.assert_called_with(probe.HOME, 8, "standard", mode="learner", publication={})
+            def frozen(*args, publication, **kw):
+                publication.update(generation=8, driver=7)
+                return 7, "ref", "actor", "learner", 4, 3
+            lineup.side_effect = frozen
+            self.assertEqual(probe.drivers(probe.HOME)[0]["generation"], 7)
 
     def test_one_bundle_and_identical_cases_on_both_colors(self):
         calls = []

@@ -105,11 +105,29 @@ class Adapter:
                 if self.sequence is None:
                     from match_moves import Sequence
                     self.sequence = Sequence()
-                plan = None
+                plan = key = None
+                timed = False
                 if self.academy is not None and not frame.kickoff:
+                    motor = self.academy.motor
+                    # The Academy is advising the same physical car. Its
+                    # history must follow the executed controls even when a
+                    # different branch won the previous decision.
+                    motor.previous = self.previous
                     plan = self.academy.drive(frame, self.counts, self.skills, assignment)
+                    key = self.academy.key
+                    timed = motor.sequence is not None or motor.leap is not None
                 self.held, record, self.move = self.sequence.choose(
-                    self.weights, obs, frame, self.opening, self.rng, academy=plan)
+                    self.weights, obs, frame, self.opening, self.rng, academy=plan, plan=key, timed=timed)
+                if plan is not None:
+                    motor.previous = self.held
+                    followed = self.move is not None and self.move.taken and self.move.features[-2] < 0
+                    # A rejected takeoff must not be followed by the release
+                    # or second jump from an imaginary first press.
+                    if self.held.jump != plan.jump or (timed and not followed):
+                        motor.sequence = motor.leap = motor.second_jump = None
+                        self.academy.left = 0
+                        if self.sequence.run > 0:
+                            self.sequence.run = 0
             else:
                 self.held, record = match_freedom.sample(self.weights, obs, self.rng)
             self.last, self.previous = frame, self.held
@@ -134,6 +152,8 @@ class Adapter:
     def executed(self, action):
         """Include any final pulse from the shared fractional-brake implementation."""
         self.previous = action
+        if self.academy is not None:
+            self.academy.motor.previous = action
 
 
 def play(home, foundation, weights, size, side, start, seed, seconds, training, *, kickoff_test=False):
@@ -150,7 +170,17 @@ def stream(home, foundation, weights, size, side, exercise, seed, window_ticks):
                     REGULATION_SECONDS, True, False, window_ticks)
 
 
-def _rollout(home, foundation, weights, size, side, start, seed, seconds, training, kickoff_test, window):
+def exam(home, foundation, weights, size, side, rival, seed, interval=180):
+    """Deterministic regulation assessment. Yield progress without training windows."""
+    if rival not in ("protected", "Nexto") or not isinstance(interval, int) or interval < 1:
+        raise ValueError("Invalid regulation opponent or exam interval")
+    return _rollout(home, foundation, weights, size, side,
+                    Exercise("kickoff", "regulation", rival), seed,
+                    REGULATION_SECONDS, False, False, 0, exam_interval=interval)
+
+
+def _rollout(home, foundation, weights, size, side, start, seed, seconds, training, kickoff_test, window,
+             *, exam_interval=0):
     ticks = round(seconds*MOTOR_HZ)
     if side not in (0, 1) or ticks < 1:
         raise ValueError("A match needs a valid team and at least one decision")
@@ -168,11 +198,11 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
     if exercise:
         if exercise.source == "regulation":
             if (exercise.start != "kickoff" or seconds != REGULATION_SECONDS
-                    or (not window and exercise.rival not in ("protected", "standard")) or exercise.bootstrap
+                    or (not window and not exam_interval and exercise.rival not in ("protected", "standard")) or exercise.bootstrap
                     or (exercise.rival in ("standard", "self")) != (exercise.weights is not None)):
                 raise ValueError("Invalid regulation match")
             clock = Regulation(MOTOR_HZ)
-        if (not training or (weights is None and not instructor) or (clock is None and seconds > 12)
+        if (not (training or exam_interval) or (weights is None and not instructor) or (clock is None and seconds > 12)
                 or exercise.rival not in ("protected", "standard", "Nexto", "self")
                 or self_play and not (direct and isinstance(exercise.weights, match_freedom.Direct)
                                      or (window or exercise.source == "retry") and not direct
@@ -307,6 +337,9 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
 
     fresh = True
     for tick in range(MAX_SECONDS*MOTOR_HZ if clock else ticks):
+        if exam_interval and tick and tick % exam_interval == 0:
+            # Keep the arena, controllers and clock alive while training advances.
+            yield dict(remaining=clock.remaining, overtime=clock.overtime)
         if fresh:
             if tick == 0 and restored:
                 start.restore(sim)

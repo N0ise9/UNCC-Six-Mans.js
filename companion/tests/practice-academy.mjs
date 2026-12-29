@@ -1108,6 +1108,20 @@ test("full-game practice keeps current scores separate from completed matches an
     nexto: { ...nexto, raw: "private" }, liveGames: [{ ...live, replay: "private" }] },
     review: { ...review, key: "private" } });
   assert.deepEqual(projected.matchPlay, matchPlay);
+  const press = { presses: 2, matched: 1, releases: 2, released: 1, extra: 1 };
+  const buttons = { generation: 195, jump: press, boost: press, slide: press };
+  const promotion = { version: 1, generation: 194, rounds: 1, promotions: 0,
+    trial: { generation: 196, autonomous: true, nexto: true, completed: 6, total: 24,
+      current: { mode: 2, rival: "Nexto", driver: "challenger", remaining: 200 } } };
+  const details = (patch = {}) => read({}, { autonomous: { ...autonomous, promotion, buttons, ...patch } }).autonomous;
+  assert.deepEqual(details().buttons, buttons);
+  assert.deepEqual(details().promotion.trial, promotion.trial);
+  assert.equal(details({ buttons: { ...buttons, jump: { ...press, matched: 3 } } }).buttons, undefined);
+  assert.equal(details({ promotion: { ...promotion, generation: 203 } }).promotion, undefined);
+  const candidate = { ...promotion.trial, current: { ...promotion.trial.current, rival: "secret" } };
+  assert.equal(details({ promotion: { ...promotion, trial: candidate } }).promotion.trial.current, undefined);
+  const attacks = { ...review, attacksFound: 2, attacksTried: 2, attacksImproved: 1, lastKind: "attack" };
+  assert.deepEqual(read({ review: attacks }).matchPlay.review, attacks);
   const altered = patch => read({ autonomous: { ...driver, ...patch } }).matchPlay?.autonomous;
   for (const bad of [{ fullDecisions: 19000 }, { wins: 2 }, { opponents: { ...driver.opponents, self: 1 } }])
     assert.equal(altered(bad), undefined);

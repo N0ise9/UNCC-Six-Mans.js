@@ -1,7 +1,7 @@
 """Bounded feedback from a regulation game into fresh autonomous attempts."""
 from collections import Counter
 from dataclasses import replace
-from math import dist
+from math import dist, pi
 from pathlib import Path
 import pickle
 from unittest import TestCase
@@ -10,7 +10,9 @@ from arena import Controls
 from match_exchange import Exercise
 from match_free_play import play
 from match_openings import Challenger, Opening, WAIT
-from match_self_review import Attempt, Bank, LIFETIME, LIMIT, MAX_TRIES, Review, Scene, verified_alternative
+from match_priorities import Objectives
+from match_self_review import (ATTACK_WINDOW, Attempt, Bank, LIFETIME, LIMIT, MAX_TRIES,
+                               Review, Scene, verified_alternative)
 from simulation import Simulation, rs
 from test_match_direct_play import direct
 
@@ -26,6 +28,87 @@ def start(seed, side=0, mode=1, drill="midfield"):
 
 
 class SelfReview(TestCase):
+    def test_real_open_whiff_and_wide_rebound_queue_the_approach_but_a_goal_does_not(self):
+        # Same straight drive, from both ends. The offset car misses the
+        # open ball completely. The wide shot hits the wall beside the net.
+        for side in (0, 1):
+            d = 1-2*side
+            for x, offset, defended in ((0, 230, False), (0, 0, False),
+                                        (1400, 0, False), (0, 230, True)):
+                sim = Simulation(994, 1)
+                sim.reset("midfield")
+                sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, d*3100, 93)))
+                sim._cars[side].set_state(rs.CarState(pos=rs.Vec(x+offset, d*850, 17),
+                    vel=rs.Vec(0, d*1450, 0), rot_mat=rs.Angle(yaw=d*pi/2).as_rot_mat(), boost=90))
+                sim._cars[1-side].set_state(rs.CarState(pos=rs.Vec(0, d*(4950 if defended else -1250), 17)))
+                sim._observe()
+                commands = [Controls(), Controls()]
+                commands[side] = Controls(throttle=1.)
+                review, player, counts, attempts = Review(side, "Nexto"), Objectives(side), Counter(), []
+                for tick in range(56):
+                    before = frames(sim)
+                    review.observe(sim, before, tick, not tick)
+                    goal = sim.step_neural(*commands)
+                    after = frames(sim)
+                    player.step(before, after, tick, counts, lambda *args: None)
+                    review.step(tick, after, counts, {})
+                    attempts.extend(review.finish())  # exercise a chunk boundary on every tick
+                    if goal:
+                        break
+                self.assertEqual(bool(counts["touches"]), not offset)
+                self.assertEqual(bool(counts["shots"]), not offset and not x)
+                if goal or defended:
+                    self.assertFalse(attempts)
+                    continue
+                attempt, = attempts
+                self.assertEqual((attempt.kind, attempt.rival), ("attack", "Nexto"))
+                retry = Simulation(4, 1)
+                attempt.scene.restore(retry)
+                self.assertEqual(attempt.scene.side, side)
+                self.assertGreater(dist(retry.frame(side).me.pos, retry.frame(side).ball), 1000)
+                self.assertLess(abs(retry.frame(side).velocity[1]), 1.)
+
+    def test_failed_attacking_possession_requires_a_real_loss(self):
+        from test_match_outcomes import field
+        sim = Simulation(211, 3)
+        sim.reset("midfield")
+        for resolution in ("control", "giveaway", "deflection", "shot", "reset"):
+            review, counts = Review(0), Counter()
+            for tick in range(30):
+                review.observe(sim, field(2600, 0), tick, tick == 0 or (resolution == "reset" and tick == 20))
+                contact = (2,) if tick == 18 else (3,) if tick == 24 else ()
+                close = (3,) if tick >= 24 and resolution != "deflection" else ()
+                if resolution == "giveaway" and tick == 24:
+                    counts["giveaways"] += 1
+                if resolution == "shot" and tick == 21:
+                    counts["shots"] += 1
+                after = field(2600, 450 if tick == 18 else 0, touched=contact, close=close)
+                review.step(tick, after, counts, {})
+            self.assertEqual([a.kind for a in review.finish()],
+                             ["attack"] if resolution in ("giveaway", "control") else [])
+
+    def test_attack_retry_requires_a_verified_shot_during_the_attack(self):
+        good = dict(counts=dict(openTouches=1, shots=1), examples=[["sample"]], events=[(18, 0, "shot")])
+        self.assertTrue(verified_alternative("attack", good))
+        for result in (dict(counts=dict(goalsFor=1, openTouches=1)), dict(counts=dict(shots=1)),
+                       dict(counts=dict(retained=1, saves=1, openTouches=1)),
+                       dict(counts=dict(openTouches=1, shots=1, giveaways=1)),
+                       dict(counts=dict(openTouches=1, shots=1, goalsAgainst=1)),
+                       dict(events=[]), dict(events=[(ATTACK_WINDOW+1, 1, "shot")])):
+            self.assertFalse(verified_alternative("attack", dict(good, **result)))
+
+    def test_offensive_retries_rotate_with_regular_problems_without_starving_them(self):
+        bank = Bank()
+        items = [Attempt(kind, start(112+i, mode=1+i%3), rival)
+                 for i, rival in enumerate(("Nexto", "standard", "protected", "self"))
+                 for kind in ("conceded", "giveaway", "attack")]
+        report = Counter()
+        self.assertEqual(bank.add(items+items, 9, report), 12)
+        self.assertEqual(report["attacksFound"], 4)
+        for _ in range(4):
+            self.assertEqual(sum(bank.take(9).kind == "attack" for _ in range(3)), 1)
+        self.assertFalse(bank)
+
     def test_only_a_stalled_neutral_opening_queues_the_original_spawn_once(self):
         sim = Simulation(48, 1)
         sim.reset("kickoff")

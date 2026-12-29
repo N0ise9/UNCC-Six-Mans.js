@@ -1,5 +1,7 @@
 """Keep verified, short sequences as demonstrations, independent of PPO returns."""
 from collections import Counter
+from functools import lru_cache
+from math import hypot, log1p
 from random import Random
 
 import numpy as np
@@ -16,6 +18,89 @@ QUALITY = {"save": 1.4, "shot": 1.35, "pass": 1.15, "control": .9, "pressure": .
 FAILURES = ("giveaway", "ownGoal", "conceded")
 SOURCES = ("assisted", "autonomous", "teacher")
 CHECKS = 4
+
+
+def _approach(state):
+    """Compare what the next half-second looks like from the driver's seat.
+
+    Decode match_policy.read's team-oriented coordinates before rotating them.
+    The arena's axes have different scales. Distance errors matter more during
+    a catch than during the run-up to a challenge across midfield.
+    """
+    (px, py, pz, vx, vy, vz, c, s, pitch, roll, boost, ground, flip, _, touched,
+     bx, by, bz, dx, dy, dz, eta, ix, iy, iz, race, rank, danger) = state[:28].tolist()
+    if not c and not s:
+        c = 1.
+    bx, by, bz = bx*8200., by*10400., bz*2050.
+    vx, vy = vx*2300., vy*2300.
+    dx, dy = dx*6000., dy*6000.
+    gap = hypot(bx, by)
+    scale = 1./(130.+gap)
+    along, across = (c*bx+s*by)*scale, (c*by-s*bx)*scale
+    forward, lateral = c*vx+s*vy, c*vy-s*vx
+    # Two otherwise alike approaches can require opposite turns after a
+    # rebound. Check the forecast contact as well as the present ball.
+    ix, iy = (ix-px)*4100., (iy-py)*5200.
+    intercept = 1./(180.+hypot(ix, iy))
+    # Where is the closest challenger relative to us in a quarter-second?
+    # Keep immediate proximity too, even when a fast rival will pass us.
+    threat, ahead, side = 0., 0., 0.
+    for at in (58, 71, 84):
+        if at+13 > len(state) or not state[at] or state[at+11]:
+            continue
+        x, y, h, u, v = state[at+1:at+6].tolist()
+        x, y = x*8200., y*10400.
+        z = 2050.*(h-pz)
+        now = hypot(x, y, z)
+        xx, yy = x+.25*(2300.*u-vx), y+.25*(2300.*v-vy)
+        dist = hypot(xx, yy, z)
+        if dist < now:
+            x, y = xx, yy
+        else:
+            dist = now
+        risk = max(0., 1.-dist/1550.)
+        if risk > threat:
+            threat = risk
+            ahead, side = risk*(c*x+s*y)/(dist+100.), risk*(c*y-s*x)/(dist+100.)
+
+    # Categorical mismatches cannot be cancelled out by closeness elsewhere.
+    # Heading and field position contribute softly except close to a boundary.
+    return (2.*ground, 2.*flip, 2.*danger, 4.*rank, 2.*touched,
+            pz*6., pitch*2.4, roll*2., vz*2., forward/900., lateral/700.,
+            .75*c, .75*s, .45*boost, .6*(boost < .05),
+            log1p(gap/220.), along*1.5, across*2., .38*py, .3*px,
+            bz/420., (c*dx+s*dy)/1850., (c*dy-s*dx)/1550., dz*4.,
+            (c*ix+s*iy)*intercept, (c*iy-s*ix)*intercept*1.6, iz*3.,
+            eta*1.5, race*1.2, threat*1.5, ahead*1.4, side*1.6,
+            2.*((px > .91)-(px < -.91)), 2.*((py > .91)-(py < -.91)))
+
+
+@lru_cache(maxsize=2)
+def _geometry(width, packed):
+    # The two sides of self-play can receive distinct snapshots. Pickling a
+    # snapshot for a worker may make its arrays writable. Key by content.
+    starts = np.frombuffer(packed, np.float32).reshape(-1, width)
+    return np.array([_approach(x) for x in starts], np.float32)
+
+
+def nearby(starts, state):
+    """Return a compatible demonstration or defer to a fresh Academy plan."""
+    if not len(starts):
+        return None
+    rows = _geometry(starts.shape[1], np.asarray(starts, np.float32).tobytes())
+    delta = rows-np.asarray(_approach(state), np.float32)
+    cost = np.einsum("ij,ij->i", delta, delta)
+    best = int(cost.argmin())
+    # Every difference above is a fraction of the permitted total error.
+    # No single large mismatch can be hidden by otherwise similar movement.
+    return best if cost[best] < 1. else None
+
+
+def _situation(row):
+    """Preserve uncommon approaches even among lessons of the same kind."""
+    x = row[2][0]
+    return (*row[:2], bool(x[11]), bool(x[26]), bool(x[27]),
+            x[17] > .18, hypot(*x[3:5]) > .55, x[25] < 0.)
 
 
 def _valid(x, commands):
@@ -129,10 +214,14 @@ class Retention:
                         continue
                     self.entries.pop(duplicate)
                 elif len(self.entries) == LIMIT:
-                    # Replace the oldest sequence from the most common group.
-                    # A long run of carries cannot retire the last save.
+                    # Keep the source and skill mix balanced, then evict the
+                    # oldest overrepresented situation. Count the incoming
+                    # approach too so repeated retries replace similar runs.
                     counts = Counter(row[:2] for row in self.entries)
-                    i = max(range(LIMIT), key=lambda j: counts[self.entries[j][:2]])
+                    groups = [_situation(row) for row in self.entries]
+                    demand = Counter(groups)
+                    demand[_situation((source, kind, x, commands))] += 1
+                    i = max(range(LIMIT), key=lambda j: (counts[self.entries[j][:2]], demand[groups[j]]))
                     self.entries.pop(i)
                 self.entries.append((source, kind, x, commands))
                 self.accepted += 1

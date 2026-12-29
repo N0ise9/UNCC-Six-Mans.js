@@ -208,10 +208,18 @@ def _lesson_batch(lessons, *, direct=False, limit=MAX_LESSONS):
     scale = np.empty_like(y)
     scale[:, :5] = axes / axes.sum(1, keepdims=True)
     if direct:
-        # Both pressing and releasing are absolute decisions. Preserve their
-        # frequencies rather than applying the residual actor's toggle prior.
-        scale[:, 5:] = .20 * buttons
-        scale *= w[:, None]
+        # A flip needs two presses separated by a real release. Weight changes
+        # against the last executed input, not the preceding (shuffled) row.
+        # Bound rare-label amplification and keep ordinary hold/off examples.
+        scale[:, :5] *= w[:, None]
+        was_down = x[:, -12:-9] > .5
+        down = y[:, 5:].astype(bool)
+        # Emphasize both edges, especially the release between two jumps.
+        # Rebalancing all "down" labels would also amplify held buttons.
+        edges = np.where(down == was_down, 1., np.where(down, 3., 4.))
+        valid = w[:, None] * buttons
+        timed = valid * edges
+        scale[:, 5:] = .30 * timed * (valid.sum(0) / np.maximum(timed.sum(0), 1e-12))
         return x, y, scale
     reference = x[:, -8:]
     # Keep the rare jump, boost and slide labels equally weighted. Repeated
@@ -449,6 +457,33 @@ class DirectLearner(Learner):
                 or not isfinite(imitation) or imitation < 0.):
             raise ValueError("Invalid imitation multiplier")
         return self._update(paths, lessons, float(imitation))
+
+    def button_check(self):
+        """Score deterministic direct commands on the available verified sequences.
+
+        This is a training diagnostic, never an independent performance test.
+        Measure actual button edges, including extra presses on quiet frames.
+        """
+        if self.memory is None or not self.memory.entries:
+            return None
+        import torch
+        x = np.concatenate([row[2] for row in self.memory.entries]).astype(np.float32)
+        y = np.concatenate([row[3] for row in self.memory.entries])[:, 5:] > .5
+        was = x[:, -12:-9] > .5
+        valid = np.column_stack(((x[:, 11] > .5) | (x[:, -9] > .5) | was[:, 0],
+                                 x[:, 10] > 0., x[:, 11] > .5))
+        with torch.no_grad():
+            out = self.model(torch.as_tensor(x, device=self.bias.device))
+            now = (_parameters(out, torch.tanh)[2]+self.bias >= 0.).cpu().numpy()
+        result = {}
+        for i, key in enumerate(("jump", "boost", "slide")):
+            press = ~was[:, i] & valid[:, i]
+            release = was[:, i] & ~y[:, i] & valid[:, i]
+            result[key] = dict(presses=int((press & y[:, i]).sum()),
+                               matched=int((press & y[:, i] & now[:, i]).sum()),
+                               extra=int((press & ~y[:, i] & now[:, i]).sum()),
+                               releases=int(release.sum()), released=int((release & ~now[:, i]).sum()))
+        return result
 
     def prime(self, lessons, epochs=16):
         """One-time distillation. Preserve PPO's optimizer, counter and RNG."""

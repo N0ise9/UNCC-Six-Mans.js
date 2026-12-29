@@ -959,7 +959,7 @@ footer{margin:20px 3px;max-width:1030px}
     <div id="lanDriver" class="row" hidden>
       <label>Norm controls<br>
         <select id="lanControlMode" aria-describedby="lanControlHelp" disabled>
-          <option value="learner">Learner · latest controls</option>
+          <option value="learner">Learner · LAN champion</option>
           <option value="protected">Protected · original controls</option>
           <option value="standard">Standard · regular match policy</option>
         </select>
@@ -5358,7 +5358,7 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(card);
     }
     if(p.review){
-      const r=p.review,reason={kickoff:'kickoff',conceded:'goal conceded',giveaway:'lost possession',ownGoal:'own goal',unfamiliar:'unfamiliar deflection'}[r.lastKind];
+      const r=p.review,reason={kickoff:'kickoff',conceded:'goal conceded',giveaway:'lost possession',ownGoal:'own goal',unfamiliar:'unfamiliar deflection',attack:'missed attack'}[r.lastKind];
       box.append(el('p','Autonomous improved '+fmt(r.improved)+' of '+fmt(r.tried)+' retries'+
         (r.paired?' · Instructor solved '+fmt(r.corrected)+' of '+fmt(r.paired)+' failed retries':'')+
         ' · '+fmt(r.pending)+' queued'+(reason?' · Latest focus · '+reason:''),'sub'));
@@ -5396,6 +5396,7 @@ footer{margin:20px 3px;max-width:1030px}
       if(number(r.paired)){
         aiTable(box,['Practice','Successful','Attempts'],[
           ['Norm’s retries',fmt(r.improved),fmt(r.tried)],
+          ...(number(r.attacksTried)?[['Of those, missed attacks',fmt(r.attacksImproved),fmt(r.attacksTried)]]:[]),
           ['Instructor alternatives',fmt(r.corrected),fmt(r.paired)]]);
         box.append(el('p','The instructor replays selected misses from the same position. Successful alternatives provide examples. Only Norm’s own retries count as improvements.','sub'));
       }else box.append(el('p','Norm improved '+fmt(r.improved)+' of '+fmt(r.tried)+' retries. Watch for those gains in new matches.','sub'));
@@ -5417,6 +5418,9 @@ footer{margin:20px 3px;max-width:1030px}
           ' on saved open-play moves'+(number(r.academy)?' · '+fmt(r.academy)+' on Academy plans · '+
           fmt(r.decisions-r.chosen)+' on direct controls':'')+' · '+fmt(r.interrupted)+' times he stopped a sequence early','sub'));
     }
+    if(number(r.savedOffered))box.append(el('p','Saved sequences · '+fmt(r.savedOffered)+' offered · '+
+      fmt(r.savedStarted)+' started · '+fmt(r.savedCompleted)+' finished · '+fmt(r.savedInterrupted)+' interrupted'),
+      el('p','A sequence lasts eight decisions. Completing one measures execution, not whether the play succeeded.','sub'));
     box.append(el('p',(r.sequences?'Coaching weight '+pc(r.strength,1):'Waiting for the first verified open-play example')+
       ' · '+fmt(r.streak)+' of 4 consecutive checks passed'+(r.assessedAt?' · G'+fmt(r.assessedAt):''),'blue'),
       el('p','Coaching fades as Norm matches Assisted in paired tests. He must concede no more goals, reach at least 85% of Assisted’s touches and record a goal, shot or save. A failed check restores coaching.','sub'));
@@ -5450,12 +5454,36 @@ footer{margin:20px 3px;max-width:1030px}
     if(u)box.append(el('p','Starts · '+fmt(u.varied)+' generated · '+fmt(u.replay)+' replay · '+
       fmt(u.lan)+' LAN · '+fmt(u.retry)+' retries · '+fmt(u.regulation??0)+' full games','sub'));
     if(a.retention)retainedControls(box,a.retention);
+    if(a.buttons){
+      box.append(el('h3','Independent button timing · G'+fmt(a.buttons.generation),'separate'),
+        el('p','How often the direct controls reproduced a press or release on the saved examples. Extra presses are mistakes. These examples also supply training data.','sub'));
+      const ratio=(n,d)=>d?fmt(n)+' / '+fmt(d):'—';
+      aiTable(box,['Control','Press','Release','Extra'],[['jump','Jump'],['boost','Boost'],['slide','Slide']].map(([k,label])=>{
+        const v=a.buttons[k];return [label,ratio(v.matched,v.presses),ratio(v.released,v.releases),fmt(v.extra)];
+      }));
+    }
     if(r){
       box.append(el('h3','Five-minute practice','separate'),
         el('p','Every '+fmt(r.interval)+' generations both learners play a full match from the same kickoff. Modes rotate through 1v1, 2v2 and 3v3. These results are training data.'),
         el('p','G'+fmt(r.generation)+' · '+format(r.mode)+' · '+(r.side?'Orange':'Blue')+' · Scores from each learner’s side','sub'));
       aiTable(box,['Driver','Score','Kickoffs','Decisions'],['autonomous','assisted'].map(k=>
         [k==='autonomous'?'Autonomous':'Assisted',regulationScore(r,k),fmt(r[k].kickoffs),fmt(r[k].decisions)]));
+    }
+    if(a.promotion){
+      const p=a.promotion,t=p.trial,last=p.last;
+      box.append(el('h3','LAN champion · '+(a.selected?'Autonomous':'Assisted')+' G'+fmt(p.generation),'separate'),
+        el('p','Both learners keep training. Short tests nominate challengers. To replace the frozen driver, a challenger needs a better full-game result overall and in two modes, without a worse result against Nexto when available.','sub'));
+      if(t){
+        const c=t.current;
+        box.append(el('p',(t.autonomous?'Autonomous':'Assisted')+' G'+fmt(t.generation)+' challenging · '+fmt(t.completed)+' of '+fmt(t.total)+' full games complete','blue'));
+        if(c)box.append(el('p',(c.driver==='incumbent'?'Champion':'Challenger')+' · '+format(c.mode)+' vs '+(c.rival==='protected'?'Protected':'Nexto')+' · '+Math.ceil(c.remaining)+'s left in regulation','sub'));
+      }else box.append(el('p','Waiting for the next nomination.','sub'));
+      if(last){
+        box.append(el('p','Last comparison · '+(last.promoted?'Promoted G'+fmt(last.generation):'Kept G'+fmt(last.previous))));
+        const score=(g,v)=>['G'+fmt(g),fmt(v.wins)+'–'+fmt(v.draws)+'–'+fmt(v.losses),fmt(v.goalsFor)+'–'+fmt(v.goalsAgainst)];
+        aiTable(box,['Driver','W–D–L','Goals'],[score(last.previous,last.incumbent),score(last.generation,last.challenger)]);
+      }
+      return;
     }
     box.append(el('h3','Which learner plays on LAN?','separate'),
       el('p','Both drivers keep training. A switch requires more net wins, or a better goal difference in a tie, followed by another win over 12 fresh starts.'));
@@ -5861,7 +5889,8 @@ footer{margin:20px 3px;max-width:1030px}
       pulse.append(desc('Generation',fmt(m.generation),null,'mint'),
         a.ready?desc('Autonomous updates',fmt(a.updates)):desc('Initial examples',fmt(a.initialExamples)+' / '+fmt(a.initialTarget)),
         f.matchPlay?desc('Autonomous full games',fmt(f.matchPlay.autonomous.games)):desc('Autonomous games',fmt(a.totals.games)),
-        desc('Next learner',a.selected?'Autonomous':'Assisted',null,'blue'));
+        desc(a.promotion?'LAN champion':'Next learner',(a.selected?'Autonomous':'Assisted')+
+          (a.promotion?' G'+fmt(a.promotion.generation):''),null,'blue'));
     }else pulse.append(desc('Generation',fmt(m.generation),null,'mint'),desc('Learner updates',fmt(f.updates)),
       desc('Learner games',fmt(f.totals.games)),desc('Protected base','G'+fmt(f.foundationGeneration),null,'blue'));
     const x=f.exchange;

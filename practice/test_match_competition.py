@@ -63,6 +63,29 @@ def trainer(report=None):
 
 
 class Games(TestCase):
+    def test_attacking_retries_use_the_existing_budget_and_count_only_the_learners_shot(self):
+        scene = Simulation(111, 1)
+        scene.reset("attack")
+        attempt = Attempt("attack", Scene.capture(scene, scene.neural_frame(0)), "self")
+        league = Competition(trainer(), Fields(), 90)
+        league.banks["autonomous"].add([attempt], 90, league.report["review"])
+        for generation, shot in ((91, 0), (92, 1)):
+            league.start(None, object(), generation, True, lambda: None)
+            def retry(reference, actor, mode, side, exercise, seed, seconds, train):
+                self.assertIs(exercise.start, attempt.scene)
+                self.assertEqual((mode, seconds, exercise.source), (1, 8, "retry"))
+                return ready(dict(counts=dict(decisions=120, openTouches=1, shots=shot),
+                                  events=[(13, 0, "shot")] if shot else []))
+            _, batch = league.finish(retry, lambda: None)
+            self.assertEqual(len(batch), 3)
+            review = league.report["review"]
+            self.assertEqual(review["lastKind"], "attack")
+            self.assertEqual((review["attacksFound"], review["attacksTried"], review["attacksImproved"]),
+                             (1, generation-90, shot))
+            row = league.report["autonomous"]
+            self.assertEqual(row["decisions"]-row["fullDecisions"], 120*(generation-90))
+            self.assertGreaterEqual(100*row["fullDecisions"], TARGET*row["decisions"])
+
     def test_real_retake_can_supply_a_verified_shot_but_no_teacher_trajectory(self):
         from math import pi
         from pathlib import Path as Folder

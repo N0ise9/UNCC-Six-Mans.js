@@ -170,3 +170,16 @@ class RetentionTests(TestCase):
             Retention(state)
         self.assertEqual(r.export()[0][0, -1], 0.)
         self.assertEqual(Retention(Retention().state()).report()["labels"], 0)
+
+    def test_duplicate_ground_approaches_do_not_evict_a_rare_aerial_in_the_same_group(self):
+        memory = Retention()
+        rising = example(kind="shot")
+        for record, _, _ in rising["paths"][0]:
+            record[0][11] = 0.
+            record[0][17] = .32
+        memory.collect([rising], direct=True)
+        memory.collect([example(i, kind="shot") for i in range(1, LIMIT+25)], direct=True)
+        self.assertEqual(memory.report()["sequences"], LIMIT)
+        starts, _ = memory.export()
+        self.assertEqual(np.sum(starts[:, 11] == 0), 1)
+        self.assertEqual(memory.report(), Retention(memory.state()).report())

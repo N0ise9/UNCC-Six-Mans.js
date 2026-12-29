@@ -3,6 +3,7 @@ from concurrent.futures import Future
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import TestCase
 
 import numpy as np
@@ -98,6 +99,65 @@ class TestSequences(TestCase):
         independent, _, move = choose(-8.)
         self.assertFalse(move.taken)
         self.assertEqual(independent, sample(actor, x, None)[0])
+
+    def test_real_commands_advance_academy_history_and_rejected_jump_cancels_the_plan(self):
+        actor = self.player.challenger()
+        # A frozen actor that declines this takeoff and keeps both wheels down.
+        policy = tuple(np.zeros_like(w) for w in actor.weights)
+        net = tuple(w.copy() for w in actor.moves.network)
+        net[-1][13] = -12.
+        driver = Adapter(replace(actor, weights=policy, moves=replace(actor.moves, network=net)), None)
+        sim = Simulation(5, 1)
+        sim.reset("midfield")
+        f = sim.neural_frame(0)
+        seen = []
+        motor = SimpleNamespace(previous=Controls(), leap=None, sequence=None, second_jump=None)
+
+        def offer(*args):
+            seen.append(motor.previous)
+            motor.previous = Controls(jump=True)
+            motor.leap, motor.sequence, motor.second_jump = (0., False), object(), True
+            return motor.previous
+
+        driver.academy = SimpleNamespace(motor=motor, drive=offer, key="speed_flip", left=3)
+        driver.counts, driver.skills = {}, {}
+        action, _ = driver.step(f, None, None)
+        self.assertFalse(action.jump)
+        self.assertEqual(motor.previous, action)
+        self.assertEqual((motor.leap, motor.sequence, motor.second_jump, driver.academy.left),
+                         (None, None, None, 0))
+        pulse = Controls(throttle=-1.)
+        driver.executed(pulse)
+        driver.step(f, None, None)
+        self.assertEqual(seen, [Controls(), pulse])
+
+    def test_timed_jump_release_and_dodge_can_continue_or_interrupt_while_in_flight(self):
+        actor = self.player.challenger()
+        driver = Adapter(actor, None)
+        sim = Simulation(5, 1)
+        sim.reset("midfield")
+        f = sim.neural_frame(0)
+        motor = SimpleNamespace(previous=Controls(), leap=(0., False), sequence=None)
+        # Include the exact release edge and extend this option past the
+        # ordinary four-step selection interval.
+        buttons = [True, True, False, True, False, False]
+        commands = iter(Controls(jump=button) for button in buttons)
+        driver.academy = SimpleNamespace(motor=motor, drive=lambda *a: next(commands),
+                                         key="diagonal_flip", left=3)
+        driver.counts, driver.skills = {}, {}
+        for i, pressed in enumerate(buttons[:-1]):
+            action, _ = driver.step(f, None, None)
+            self.assertEqual(action.jump, pressed)
+            self.assertEqual(driver.move.features[-1], int(i > 0))
+            self.assertTrue(driver.move.taken)
+            self.assertIsNotNone(motor.leap)
+        net = tuple(w.copy() for w in actor.moves.network)
+        net[-1][13] = -12.
+        driver.weights = replace(actor, moves=replace(actor.moves, network=net))
+        driver.step(f, None, None)
+        self.assertFalse(driver.move.taken)
+        self.assertIsNone(motor.leap)
+        self.assertEqual(driver.academy.left, 0)
 
     def test_open_play_training_and_weights_only_resume_keep_the_same_proposals(self):
         sim = Simulation(5, 1)

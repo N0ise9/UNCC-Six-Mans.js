@@ -86,6 +86,23 @@ class AutonomousLAN(unittest.TestCase):
         self.assertEqual(updates, 97)
         self.assertFalse(any(w.flags.writeable for w in actor))
 
+    def test_champion_identifies_its_real_generation_in_a_fresh_export_pair(self):
+        r = self.report["freedom"]["autonomous"]
+        for actor in (self.actor, Direct(self.actor), Direct(self.actor, library(3))):
+            r.update(selected=isinstance(actor, Direct), promotion=dict(generation=197, updates=3))
+            publish_controls(self.folder, self.report, self.reference, actor)
+            gen, _, loaded, mode, updates, base = self.load("learner")
+            self.assertEqual((gen, mode, updates, base), (197, "learner", 3, 115))
+            self.assertEqual(isinstance(actor, Direct), isinstance(loaded, Direct))
+            if isinstance(actor, Direct):
+                self.assertEqual(loaded.moves is None, actor.moves is None)
+            self.assertEqual(self.load("standard")[0], 222)
+            self.assertEqual(self.load("protected")[0], 115)
+            self.assertEqual(lineup(self.home, 223, self.reference, mode="learner")[3], "standard")
+        r["promotion"]["generation"] = 224
+        with self.assertRaises(ValueError):
+            publish_controls(self.folder, self.report, self.reference, actor)
+
     def test_motion_selector_and_precise_controls_reach_the_live_driver_together(self):
         for count in (0, 3):
             original = library(count)

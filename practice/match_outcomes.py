@@ -145,6 +145,7 @@ class Outcomes:
         self.own_goal = None
         self.recovery = None
         self.attack_paid = False
+        self.can_save = True
 
     def step(self, before, after, keys, tick, counts, original=None, receive=None, *, feedback=None, seats=None, verified=None):
         """Return rewards in learner order. With original(slot, tick, bonus),
@@ -159,6 +160,13 @@ class Outcomes:
         net = a.scores[us]-a.scores[them]
         ours = [i for i, car in enumerate(after[us::2]) if car.touched]
         theirs = [car for car in after[them::2] if car.touched]
+        # Do this before creating a contact, so statistics, instructor labels
+        # and both learners agree. Putting the ball on our own net cannot set
+        # up a verified save, even when a different teammate clears it.
+        if theirs:
+            self.can_save = True
+        elif ours and not on_target(f, them) and on_target(a, them):
+            self.can_save = False
         # A kickoff 50 can span two adjacent action windows. RocketSim's
         # kickoff flag drops at the first collision, even for the loser.
         if f.kickoff:
@@ -353,6 +361,7 @@ class Outcomes:
                 elif tick-prev.tick >= 4 and (dist(end.ball, prev.point) >= 200
                                                or controlled(observation[2*prev.slot+us])):
                     counts["saves"] += 1
+                    self.can_save = bool(theirs)
                     if verified is not None:
                         verified.save = prev.slot, prev.tick
                     prev.resolved = True
@@ -384,7 +393,7 @@ class Outcomes:
             launched = impact and (not on_target(f, us) or (
                 not (prev and prev.shot) and d*(a.velocity[1]-f.velocity[1]) >= 300))
             shot = launched and (net > 0 or on_target(a, us))
-            save = impact and on_target(f, them) and not on_target(a, them)
+            save = self.can_save and impact and on_target(f, them) and not on_target(a, them)
             repeat = prev and prev.slot == i and tick-prev.last < 3
             if repeat and not (shot or save) and (prev.launched or not launched):
                 # Keep the carry anchor, but measure a pass or turnover

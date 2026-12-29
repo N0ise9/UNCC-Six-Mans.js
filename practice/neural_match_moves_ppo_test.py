@@ -11,7 +11,7 @@ from torch.distributions import kl_divergence
 
 from arena import Controls
 from match_freedom import DirectLearner, INPUTS, MAX_KL, PRESSES, _batch
-from match_moves import Batch, Record, Sequence, STEPS, Strategy
+from match_moves import Batch, COMMIT, Record, Sequence, STEPS, Strategy, center
 from match_retention import LENGTH, Retention
 
 
@@ -49,7 +49,8 @@ def trajectories(learner):
     # The first seat tries an approach, abandons it, then samples raw inputs.
     # A separate seat is the taker at the next kickoff.
     one = Sequence()
-    return [[play(one, 1, .7), play(one, 4, -.8), play(one, 3, .2)],
+    # Seed 588 draws .99846 and explicitly interrupts the accepted sequence.
+    return [[play(one, 1, .7), play(one, 588, -.8), play(one, 3, .2)],
             [play(Sequence(), 3, 1., kickoff=True), play(Sequence(), 5, -.5, kickoff=True, role=1)]]
 
 
@@ -74,13 +75,86 @@ def density(output, action, bias):
 
 
 class MovesPPO(TestCase):
+    def test_continuation_and_interrupt_have_their_own_exact_conditional_likelihood(self):
+        learner = driver()
+        learner.memory = Retention()
+        actor = learner.export()
+        seq = Sequence()
+        frame = SimpleNamespace(me=SimpleNamespace(demolished=False), kickoff=False,
+                                velocity=(0., 0., 0.), touched=False)
+        path = []
+        # Accept, stay, interrupt, drive independently, switch back early.
+        for seed in (1, 4, 588, 2, 3):
+            cmd, record, move = seq.choose(actor, observation(), frame, None, np.random.default_rng(seed),
+                                           academy=Controls(throttle=1.))
+            self.assertIsNotNone(move)
+            path.append((record, 0., False))
+        self.assertEqual([r.move.taken for r, _, _ in path], [True, True, False, False, True])
+        moves, _, action, old = batch(learner, [path])
+        self.assertEqual((moves.metrics["academyContinued"], moves.metrics["directContinued"]), (1, 1))
+        self.assertEqual(moves.metrics["interrupted"], 1)
+        self.assertEqual(moves.metrics["savedInterrupted"], 0)
+        raw = sum(d.log_prob(a).sum(1) for d, a in
+                  zip(learner._distribution(old), (action[:, :5], action[:, 5:])))
+        want = []
+        for (record, _, _), gate, offset in zip(path, (2.1, 4.5, 4.5, -1.5, -1.5),
+                                                (-5., -6., -6., -5., -5.), strict=True):
+            m = record.move
+            logp = density(m.output, m.adjustment, offset) if m.taken else density(
+                record.raw.output, record.raw.action, PRESSES)
+            want.append(logp+binary(gate+m.output[13], m.taken))
+        np.testing.assert_allclose(moves.likelihood(raw, old=True).numpy(), want[::-1], atol=1e-5)
+        np.testing.assert_allclose(moves.likelihood(raw).detach().numpy(), want[::-1], atol=1e-5)
+
+    def test_complete_and_collision_interrupted_saved_runs_are_distinct(self):
+        learner = driver()
+        actor = learner.export()
+        seq = Sequence()
+        frame = SimpleNamespace(me=SimpleNamespace(demolished=False), kickoff=False,
+                                velocity=(0., 0., 0.), touched=False)
+        path = []
+        for i in range(LENGTH+2):
+            if i == LENGTH+1:
+                frame.velocity = (0., 0., 1100.)
+            _, record, _ = seq.choose(actor, observation(), frame, None, np.random.default_rng(1))
+            path.append((record, 0., False))
+        moves, *_ = batch(learner, [path])
+        self.assertEqual(moves.metrics["savedOffered"], 3)
+        self.assertEqual(moves.metrics["savedStarted"], 3)
+        self.assertEqual(moves.metrics["savedCompleted"], 1)
+        self.assertEqual(moves.metrics["savedInterrupted"], 1)
+
+    def test_continuation_reassesses_threat_and_retains_precise_and_full_range_controls(self):
+        learner = driver()
+        learner.memory = Retention()
+        frame = SimpleNamespace(me=SimpleNamespace(demolished=False), kickoff=False,
+                                velocity=(0., 0., 0.), touched=False)
+        with torch.no_grad():
+            learner.strategy.model[-1].bias[:5].copy_(torch.tensor([.25, -.28, 3.5, -4., .01]))
+        actor = learner.export()
+        seq = Sequence()
+        x = observation()
+        phases = []
+        for i in range(COMMIT+3):
+            x[27] = i == COMMIT+2
+            cmd, _, move = seq.choose(actor, x, frame, None, None, academy=Controls())
+            phases.append(move.features[-1])
+            self.assertEqual(cmd, center(move)[0])
+            self.assertTrue(0. < cmd.throttle < .02)
+            self.assertTrue(-.02 < cmd.steer < 0.)
+            self.assertEqual((cmd.pitch, cmd.yaw), (1., -1.))
+            self.assertTrue(0. < cmd.roll < .001)
+        self.assertEqual(phases, [0]+[1]*(COMMIT-1)+[0, 1, 0])
+
     def test_joint_log_prob_in_reversed_seat_order_counts_only_the_sampled_branch(self):
         learner = driver()
         paths = trajectories(learner)
         moves, x, action, old = batch(learner, paths)
         self.assertEqual(moves.indices.tolist(), [1, 2, 4])
         self.assertEqual(moves.taken.tolist(), [0., 1., 1.])
-        self.assertEqual(moves.metrics, dict(offered=3, chosen=2, interrupted=1, runUps=1, openPlay=1, academy=0))
+        self.assertEqual(moves.metrics, dict(offered=3, chosen=2, interrupted=1, runUps=1, openPlay=1, academy=0,
+                                          savedOffered=1, savedStarted=1, savedCompleted=0, savedInterrupted=1,
+                                          academyContinued=0, directContinued=0))
         records = [record for path in paths for record, _, _ in reversed(path)]
         with torch.no_grad():
             learner.strategy.model[-1].bias.add_(torch.linspace(-.1, .2, 14))
@@ -97,8 +171,9 @@ class MovesPPO(TestCase):
                     m = record.move
                     out = m.output if prior else learner.strategy.model(torch.tensor(m.features)).detach().numpy()
                     if m.taken:
-                        lp = density(out, m.adjustment, -8. if m.features[-3] else -3.5)
-                    lp += binary(out[13]+(5.5 if m.features[-3] else 1.), m.taken)
+                        lp = density(out, m.adjustment, -8. if m.features[-3] else -6.)
+                    bias = 5.5 if m.features[-3] else 4.5 if m.features[-1] else 2.1
+                    lp += binary(out[13]+bias, m.taken)
                 expected.append(lp)
             np.testing.assert_allclose(actual.detach().numpy(), expected, atol=1e-5)
             np.testing.assert_equal(torch.autograd.grad(actual.sum(), raw)[0].numpy(), [1., 1., 0., 1., 0.])
@@ -132,13 +207,28 @@ class MovesPPO(TestCase):
         torch.testing.assert_close(moves.divergence(raw), kl)
         torch.testing.assert_close(moves.entropy(raw), entropy.mean())
 
+    def test_exploration_cannot_pay_gate_for_selecting_noisier_controls(self):
+        learner = driver()
+        moves, *_ = batch(learner, trajectories(learner))
+        bias = learner.strategy.model[-1].bias
+        gradients = []
+        for entropy in (-20., 20.):
+            raw = torch.full((5,), entropy, requires_grad=True)
+            gate_grad, raw_grad = torch.autograd.grad(moves.entropy(raw), (bias, raw))
+            gradients.append(gate_grad[-1])
+            self.assertTrue(torch.all(raw_grad > 0))
+            self.assertGreater(gate_grad[5:10].abs().sum(), 0.)
+        torch.testing.assert_close(*gradients)
+        # Gate exploration remains active and points towards lower certainty.
+        self.assertLess(gradients[0], 0.)
+
     def test_stale_combined_policy_and_diluted_opening_are_both_rejected(self):
         learner = driver()
         paths = trajectories(learner)
         # Each component by itself is under the budget. Their joint KL isn't.
         with torch.no_grad():
             learner.model[-1].bias[1] += .0272
-            learner.strategy.model[-1].bias[1] += .0315
+            learner.strategy.model[-1].bias[1] += .0292
         moves, x, _, old = batch(learner, [[paths[0][0]]])
         current = learner._distribution(learner.model(x))
         raw = sum(kl_divergence(p, q).sum(1) for p, q in zip(learner._distribution(old), current))

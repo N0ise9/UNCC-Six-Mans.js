@@ -110,6 +110,8 @@ class Priorities(TestCase):
             self.assertFalse(self.delayed)
             self.step(blocked, field(-3600, 1750), 6)
             self.assertEqual(self.delayed[1, 2], 0. if own else SAVE)
+            self.assertEqual(self.events["saves"], int(not own))
+            self.assertEqual(self.play.verified.save, None if own else (1, 2))
 
     def test_failed_save_never_earns_save_points(self):
         blocked = field(-4100, 1800, touched=(2,))

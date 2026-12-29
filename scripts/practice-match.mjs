@@ -173,7 +173,11 @@ function matchPractice(p, generation) {
   }
   const review = counts(p.review, ["pending", "found", "tried", "improved"]);
   if (Object.keys(review).length === 4 && review.pending <= review.found && review.improved <= review.tried) {
-    if (["kickoff", "conceded", "giveaway", "ownGoal", "unfamiliar"].includes(p.review.lastKind))
+    const attacks = counts(p.review, ["attacksFound", "attacksTried", "attacksImproved"]);
+    if (attacks.attacksFound <= review.found && attacks.attacksTried <= review.tried &&
+        attacks.attacksImproved <= Math.min(attacks.attacksTried, review.improved))
+      Object.assign(review, attacks);
+    if (["kickoff", "conceded", "giveaway", "ownGoal", "unfamiliar", "attack"].includes(p.review.lastKind))
       review.lastKind = p.review.lastKind;
     // Only failed learner retries can receive a separate instructor run.
     const { paired, corrected, replayStarts, lanStarts, stalled } = p.review;
@@ -240,6 +244,41 @@ function retainedControls(row, generation, decisions) {
       count(academy) && usage.runUps + usage.openPlay + academy === usage.chosen &&
       usage.interrupted <= usage.offered - usage.chosen)
     Object.assign(result, usage, row.academy == null ? {} : { academy });
+  const timing = counts(row, ["savedOffered", "savedStarted", "savedCompleted", "savedInterrupted",
+    "academyContinued", "directContinued"]);
+  if (timing.savedOffered <= result.offered && timing.savedStarted <= timing.savedOffered &&
+      timing.savedCompleted <= timing.savedStarted && timing.savedInterrupted <= decisions &&
+      timing.academyContinued <= academy && timing.directContinued <= decisions)
+    Object.assign(result, timing);
+  return result;
+}
+
+function lanComparison(p, generation) {
+  if (p?.version !== 1 || !count(p.generation) || p.generation > generation ||
+      !count(p.rounds) || !count(p.promotions) || p.promotions > p.rounds) return;
+  const result = counts(p, ["generation", "rounds", "promotions"]);
+  for (const key of ["trial", "last"]) {
+    const t = p[key];
+    if (!t || !count(t.generation) || t.generation > generation ||
+        typeof t.autonomous !== "boolean" || typeof t.nexto !== "boolean" ||
+        t.total !== (t.nexto ? 24 : 12) || !count(t.completed) || t.completed > t.total) continue;
+    const item = { generation: t.generation, autonomous: t.autonomous, nexto: t.nexto,
+      completed: t.completed, total: t.total };
+    if (key === "trial") {
+      const c = t.current;
+      if (t.completed >= t.total || t.generation <= p.generation) continue;
+      if (mode(c?.mode) && ["Nexto", "protected"].includes(c.rival) &&
+          ["incumbent", "challenger"].includes(c.driver) && bounded(c.remaining) &&
+          c.remaining >= 0 && c.remaining <= 300)
+        item.current = { mode: c.mode, rival: c.rival, driver: c.driver, remaining: c.remaining };
+    } else {
+      const old = matchRecord(t.incumbent), challenger = matchRecord(t.challenger);
+      if (t.completed !== t.total || !count(t.previous) || t.previous >= t.generation ||
+          typeof t.promoted !== "boolean" || old?.games !== t.total/2 || challenger?.games !== old.games) continue;
+      Object.assign(item, { previous: t.previous, promoted: t.promoted, incumbent: old, challenger });
+    }
+    result[key] = item;
+  }
   return result;
 }
 
@@ -258,6 +297,17 @@ function autonomousTraining(a, generation, continuous) {
     initialTarget: a.initialTarget, initialExamples: a.initialExamples, coachingUpdates: a.coachingUpdates, totals };
   const retention = a.ready && retainedControls(a.retention, generation, totals.decisions);
   if (retention) result.retention = retention;
+  const promotion = lanComparison(a.promotion, generation);
+  if (promotion) result.promotion = promotion;
+  if (count(a.buttons?.generation) && a.buttons.generation <= generation) {
+    const buttons = { generation: a.buttons.generation };
+    for (const k of ["jump", "boost", "slide"]) {
+      const b = counts(a.buttons[k], ["presses", "matched", "extra", "releases", "released"]);
+      if (b.matched <= b.presses && b.released <= b.releases && b.presses + b.extra + b.releases <= 512)
+        buttons[k] = b;
+    }
+    if (buttons.jump && buttons.boost && buttons.slide) result.buttons = buttons;
+  }
   for (const [key, names] of [["sources", ["varied", "replay", "retry", "lan", ...(a.sources?.regulation === undefined ? [] : ["regulation"])]],
     ["rivals", rivals]]) {
     const values = counts(a[key], names);

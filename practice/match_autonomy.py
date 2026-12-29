@@ -67,7 +67,9 @@ class Autonomy:
     def _progress(self, metrics):
         r = self.report.setdefault("retention", {})
         r.update(self.learner.memory.report(), launches=len(self.learner.launches))
-        for key in ("offered", "chosen", "runUps", "openPlay", "academy", "decisions", "interrupted"):
+        for key in ("offered", "chosen", "runUps", "openPlay", "academy", "decisions", "interrupted",
+                    "savedOffered", "savedStarted", "savedCompleted", "savedInterrupted",
+                    "academyContinued", "directContinued"):
             r[key] = r.get(key, 0)+metrics.get(key, 0)
 
     def state(self):

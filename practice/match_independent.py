@@ -51,10 +51,13 @@ class Independent:
         from match_autonomy import Autonomy
         self.autonomy = Autonomy(next(model.parameters()).device, self.report, report["generation"],
                                  state and state.get("autonomous"))
+        from match_promotion import Promotion
+        self.promotion = Promotion(self.autonomy.report, state and state.get("promotion"))
 
     def state(self):
         return dict(generation=self.report["foundationGeneration"], foundation=self.foundation,
-                    learner=self.learner.state(), nextoTests=list(self.matches), autonomous=self.autonomy.state())
+                    learner=self.learner.state(), nextoTests=list(self.matches), autonomous=self.autonomy.state(),
+                    promotion=self.promotion.state())
 
     def practice(self, submit, generation, *, home=None, standard=None, examples=(), nexto=False):
         # The first two fields preserve the original rotation of fresh situations.
@@ -170,7 +173,20 @@ class Independent:
             actors["direct"] = direct
         return actors
 
+    def install_incumbent(self, generation):
+        if self.promotion.incumbent is None:
+            driver = self.autonomy.learner if self.autonomy.report["selected"] else self.learner
+            self.promotion.install(generation, driver.steps, driver.export())
+
+    def challenge(self, generation, nexto):
+        if self.promotion.challenger is None:
+            direct = self.autonomy.report["promotion"]["nominee"]
+            driver = self.autonomy.learner if direct else self.learner
+            self.promotion.nominate(generation, driver.steps, driver.export(), nexto)
+
     def published(self):
+        if self.promotion.incumbent is not None:
+            return self.promotion.incumbent
         if self.autonomy.report["selected"]:
             return self.autonomy.learner.export()
         return self.learner.export()
@@ -241,7 +257,7 @@ class Independent:
         self.report["kickoffs"] = check
 
     def select_driver(self, submit, generation):
-        """Only affects the next LAN snapshot. All learners keep training."""
+        """Short comparisons nominate the next frozen challenger during regulation training."""
         from match_autonomy import advantage
         trial = self.report["benchmark"]
         if trial["generation"] != generation or "direct" not in trial:
@@ -255,10 +271,14 @@ class Independent:
         if memory is not None:
             memory.assess(generation, score["direct"], score["candidate"])
             self.autonomy._progress({})
+            check = self.autonomy.learner.button_check()
+            if check:
+                r["buttons"] = dict(generation=generation, **check)
         screen = advantage(score["direct"], score["candidate"])
         result = dict(generation=generation, screen=screen, starts=score["direct"]["games"])
         r["selection"] = result
-        if not screen or (screen > 0) == r["selected"]:
+        nominated = r.get("promotion", {}).get("nominee", r["selected"])
+        if not screen or (screen > 0) == nominated:
             return
 
         # Recheck the same two frozen policies on twelve new starts. Six
@@ -290,4 +310,7 @@ class Independent:
                     and challenger["unanswered"] >= incumbent["unanswered"]+4):
                 result["kickoffRegression"] = True
                 return
-        r.update(selected=screen > 0, switchedAt=generation)
+        if "promotion" in r:
+            r["promotion"]["nominee"] = screen > 0
+        else:
+            r.update(selected=screen > 0, switchedAt=generation)

@@ -1729,7 +1729,13 @@ async function verify(firstVisit, skills) {
     const games = { games: 5, wins: 2, draws: 1, losses: 2, goalsFor: 8, goalsAgainst: 7,
       decisions: 60000, fullDecisions: 51000, opponents: { self: 2, protected: 1, standard: 1, Nexto: 1 },
       liveGames: [regulationLive], nexto: nextoFull, last: { ...fullGame, mode: 1, side: 1, rival: "standard" } };
+    const press = { presses: 4, matched: 2, releases: 4, released: 3, extra: 1 };
+    autonomous.buttons = { generation: 96, jump: press, boost: press, slide: press };
+    autonomous.promotion = { generation: 85, rounds: 0, promotions: 0,
+      trial: { generation: 96, autonomous: true, nexto: true, completed: 4, total: 24,
+        current: { mode: 2, rival: "Nexto", driver: "challenger", remaining: 72 } } };
     window.matchLesson.freedom.autonomous.retention = {
+      savedOffered: 5, savedStarted: 3, savedCompleted: 2, savedInterrupted: 1,
       sequences: 4, capacity: 64, labels: 32, accepted: 7, bySource: { autonomous: 1, assisted: 1, teacher: 2 },
       byKind: { save: 3, pass: 1 }, strength: .5, streak: 2, assessedAt: 96, launches: 5,
       offered: 560, chosen: 250, runUps: 220, openPlay: 5, academy: 25, interrupted: 6, decisions: 1200,
@@ -1762,6 +1768,11 @@ async function verify(firstVisit, skills) {
       byId("matchUsage").textContent.includes("7 replay positions and 6 LAN positions"),
       "Instructor alternatives, actual retries or replay practice mixed up");
     layout();
+    check(["LAN champion · Assisted G85", "4 of 24 full games complete",
+      "Independent button timing · G96", "5 offered · 3 started · 2 finished"].every(v=>freedom.textContent.includes(v)),
+      "Missing frozen LAN comparison or button diagnostics");
+    delete autonomous.buttons;
+    delete autonomous.promotion;
     delete window.matchLesson.freedom.matchPlay.priorities;
     delete window.matchLesson.freedom.matchPlay.review;
     delete window.matchLesson.freedom.autonomous.retention;
