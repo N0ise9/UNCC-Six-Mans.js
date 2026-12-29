@@ -164,6 +164,22 @@ async function verify(trace) {
     check(generation(499) && scrub.value === scrub.max && status("Paused"), "Paused trace replaced by refresh");
     $("brainPause").click();
     await until(() => generation(500), "Failed to resume training feed");
+    // At 2x this clip lasts six seconds. The feed can publish multiple
+    // updates while the viewer is still watching the first one.
+    window.traces.training = trace("training", 501);
+    await wait(1250);
+    check(generation(500) && Number(scrub.value) > 5, "A training poll restarted the current clip");
+    window.traces.training = trace("training", 502);
+    await wait(1200);
+    check(generation(500) && Number(scrub.value) > 20, "Newer trace interrupted playback");
+    $("brainPause").click();
+    const held = scrub.value;
+    await wait(1150);
+    check(generation(500) && scrub.value === held, "Queued training replaced paused playback");
+    $("brainPause").click();
+    await until(() => generation(500) && scrub.value === scrub.max, "Last training frame was skipped");
+    await until(() => generation(502), "Did not start the newest queued training after the final frame");
+    check(Number(scrub.value) <= 1, "Next training did not begin at its start");
     $("brainLan").click();
     await until(() => status("Waiting for LAN"), "Training trace carried over to LAN");
     window.traces.lan = trace("lan", 321, 600000);
@@ -193,13 +209,15 @@ async function verify(trace) {
     $("autoRefresh").click();
     check(!$("autoRefresh").checked, "Failed to disable automatic refresh");
     $("brainTraining").click();
-    await until(() => generation(500), "Failed to return to training");
+    await until(() => generation(502), "Failed to return to training");
     const stopped = window.calls.length;
     await wait(2300);
     check(window.calls.length === stopped, "Kept polling after opting out of refresh");
-    window.traces.training = trace("training", 501);
+    window.traces.training = trace("training", 503);
     $("refresh").click();
-    await until(() => generation(501), "Manual refresh did not read the feed");
+    await wait(200);
+    check(generation(502), "Manual refresh interrupted a training clip");
+    await until(() => generation(503), "Manual refresh did not read the feed");
     const manual = window.calls.length;
     $("autoRefresh").click();
     await until(() => window.calls.length > manual, "No requests after re-enabling refresh");

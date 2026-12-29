@@ -5167,6 +5167,7 @@ footer{margin:20px 3px;max-width:1030px}
   const brain=(()=>{
     const panel=$('brainPanel'),scrub=$('brainScrub'),speed=$('brainSpeed');
     let source='training',sample=null,index=0,paused=false,offline=false,missing=false,focus=null;
+    let queued=null,finished=false;
     let league=null;
     let open=false,loading=false,session=0,wake,advance,pin=null,lanEndpoint=null;
     const axes=[],buttons=[],layers=[];
@@ -5197,7 +5198,7 @@ footer{margin:20px 3px;max-width:1030px}
           'One Norm in a bot-only match. Up to 15 decisions per second. Pause to review recent inputs.'):
         gpu?(league&&(!league.running||league.stopping)?'Start or resume the Autonomous League for new decisions against Nexto.':
           !sample||old?'Waiting for a new sample from a GPU league game against Nexto.':
-          'Follow one car against Nexto in a GPU league game. Pause to inspect a decision and its immediate team reward.'):
+          'Follow one car against Nexto. Each clip finishes before the newest available clip plays. Pause to inspect a decision and its immediate team reward.'):
         !sample||old?'Waiting for the next Autonomous update. The first sample can take a full training cycle.':
           'One Autonomous car in a full simulation. Each new update brings the latest decisions and their rewards.');
       $('brainPause').textContent=paused?'Resume':'Pause';
@@ -5392,11 +5393,24 @@ footer{margin:20px 3px;max-width:1030px}
       show('brainTime',sec(r.tick)+' / '+sec(last.tick)+'s');
       scrub.setAttribute('aria-valuetext',sec(r.tick)+' seconds, sample '+(index+1));
     }
-    function play(){
+    function display(next){
+      sample=next;queued=null;finished=false;
+      index=source==='lan'?sample.frames.length-1:0;
+      $('brainScene').hidden=$('brainPlayback').hidden=false;
+      render();play();
+    }
+    function play(replay=false){
       clearTimeout(advance);
-      if(!sample||!live()||paused||source==='lan'||index>=sample.frames.length-1)return;
-      const delay=1000*(sample.frames[index+1].tick-current().tick)/15/Number(speed.value);
-      advance=setTimeout(()=>{index++;render();play();},delay);
+      if(!sample||!live()||paused||source==='lan'||finished)return;
+      const frames=sample.frames,last=index===frames.length-1;
+      // Hold the final frame for one sample interval so it gets displayed.
+      const ticks=last?(index?current().tick-frames[index-1].tick:1):frames[index+1].tick-current().tick;
+      advance=setTimeout(()=>{
+        if(!last){index++;render();play();return;}
+        if(queued)display(queued);
+        else if(replay===true)display(sample);
+        else finished=true;
+      },1000*ticks/15/Number(speed.value));
     }
     function schedulePoll(){
       clearTimeout(wake);
@@ -5423,11 +5437,14 @@ footer{margin:20px 3px;max-width:1030px}
         offline=false;
         missing=next?.source!==source||!next.frames?.length||
           (source==='training'&&league&&!leagueTrace(next));
-        if(!missing&&next.updated!==sample?.updated){
-          sample=next;
-          index=source==='lan'?sample.frames.length-1:0;
-          $('brainScene').hidden=$('brainPlayback').hidden=false;
-          render();play();
+        if(!missing){
+          if(source==='lan'){
+            if(next.updated!==sample?.updated)display(next);
+          }else if(!sample||next.updated>(queued??sample).updated){
+            // Keep one upcoming clip. Polls must never reset the playback clock.
+            if(!sample||finished)display(next);
+            else queued=next;
+          }
         }
       }catch{
         if(id===session){offline=true;lanEndpoint=null;}
@@ -5442,8 +5459,8 @@ footer{margin:20px 3px;max-width:1030px}
       session++;
       clearTimeout(wake);clearTimeout(advance);
       if(!paused){
-        if(sample&&index===sample.frames.length-1&&source==='training')index=0;
-        render();play();poll();
+        finished=false;
+        render();play(sample&&index===sample.frames.length-1);poll();
       }
       status();
     }
@@ -5453,7 +5470,7 @@ footer{margin:20px 3px;max-width:1030px}
     }
     function choose(name){
       if(source===name)return;
-      source=name;sample=focus=pin=lanEndpoint=null;offline=false;index=0;
+      source=name;sample=queued=focus=pin=lanEndpoint=null;offline=finished=false;index=0;
       $('brainScene').hidden=$('brainPlayback').hidden=true;
       $('brainTraining').setAttribute('aria-pressed',String(name==='training'));
       $('brainLan').setAttribute('aria-pressed',String(name==='lan'));
@@ -5470,7 +5487,7 @@ footer{margin:20px 3px;max-width:1030px}
     $('brainPause').onclick=()=>pause(!paused);
     $('brainNext').onclick=()=>seek(index+1);
     $('brainPrev').onclick=()=>seek(index-1);
-    speed.onchange=play;
+    speed.onchange=()=>play();
     scrub.oninput=()=>seek(Number(scrub.value));
     document.addEventListener('visibilitychange',visibility);
     return {
@@ -5479,8 +5496,8 @@ footer{margin:20px 3px;max-width:1030px}
         league=training;
         show('brainTraining',league?'League training':'Training');
         if(changed){
-          sample=focus=pin=null;
-          paused=offline=missing=false;
+          sample=queued=focus=pin=null;
+          paused=offline=missing=finished=false;
           $('brainScene').hidden=$('brainPlayback').hidden=true;
         }
         panel.hidden=!on;
@@ -5492,7 +5509,7 @@ footer{margin:20px 3px;max-width:1030px}
         open=on;visibility();
       },
       refresh:poll,
-      preference(){if(open){status();schedulePoll();}}
+      preference(){if(!automatic())queued=null;if(open){status();schedulePoll();}}
     };
   })();
   const initialTrainingView=new URLSearchParams(location.search).get('view');
