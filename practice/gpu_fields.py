@@ -18,6 +18,9 @@ def _load():
     dll.norm_create.argtypes = (ct.POINTER(ptr), ct.c_char_p, ct.c_int, ct.c_int, ct.c_uint64, ptr, ptr)
     dll.norm_step.argtypes = (ptr,) * 4
     dll.norm_reset.argtypes = (ptr,) * 5
+    if hasattr(dll, "norm_load"):
+        dll.norm_load.argtypes = (ptr, ptr, ptr, ct.c_uint64, ptr)
+        dll.norm_load.restype = ct.c_char_p
     dll.norm_destroy.argtypes = (ptr,)
     for func in (dll.norm_create, dll.norm_step, dll.norm_reset, dll.norm_destroy):
         func.restype = ct.c_char_p
@@ -71,6 +74,21 @@ class Fields:
         ptr = self._pointer(commands, torch.uint8, (self.n,))
         keys = self._pointer(seeds, torch.int64, (self.n,))
         _check(self.dll.norm_reset(self.handle, self._buffer.data_ptr(), ptr, keys, self.stream.cuda_stream))
+
+    def load(self, starts, seed):
+        """Replace all arenas from fresh, grounded CPU starts between CUDA graph replays."""
+        if not self.handle or torch.cuda.current_stream() != self.stream:
+            raise RuntimeError("Use open fields on their creating CUDA stream")
+        if not hasattr(self.dll, "norm_load"):
+            raise RuntimeError("Rebuild the GPU simulator with gpu_native/build.py for Academy starts")
+        if torch.cuda.is_current_stream_capturing():
+            raise RuntimeError("Prepare competitive starts outside CUDA graph capture")
+        if (not torch.is_tensor(starts) or starts.device.type != "cpu" or starts.dtype != torch.float32
+                or starts.shape != (self.n, 9 + 19*self.c) or not starts.is_contiguous()
+                or not torch.isfinite(starts).all() or type(seed) is not int or seed < 0):
+            raise ValueError("Invalid initial GPU field states")
+        _check(self.dll.norm_load(self.handle, self._buffer.data_ptr(), starts.data_ptr(),
+                                  seed & ((1 << 64)-1), self.stream.cuda_stream))
 
     def __enter__(self):
         return self

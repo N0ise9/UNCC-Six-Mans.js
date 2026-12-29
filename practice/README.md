@@ -12,6 +12,68 @@ Run `npm run practice:setup-neural` once to install the neural trainer. The sepa
 
 **Start Norm Practice** runs the offline match trainer when both `academy/enabled` and `match/enabled` exist under the practice data directory and the entire Academy has graduated. Enabling match mode is a one-time opt-in. Use **Match training** on the Study dashboard to follow progress, pause or resume. **Academy** still shows the completed curriculum. The legacy trainer stays off. Starting training alone never opens Rocket League or joins a LAN game.
 
+### Competitive Academy
+
+Open **Competitive Academy** on the Study dashboard after all 84 original
+lessons have graduated and the autonomous match learner is ready. Pause the
+match trainer first. Choose **Start competitive training** to copy the
+current autonomous driver into a separate course. The verified local Nexto
+installation is required. The regular practice launcher remembers which
+trainer you last started. Pause one before switching to the other. Neither
+trainer opens a game or changes your LAN lineup when it starts.
+
+The course covers kickoffs, goal defense, challenges, boost management,
+dribbling, shooting, aerials and passing. Norm sees the field, teammates and
+opposition without a lesson label. The judge checks what happened after the
+action. A kickoff needs a timely contest and a favorable play 1.2 seconds
+after contact or an earlier goal. A pass needs a real reception and an
+advantage afterward. Passing uses doubles and standard. The other seven
+lessons use all three modes on both colors.
+
+Each tier starts with 120 RocketSim practice trials. Nexto makes its own
+decisions at 15 Hz. The delay applied to its controls drops one decision at
+a time from six to zero. Roughly one quarter of practice starts use full
+speed even at earlier tiers. A missed check with a gap of at least ten
+percentage points across modes reserves half the practice schedule for the
+weakest mode. The remaining half still includes all eligible modes.
+
+* A separate 120-start check freezes the driver at the current pressure.
+  The required success rates are 55%, 60%, 65%, 70%, 75%, 85% and 98%.
+  Each mode and every criterion must meet the target. The overall count
+  requires all criteria on the same attempt.
+* A full-speed exam uses 600 new situations. Norm needs 98% overall and
+  in each mode. Earlier competitive lessons get fresh 300-start retention
+  tests at the same rate. A failed retest returns the driver to that lesson.
+  No test actions or rewards enter learning.
+* The original certified motors remain read-only. The trainer validates
+  their certificates and runs three fresh 600-start final papers per skill
+  over time using the original two-unit precision, proficiency and timing
+  rules. A failed paper is preserved for review. It prevents a clean final
+  qualification without erasing the original certificates.
+
+Run `npm run practice:setup-gpu` to build the CUDA simulator with scenario
+loading. When available, each RocketSim practice batch also trains the
+same direct policy on 256 GPU fields, or 64 with less available memory.
+The CPU prepares the starting states. The GPU runs each six-second play,
+including physics, observations, Nexto, the saved movement selector, rewards
+and a separate PPO update. The first goal ends credit for that field. GPU
+practice uses approximate outcomes. The full Academy fallback and selector
+updates use RocketSim, as do all checks and exams. The dashboard separates
+the two sets of counts. The course can run without CUDA using RocketSim.
+
+The `competitive` directory under the practice data folder holds the
+resumable checkpoint, progress report and frozen comparison snapshots.
+The match trainer and LAN champion retain their own weights. Use a
+separate full-speed check to measure transfer, for example from the
+repository root.
+
+```powershell
+$course = Join-Path $env:LOCALAPPDATA 'Norm Practice\competitive'
+$python = 'practice\.local\neural311\Scripts\python.exe'
+& $python practice/gpu_sparring.py --candidate "$course\candidate.pt" --parent "$course\parent.pt" --team-size 3 --kickoffs --seeds 20
+& $python practice/gpu_sparring.py --candidate "$course\candidate.pt" --parent "$course\parent.pt" --team-size 3 --seconds 300 --seeds 2
+```
+
 ### Play with Phase 2 Norm
 
 1. Sign in to Steam, then choose **Play Rocket League** on the **Match training** tab or use [Play Rocket League with Norm.cmd](../Play%20Rocket%20League%20with%20Norm.cmd). The desktop launcher can also start Steam. The launcher opens offline RLBot mode and leaves the menus to you. An existing compatible session can stay open.

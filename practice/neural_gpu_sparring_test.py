@@ -5,9 +5,39 @@ from unittest.mock import patch
 import torch
 
 import gpu_sparring as spar
+from match_learn import network
+from neural_gpu_moves_test import fixture
 
 
 class Sparring(unittest.TestCase):
+    def test_competition_can_learn_new_sequences_but_must_keep_its_foundation(self):
+        academy = dict(run=219, generation=56, count=84)
+        parent = dict(generation=98, competitiveUpdates=0, academy=academy, moves=fixture(),
+                      model=spar.DirectLearner("cpu").model.state_dict(), foundation=network().state_dict())
+        moves = [v.clone() for v in parent["moves"]]
+        moves[1], moves[2] = moves[1][:0], moves[2][:0]
+        moves[-1][-1] += 1.
+        child = dict(parent, moves=moves, competitiveUpdates=17)
+        with patch.object(spar, "_academy", return_value=academy), patch.object(
+                spar, "_play", return_value=dict(goalsFor=0, goalsAgainst=0)):
+            report = spar.compare(child, parent, opponent="protected")
+            self.assertEqual((report["competitiveUpdates"], report["parentUpdates"]), (17, 0))
+            self.assertNotIn("gpuUpdates", report)
+            for bad in (dict(competitiveUpdates=-1), dict(competitiveUpdates=True), dict(gpuUpdates=0),
+                        dict(academy=None), dict(academy=dict(academy, run=221)),
+                        dict(moves=[torch.zeros_like(moves[0]), *moves[1:]]),
+                        dict(foundation=network().state_dict()),
+                        dict(moves=[*moves[:-1], torch.full_like(moves[-1], float("nan"))])):
+                with self.assertRaises(ValueError):
+                    spar._drivers({**child, **bad}, parent)
+            with self.assertRaises(ValueError):
+                spar._drivers(child, child)
+            with self.assertRaises(ValueError):
+                spar._drivers(child, {k: v for k, v in parent.items() if k != "competitiveUpdates"})
+        with patch.object(spar, "_academy", return_value=dict(academy, generation=57)):
+            with self.assertRaises(ValueError):
+                spar._drivers(child, parent)
+
     def test_first_touch_can_lose_the_play_and_never_provides_a_training_path(self):
         calls = []
 

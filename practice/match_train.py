@@ -702,7 +702,7 @@ def main():
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--cpu", action="store_true")
     options = parser.parse_args()
-    with exclusive("match"):
+    with exclusive("match-learning"), exclusive("match"):
         Training(HOME, options.workers, options.cpu).run(options.watch)
 
 

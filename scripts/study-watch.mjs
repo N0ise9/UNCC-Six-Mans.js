@@ -15,7 +15,7 @@ import { practiceReader } from "./practice-summary.mjs";
 import { brainReader } from "./study-brain.mjs";
 import { loadHistory } from "./study-history.mjs";
 import { readLive } from "./study-live.mjs";
-import { lanCommands, listenForTraining, matchLanCommands, playCommands, trainingCommands } from "./study-controls.mjs";
+import { competitiveCommands, lanCommands, listenForTraining, matchLanCommands, playCommands, trainingCommands } from "./study-controls.mjs";
 import { watchCommands } from "./study-drills.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
@@ -469,7 +469,8 @@ async function main() {
       try {
         controls = await listenForTraining(trainingCommands(folder, scan.readPractice),
           academy ? null : watchCommands(), academy ? matchLanCommands(scan.readPractice) : lanCommands(),
-          academy ? playCommands(scan.readPractice) : null, academy ? brainReader(folder) : null);
+          academy ? playCommands(scan.readPractice) : null, academy ? brainReader(folder) : null,
+          academy ? competitiveCommands(folder, scan.readPractice) : null);
       } catch {
         console.warn("Training controls unavailable. The study will continue.");
       }

@@ -699,6 +699,26 @@ footer{margin:20px 3px;max-width:1030px}
   .inline{gap:7px 10px}
 }
 #trainingViews{margin-top:16px}
+#competitivePanel{overflow-wrap:anywhere}
+#competitiveActions{padding-block:14px}
+#competitiveActions>div:first-child{flex:1 1 420px}
+#competitiveSkills,#competitiveChecks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr));gap:12px;margin-top:12px}
+#competitiveSkills button{display:grid;gap:6px;padding:14px;text-align:left}
+#competitiveSkills button small{font-weight:400}
+#competitiveSkills .ticks{margin:0}
+#competitiveChecks article{padding:14px;background:#0b151e;border-radius:10px;min-width:0}
+#competitiveChecks article>p{margin:5px 0 10px}
+#competitiveChecks .airow{font-size:13px;align-items:flex-start}
+#competitiveChecks .airow b{flex:none}
+#competitiveChecks .label{margin:12px 0 5px}
+#competitivePanel .metrics{margin-top:12px}
+#competitivePanel .metrics dd{font-size:clamp(17px,2vw,24px)}
+#competitiveActions p{margin-top:2px}
+#competitiveNotes{margin-top:12px}
+#competitiveGPU{margin-top:12px;background:#0b151e;border-radius:10px;padding:12px 14px}
+#competitiveGPU .inline{gap:4px 15px}
+#competitiveGPU p{margin-top:4px}
+#competitiveMode{margin:9px 0 0}
 #matchPanel{overflow-wrap:anywhere;margin-top:0}
 #matchPlay{margin-bottom:16px;border-top:0;border-radius:0 0 14px 14px;gap:8px 22px;padding-block:12px}
 #matchPlay>div:first-child{flex:1 1 440px}
@@ -1094,7 +1114,44 @@ footer{margin:20px 3px;max-width:1030px}
     <div id="trainingViews" class="inline" role="group" aria-label="Training phase" hidden>
       <button id="matchView" type="button" aria-controls="matchPanel">Match training</button>
       <button id="brainView" type="button" aria-controls="brainPanel">Brain</button>
+      <button id="competitiveView" type="button" aria-controls="competitivePanel" hidden>Competitive Academy</button>
       <button id="academyView" type="button" aria-controls="academy">Academy</button>
+    </div>
+    <div id="competitivePanel" hidden>
+      <section class="block row" id="competitiveActions" aria-label="Competitive Academy controls">
+        <div>
+          <b id="competitiveState" role="status"></b>
+          <p id="competitiveHelp"></p>
+          <p id="competitiveError" role="alert" class="amber"></p>
+        </div>
+        <div class="inline">
+          <button id="competitiveStart" aria-describedby="competitiveHelp" type="button" disabled>Start competitive training</button>
+          <button id="competitiveStop" type="button" disabled>Pause</button>
+        </div>
+      </section>
+      <div id="competitiveReport" hidden>
+        <section class="block" aria-label="Competitive training progress">
+          <div class="row">
+            <h2 id="competitiveFocus"></h2>
+            <span class="tag mint" id="competitiveCount"></span>
+          </div>
+          <dl class="metrics" id="competitiveMetrics"></dl>
+          <div id="competitiveGPU" hidden>
+            <div class="row"><b id="competitiveGPUState"></b><div class="inline" id="competitiveGPUTotals"></div></div>
+            <p>Extra GPU starts are separate from RocketSim practice. Only RocketSim tests count toward tier advancement and graduation.</p>
+          </div>
+          <div id="competitiveSkills" role="group" aria-label="Choose a skill to inspect"></div>
+          <p id="competitiveNotes"></p>
+        </section>
+        <section class="block">
+          <div class="row">
+            <h2 id="competitiveDetail"></h2>
+            <button type="button" id="competitiveFollow" hidden>Show current skill</button>
+          </div>
+          <p id="competitiveMode" class="blue" hidden></p>
+          <div id="competitiveChecks"></div>
+        </section>
+      </div>
     </div>
     <details id="roadmap" hidden>
       <summary>Training roadmap <span id="roadmapProgress" class="mint"></span><span class="sub" id="roadmapNext"></span></summary>
@@ -4847,8 +4904,10 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function showTrainingControls(ai=practiceSnapshot?.practice){
     const m=ai?.match,a=m?null:ai?.academy,mastered=finishedLesson(a),passed=a?.phase==='mastered';
+    const c=ai?.competitive;
     const correction=a?.curriculum?.correction;
-    const reported=passed?'stopped':ai?.stopping?'stopping':ai?.paused?'stopped':ai?.continuous?'running':ai?.watching?'replays':'idle';
+    const reported=c?.running||trainingRequest?.competitive?c?.stopping?'stopping':c?.running?'running':'stopped':
+      passed?'stopped':ai?.stopping?'stopping':ai?.paused?'stopped':ai?.continuous?'running':ai?.watching?'replays':'idle';
     if(trainingRequest&&(trainingRequest.target===reported||mastered)){
       clearTimeout(trainingRequest.timer);
       trainingRequest=null;
@@ -4874,7 +4933,11 @@ footer{margin:20px 3px;max-width:1030px}
         state==='stopping'?'Saving match checkpoint…':m.phase==='error'?'Match training interrupted':
         state==='idle'?'Match training idle':'Match training paused';
     }
-    $('aiTrainingScope').textContent=m?'Offline simulations. Stopping saves a checkpoint and leaves LAN play open.':!a?'Start or pause practice, replay learning and local study together.':
+    if(c?.running&&!trainingRequest)label=c.stopping?'Saving competitive checkpoint…':'Competitive Academy running';
+    if(trainingRequest?.competitive)label=trainingRequest.target==='running'?'Confirming competitive training…':
+      trainingRequest.state==='starting'?'Starting competitive training…':'Saving competitive checkpoint…';
+    $('aiTrainingScope').textContent=c?.running?'Match training is on hold. Open Competitive Academy for live results.':
+      m?'Offline simulations. Stopping saves a checkpoint and leaves LAN play open.':!a?'Start or pause practice, replay learning and local study together.':
       memoryPause?'Free up system memory before starting training again.':
       passed?'The saved model keeps its progress. The previous Norm and replay learning remain paused.':
       correction?.active?'To restart qualification, Norm needs 294 of 300 fresh starts and at least 98 of 100 in each group. All final limits still apply.':
@@ -4884,13 +4947,13 @@ footer{margin:20px 3px;max-width:1030px}
       number(a.curriculum?.tail)?'Every batch has fresh starts. Successful stops tighten the next batch’s limits only when the batch meets both error targets.':
       a.curriculum?.needed?'Every batch has fresh starts. Each successful stop tightens the next batch’s limits until they match the exam.':
       'This network starts from scratch. The previous Norm and replay learning remain paused.';
-    $('aiStop').textContent=m?'Stop match training':'Stop training';
+    $('aiStop').textContent=c?.running?'Pause competitive training':m?'Stop match training':'Stop training';
     $('aiStart').textContent=m?'Start match training':passed&&!mastered?'Continue training':'Start training';
     if(status.textContent!==label){
       status.textContent=label;
       if(!trainingRequest)$('aiTrainingError').textContent='';
     }
-    if(!trainingRequest&&m?.phase==='error')$('aiTrainingError').textContent='Check the local match training log before restarting.';
+    if(!trainingRequest&&m?.phase==='error'&&!c?.running)$('aiTrainingError').textContent='Check the local match training log before restarting.';
     if(!trainingRequest&&a?.phase==='error')$('aiTrainingError').textContent=a.error||'Check the academy training log.';
     status.className=passed&&!trainingRequest||state==='running'?'mint':memoryPause||state==='stopping'||state==='starting'?'amber':'';
     showTrainingWorkload(state==='running'?a:null);
@@ -4899,6 +4962,7 @@ footer{margin:20px 3px;max-width:1030px}
     const collecting=!a&&!m&&data?.enabled&&!ai?.paused;
     $('enabled').textContent=collecting?'Study enabled':'Study paused';
     $('enabled').className='tag '+(collecting?'mint':'amber');
+    if(c)showCompetitiveControls(ai);
   }
   // A restarted watcher gets a new port and token. Read them for each local
   // request and never follow a redirect with the local credential.
@@ -4926,19 +4990,20 @@ footer{margin:20px 3px;max-width:1030px}
       referrerPolicy:'no-referrer',signal:AbortSignal.timeout(timeout)
     });
   }
-  async function changeTraining(action){
+  async function changeTraining(action,competitive=false){
     if(trainingRequest)return;
-    $('aiTrainingError').textContent='';
-    trainingRequest={state:action==='start'?'starting':'stopping'};
+    const error=$(competitive?'competitiveError':'aiTrainingError');
+    error.textContent='';
+    trainingRequest={state:action==='start'?'starting':'stopping',competitive};
     showTrainingControls();
     let failure='Training controls unavailable. Run Start Norm Practice on this PC, then try again.';
     try{
-      const response=await localPost(action);
+      const response=await localPost((competitive?'competitive/':'')+action);
       failure='Could not '+action+' training. Check the local practice logs and try again.';
       if(!response.ok)throw Error();
       const {state}=await response.json();
       if(!['starting','running','stopping','stopped'].includes(state))throw Error();
-      trainingRequest={state,target:['starting','running'].includes(state)?'running':'stopped'};
+      trainingRequest={state,target:['starting','running'].includes(state)?'running':'stopped',competitive};
       // Also check a manual command when automatic updates are switched off.
       const limit=practiceSnapshot?.practice?.match&&action==='stop'?120:15;
       const confirm=(remaining)=>{
@@ -4947,7 +5012,7 @@ footer{margin:20px 3px;max-width:1030px}
         if(!remaining){
           trainingRequest=null;
           showTrainingControls();
-          $('aiTrainingError').textContent='Waiting for confirmation. Refresh to check the latest training status.';
+          error.textContent='Waiting for confirmation. Refresh to check the latest training status.';
           return;
         }
         if(remaining===limit||!auto.checked)refreshPractice(true);
@@ -4957,11 +5022,13 @@ footer{margin:20px 3px;max-width:1030px}
     }catch{
       trainingRequest=null;
       showTrainingControls();
-      $('aiTrainingError').textContent=failure;
+      error.textContent=failure;
     }
   }
   $('aiStart').onclick=()=>changeTraining('start');
   $('aiStop').onclick=()=>changeTraining('stop');
+  $('competitiveStart').onclick=()=>changeTraining('start',true);
+  $('competitiveStop').onclick=()=>changeTraining('stop',true);
   const controlNames={learner:'Learner',protected:'Protected',standard:'Standard'};
   let playRequest=null,lastPlayPhase;
   function showPlay(m){
@@ -5327,14 +5394,132 @@ footer{margin:20px 3px;max-width:1030px}
     };
   })();
   let archiveSelected=false,brainSelected=new URLSearchParams(location.search).get('view')==='brain';
-  function trainingView(archive,inspect=false){
-    archiveSelected=archive;brainSelected=inspect;
+  let competitiveSelected=new URLSearchParams(location.search).get('view')==='competitive';
+  function trainingView(archive,inspect=false,competitive=false){
+    archiveSelected=archive;brainSelected=inspect;competitiveSelected=competitive;
     switchView();
     showPractice();
   }
   $('matchView').onclick=()=>trainingView(false);
   $('academyView').onclick=()=>trainingView(true);
   $('brainView').onclick=()=>trainingView(false,true);
+  $('competitiveView').onclick=()=>trainingView(false,false,true);
+
+  let competitiveArea=null,competitiveExpiry;
+  const competitivePhase={starting:'Starting',learning:'Practicing',placement:'Testing this tier',
+    exam:'Full-speed exam',retention:'Retesting an earlier skill',complete:'Course complete',review:'Precision review needed'};
+  function showCompetitiveControls(ai){
+    const c=ai.competitive,state=$('competitiveState'),start=$('competitiveStart'),stop=$('competitiveStop');
+    const busy=ai.watching||ai.stopping,ready=!!c.parentGeneration||ai.match?.stage===7;
+    const pending=trainingRequest?.competitive;
+    const stale=c.running&&Date.now()-Date.parse(c.updatedAt)>=120000;
+    const finished=c.phase==='complete'||c.phase==='review';
+    state.textContent=pending?$('aiTrainingState').textContent:c.stopping?'Saving competitive checkpoint…':
+      stale?'Training status out of date':c.running||finished?competitivePhase[c.phase]:
+      c.phase==='error'?'Training interrupted':c.paused?'Paused':c.updatedAt?'Offline':'Ready to start';
+    state.className=['error','review'].includes(c.phase)||c.stopping||stale?'amber':c.running||finished?'mint':'';
+    $('competitiveHelp').textContent=c.phase==='error'?'Check the local competitive training log before restarting.':
+      c.phase==='review'?'The competitive tests passed. Review the original Academy rechecks below before using these results.':
+      c.running?'Norm practices against Nexto. Pausing saves progress and leaves LAN play open.':
+      finished?'The results below are saved separately from the original Academy and LAN driver.':
+      busy?'Stop match training on the Match training tab before starting competitive practice.':
+      !ready?'Competitive training unlocks with the stage 7 autonomous driver.':
+      'Practice starts against a delayed Nexto. Each tier shortens the delay until Nexto plays at full speed. The original Academy stays intact.';
+    start.disabled=!!trainingRequest||c.running||busy||!ready||finished;
+    start.textContent=c.updatedAt?'Resume competitive training':'Start competitive training';
+    stop.disabled=!!trainingRequest||!c.running||c.stopping;
+    clearTimeout(competitiveExpiry);
+    if(stale){
+      $('competitiveView').textContent='Competitive Academy';
+      if(!trainingRequest)$('aiTrainingState').textContent='Competitive status out of date';
+    }
+    if(c.running&&!stale)competitiveExpiry=setTimeout(()=>{
+      if(practiceSnapshot?.practice?.competitive)showCompetitiveControls(practiceSnapshot.practice);
+    },Math.max(1,120001+Date.parse(c.updatedAt)-Date.now()));
+  }
+  function competitiveResult(name,sample,target,needed){
+    const box=el('article'),title=el('div',null,'row');
+    title.append(el('h3',name));
+    box.append(title);
+    const result=sample?.qualified;
+    if(result===true||result===false)title.append(el('b',result?'Passed':'Retry',result?'mint':'amber'));
+    if(!sample){box.append(el('p','No test yet.'));return box;}
+    const {total,passed,tier}=sample;
+    target=sample.requiredRate??target;
+    const requirement=pc(target,1);
+    box.append(el('p',(tier?'Tier '+tier+' · ':'')+fmt(total)+' / '+fmt(sample.needed??needed)+' starts · '+requirement+' required'));
+    if(!total)return box;
+    const line=(name,n,d)=>{
+      const value=pc(n,d)+' · '+fmt(n)+'/'+fmt(d);
+      box.append(aiRow(name,value,d&&n<target*d?'amber':''));
+    };
+    line('All criteria',passed,total);
+    for(const [size,mode] of Object.entries(sample.modes))line(format(size),mode.passed,mode.total);
+    box.append(el('div','Criteria · lowest first','label'));
+    for(const [criterion,n] of Object.entries(sample.checks).sort((a,b)=>a[1]-b[1]))line(criterion,n,total);
+    return box;
+  }
+  function showCompetitive(c){
+    const skills=c.skills;
+    $('competitiveReport').hidden=!skills?.length;
+    if(!skills?.length)return;
+    const current=skills.find(s=>s.area===(c.assessing||c.active));
+    const selected=skills.find(s=>s.area===competitiveArea)??current??skills[0];
+    const tier=s=>'Tier '+fmt(s.tier)+'/7';
+    const delay=s=>s.delayMs?fmt(s.delayMs)+' ms delay':'Full speed';
+    $('competitiveFocus').textContent=current?current.name+' · '+tier(current)+' · '+delay(current):
+      c.phase==='retention'?'Checking original Academy precision':'Course results';
+    $('competitiveCount').textContent=fmt(skills.filter(s=>s.qualified).length)+' of '+fmt(skills.length)+' qualified';
+    list('competitiveMetrics').append(
+      desc('RocketSim starts',fmt(c.attempts),number(c.decisions)?fmt(c.decisions)+' decisions':'Excludes assessments'),
+      desc('Network updates',fmt(c.updates),'From generation '+fmt(c.parentGeneration)),
+      desc('Simulation workers',fmt(c.workers),[c.device,c.lastBatchSeconds?num(c.lastBatchSeconds,' s last batch',2):''].filter(Boolean).join(' · ')),
+      desc('Academy certificates',fmt(c.certificates),'Original precision training'));
+    const gpu=c.gpuPractice;
+    $('competitiveGPU').hidden=!gpu;
+    if(gpu){
+      const label=$('competitiveGPUState');
+      label.textContent='GPU practice · '+(gpu.enabled?'Enabled':'Off')+(gpu.mode?' · '+format(gpu.mode):'');
+      label.className=gpu.enabled?'mint':'sub';
+      list('competitiveGPUTotals').append(...[fmt(gpu.fields)+' fields',fmt(gpu.starts)+' starts',
+        fmt(gpu.decisions)+' decisions',fmt(gpu.updates)+' updates',num(gpu.seconds,' s',1)]
+        .map(value=>el('small',value)));
+    }
+    const grid=$('competitiveSkills');
+    for(const [i,s] of skills.entries()){
+      let button=grid.children[i];
+      if(!button){button=el('button');button.type='button';grid.append(button);}
+      button.onclick=()=>{competitiveArea=s.area;showCompetitive(c);};
+      button.setAttribute('aria-pressed',String(s===selected));
+      const title=el('span',null,'row'),line=el('span',null,'row');
+      const {passed,total}=s.recent;
+      const badge=s.qualified?'Qualified':s.focusMode?format(s.focusMode)+' focus':s===current?'Current':s.attempts?'Practiced':'Upcoming';
+      title.append(el('b',s.name),el('small',badge,s.qualified?'mint':s===current?'blue':''));
+      const track=el('span',null,'ticks'),fill=el('i');
+      fill.style.width=(total?100*passed/total:0)+'%';
+      fill.className=total&&passed<s.requiredRate*total?'amber':'mint';
+      track.append(fill);
+      line.append(el('small',tier(s)+' · '+delay(s)),el('b',total?pc(passed,total):'—'));
+      button.replaceChildren(title,line,track,el('small',fmt(passed)+'/'+fmt(total)+' in practice · '+pc(s.requiredRate,1)+' target'));
+    }
+    const audit=c.mechanical;
+    const skillName=id=>practiceSnapshot?.practice?.academy?.suite?.lessons?.find(s=>s.id===id)?.name||id.replaceAll('_',' ');
+    $('competitiveNotes').textContent='Each mode and criterion must clear the target. Only a test with frozen controls can advance a tier. The final exam requires 98% against full-speed Nexto.'+
+      (audit?' Original Academy rechecks · '+fmt(audit.checked)+'/'+fmt(audit.total)+' checked'+
+        (audit.lastSkill?' · '+skillName(audit.lastSkill)+' test '+fmt(audit.lastTest)+'/3 · '+
+          fmt(audit.lastPassed)+'/'+fmt(audit.lastTotal)+(audit.lastQualified?' passed':' needs review'):'')+
+        (audit.failed.length?' · Review needed for '+audit.failed.map(skillName).join(', '):'')+'.':'');
+    $('competitiveDetail').textContent=selected.name+' · '+tier(selected)+' · '+fmt(selected.attempts)+' practice starts';
+    $('competitiveMode').hidden=!selected.focusMode;
+    $('competitiveMode').textContent=selected.focusMode?'Half of practice is reserved for '+format(selected.focusMode)+
+      ', the weakest mode. The rest rotates through all modes. Tests stay balanced.':'';
+    $('competitiveFollow').hidden=!competitiveArea||!current;
+    const checks=list('competitiveChecks');
+    checks.append(competitiveResult('Practice',selected.recent,selected.requiredRate,selected.windowSize),
+      competitiveResult('Tier test',selected.placement),competitiveResult('Full-speed exam',selected.exam));
+    if(selected.retention)checks.append(competitiveResult('Retention test',selected.retention));
+  }
+  $('competitiveFollow').onclick=()=>{competitiveArea=null;showCompetitive(practiceSnapshot.practice.competitive);};
 
   function matchRecord(container,row){
     const labels=el('div',null,'row'),bar=el('div',null,'formBar');
@@ -6307,23 +6492,32 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(!ai?.match)archiveSelected=brainSelected=false;
+    if(!ai?.match||!ai.competitive)competitiveSelected=false;
     if(previous&&(!!ai?.academy!==!!previous.academy||!!ai?.match!==!!previous.match))switchView(ai);
     const match=!!ai?.match&&!archiveSelected;
     $('trainingViews').hidden=!ai?.match;
-    $('matchPanel').hidden=!match||brainSelected;
-    $('aiControls').hidden=brainSelected;
+    $('matchPanel').hidden=!match||brainSelected||competitiveSelected;
+    $('aiControls').hidden=brainSelected||competitiveSelected;
+    $('competitivePanel').hidden=!competitiveSelected;
+    $('competitiveView').hidden=!ai?.competitive;
     brain.show(match&&brainSelected);
     $('academy').hidden=!ai?.academy||match;
     if(!ai?.academy||match)$('lessonPath').hidden=$('roadmap').hidden=true;
     if(ai?.match){
       $('academyView').textContent='Academy · '+fmt(ai.academy.suite.completed.length)+'/'+fmt(ai.academy.suite.lessons.length);
-      $('matchView').setAttribute('aria-pressed',String(match&&!brainSelected));
+      $('matchView').setAttribute('aria-pressed',String(match&&!brainSelected&&!competitiveSelected));
+      $('competitiveView').setAttribute('aria-pressed',String(competitiveSelected));
+      $('competitiveView').textContent='Competitive Academy'+(ai.competitive?.running?' · Live':'');
       $('brainView').setAttribute('aria-pressed',String(brainSelected));
       $('academyView').setAttribute('aria-pressed',String(!match));
     }
     $('aiArchive').hidden=!!ai?.academy;
     if(brainSelected)return;
     showTrainingControls(ai);
+    if(competitiveSelected){
+      showCompetitive(ai.competitive);
+      return;
+    }
     if(match){
       showMatch(ai.match,ai.academy.suite.lessons);
       return;
@@ -6896,6 +7090,11 @@ footer{margin:20px 3px;max-width:1030px}
   const showLan=configureLan();
   function showSavedTime(){
     const ai=location.hash==='#practice'&&practiceSnapshot;
+    if(competitiveSelected&&ai?.practice?.competitive){
+      const at=ai.practice.competitive.updatedAt;
+      $('updated').textContent=at?'Competitive report '+date(at):'Waiting for competitive training';
+      return;
+    }
     $('updated').textContent=ai?.practice?.match&&!archiveSelected?(ai.practice.match.updatedAt?'Match report '+date(ai.practice.match.updatedAt):'Waiting for first match report'):ai?'Practice saved '+date(ai.updated):'Data saved '+date(data?.updated);
   }
   function switchView(ai=practiceSnapshot?.practice){
@@ -6906,9 +7105,9 @@ footer{margin:20px 3px;max-width:1030px}
     $('studyTabs').hidden=$('studyFooter').hidden=academy;
     $('brand').textContent=academy?'Norm  /  Training':'Norm  /  Match lab';
     const match=!!ai?.match&&!archiveSelected;
-    $('matchPageTitle').textContent=brainSelected?'Norm’s brain':'Match training';
-    $('matchIntro').hidden=brainSelected;
-    document.title=brainSelected?'Brain · Norm':match?'Match training · Norm':academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
+    $('matchPageTitle').textContent=competitiveSelected?'Competitive Academy':brainSelected?'Norm’s brain':'Match training';
+    $('matchIntro').hidden=brainSelected||competitiveSelected;
+    document.title=competitiveSelected?'Competitive Academy · Norm':brainSelected?'Brain · Norm':match?'Match training · Norm':academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
     if(academy)$('notice').hidden=true;
     $('matchHeading').hidden=!match;
     $('academyHeading').hidden=match||!(practice&&academy);

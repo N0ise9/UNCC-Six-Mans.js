@@ -293,6 +293,7 @@ class Actor:
         timeout=None,
         timeout_value=None,
         policy_mask=None,
+        first_play_only=False,
         epochs=4
     ):
         """Train on one on-policy [time, ..., feature] window, in memory only.
@@ -301,6 +302,8 @@ class Actor:
         true terminals. A false policy_mask entry means a frozen movement
         drove the car. Include that reward in the return and value loss, but
         never attribute the action or its entropy to the trainable driver.
+        For fixed-length exercises remove everything after the first
+        terminal per seat, including the associated critic samples.
         """
         n = value.numel()
         if (
@@ -331,6 +334,18 @@ class Actor:
                 if policy_mask is None
                 else policy_mask
             )
+            if first_play_only:
+                # Keep the goal itself. GAE has already cut its trace. Gather
+                # once after replay, never synchronize the per-tick graph.
+                live = torch.cat((torch.ones_like(done[:1]), done[:-1].cumsum(0) == 0))
+                indices = live.flatten().nonzero().flatten()
+                def select(v):
+                    return v.flatten().index_select(0, indices)
+                x = x.reshape(n, INPUTS).index_select(0, indices)
+                action = action.reshape(n, 8).index_select(0, indices)
+                log_prob, value = select(log_prob), select(value)
+                targets, adv, raw = select(targets), select(adv), select(raw)
+                n = len(indices)
             count = n if policy_mask is None else int(raw.sum().item())
             if not count:
                 return dict(

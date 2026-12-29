@@ -10,8 +10,8 @@ import { completedAcademy } from "./practice-match.mjs";
 
 const practice = fileURLToPath(new URL("../practice/", import.meta.url));
 const python = path.join(practice, ".local", "test311", "Scripts", "python.exe");
-const launchTraining = () => promisify(execFile)(python, ["-u", "start.py", "--training-only"],
-  { cwd: practice, windowsHide: true, timeout: 30000 });
+const launchTraining = mode => promisify(execFile)(python, ["-u", "start.py", mode],
+  { cwd: practice, windowsHide: true, shell: false, timeout: 30000 });
 
 function mark(file) {
   if (!fs.existsSync(file)) fs.writeFileSync(file, "true", { flag: "wx", mode: 0o600 });
@@ -30,15 +30,17 @@ export function trainingCommands(folder, status, launch = launchTraining) {
       mark(path.join(folder, "replays.stop"));
     }
     if (action === "stop") {
+      if (ai.competitive?.running || fs.existsSync(path.join(folder, "competitive", "enabled")))
+        mark(path.join(folder, "competitive", "paused"));
       if (academy) mark(path.join(folder, ai.match ? "match" : "academy", "paused"));
       // A transient read failure must not strand a running match trainer.
       if (match && !ai.match) mark(path.join(folder, "match", "paused"));
-      return ai.watching ? "stopping" : "stopped";
+      return ai.watching || ai.competitive?.running ? "stopping" : "stopped";
     }
-    if (action !== "start" || ai.stopping || (ai.watching && !ai.continuous))
+    if (action !== "start" || ai.stopping || ai.competitive?.running || (ai.watching && !ai.continuous))
       throw Error("Training is busy.");
     if (academy && completedAcademy(ai.academy) && !match) return "stopped";
-    if (!ai.continuous) await launch();
+    if (!ai.continuous) await launch(match && ai.competitive?.enabled ? "--match-only" : "--training-only");
     // start.py alone clears the chosen pause marker after checking the worker lock.
     // Never clear the legacy pause on a switch between training modes.
     const next = status();
@@ -46,6 +48,24 @@ export function trainingCommands(folder, status, launch = launchTraining) {
     if (!next.continuous || enabled() !== academy) throw Error("Trainer did not start.");
     if (!academy) fs.rmSync(pause, { force: true });
     return "running";
+  };
+}
+
+export function competitiveCommands(folder, status, launch = launchTraining) {
+  return async action => {
+    const ai = status();
+    const c = ai.competitive;
+    if (action === "stop" && fs.existsSync(path.join(folder, "competitive"))) {
+      mark(path.join(folder, "competitive", "paused"));
+      return { state: c?.running ? "stopping" : "stopped" };
+    }
+    if (action !== "start" || !c || !completedAcademy(ai.academy) || !ai.match ||
+        (!c.parentGeneration && ai.match.stage !== 7) || ["complete", "review"].includes(c.phase) ||
+        ai.watching || ai.stopping || c.stopping) throw Error("Competitive training unavailable.");
+    if (!c.running) await launch("--competitive-only");
+    const next = status();
+    if (!next.competitive?.running || next.watching) throw Error("Competitive trainer did not start.");
+    return { state: "running" };
   };
 }
 
@@ -93,7 +113,7 @@ export function playCommands(status, run = promisify(execFile)) {
 
 // The local file dashboard gets a new capability each time the watcher
 // starts. LAN catalog scans and saves serialize independently of training.
-export async function listenForTraining(command, watch = null, lan = null, play = null, brain = null) {
+export async function listenForTraining(command, watch = null, lan = null, play = null, brain = null, competitive = null) {
   const token = randomUUID();
   const busy = new Set();
   let port;
@@ -104,8 +124,9 @@ export async function listenForTraining(command, watch = null, lan = null, play 
     const lineup = lan && parseLanRoute(req.url);
     const playing = play && ["/play/start", "/play/stop"].includes(req.url);
     const reading = brain && ["/brain/training", "/brain/lan"].includes(req.url);
+    const competing = competitive && ["/competitive/start", "/competitive/stop"].includes(req.url);
     if (req.headers.host !== "127.0.0.1:" + port || req.headers.origin !== "null" ||
-        (!lineup && !drill && !playing && !reading && !["/start", "/stop"].includes(req.url)) || req.headers["transfer-encoding"] ||
+        (!lineup && !drill && !playing && !reading && !competing && !["/start", "/stop"].includes(req.url)) || req.headers["transfer-encoding"] ||
         Number(req.headers["content-length"] ?? 0) !== 0) return end(403);
     res.setHeader("Access-Control-Allow-Origin", "null");
     if (req.method === "OPTIONS") {
@@ -122,6 +143,7 @@ export async function listenForTraining(command, watch = null, lan = null, play 
     if (group) busy.add(group);
     try {
       const result = reading ? await brain(req.url.slice("/brain/".length)) :
+        competing ? await competitive(req.url.slice("/competitive/".length)) :
         playing ? await play(req.url.slice("/play/".length)) :
         lineup ? await lan(lineup) : drill ? await watch(drill) : { state: await command(req.url.slice(1)) };
       if (lineup && result === null) return end(403);

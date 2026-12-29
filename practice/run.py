@@ -87,6 +87,11 @@ def status():
             print(f"Exam {index} {exam['passed']:,}/{exam['total']:,}")
         if (HOME / "match/enabled").is_file() and academy_complete(report):
             match_status()
+            path = HOME / "competitive/status.json"
+            if path.is_file():
+                c = json.loads(path.read_bytes())
+                print(f"Competitive Academy | {c.get('phase')} | {c.get('active') or 'review'} | "
+                      f"{c.get('updates', 0):,} updates | {c.get('attempts', 0):,} practice starts")
         return
     folder = HOME / "neural"
     print(f"Neural Norm | {folder}")
@@ -143,9 +148,10 @@ def main():
         if match:
             if args.episodes:
                 parser.error("Match training runs one generation. --episodes is unavailable.")
-            if (HOME / "match/paused").exists():
+            name = "competitive" if (HOME / "competitive/enabled").is_file() else "match"
+            if (HOME / name / "paused").exists():
                 parser.error("Match training is paused. Use Start Norm Practice to resume.")
-            command = [python, "-u", "-B", root / "match_train.py"]
+            command = [python, "-u", "-B", root / f"{name}_train.py"]
         elif academy:
             if args.episodes or args.workers or args.cpu:
                 parser.error("The Academy runs one GPU generation. Legacy training options are unavailable.")

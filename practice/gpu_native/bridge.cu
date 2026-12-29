@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 #include <rocketgpu/rocketgpu.h>
 #include <rocketgpu/detail/car_ref.hpp>
+#include <rocketgpu/detail/step.hpp>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -93,6 +94,11 @@ namespace
         dst[0] = v.x;
         dst[1] = v.y;
         dst[2] = v.z;
+    }
+
+    Vec3 xyz(const float *src)
+    {
+        return Vec3(src[0], src[1], src[2]);
     }
 
     // Contiguous cars, balls, pads, scores, touches and final throttle.
@@ -221,6 +227,48 @@ API norm_step(Fields *f, float *dst, const float *inputs, cudaStream_t stream)
         }
         read_state<<<blocks,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
             f->drivers.ptr, dst, false, nullptr); });
+}
+
+// One host call between rollouts. All supplied poses are fresh grounded
+// cars. Public-state upload rebuilds Bullet coordinates and orientation.
+API norm_load(Fields *f, float *dst, const float *starts, uint64_t seed, cudaStream_t stream)
+{
+    return guard([&]
+                 {
+        int total = f->count * f->cars;
+        std::vector<CarState> cars(total);
+        std::vector<detail::WheelRuntimeState> wheels(total);
+        std::vector<BallState> balls(f->count);
+        for (int env = 0; env < f->count; ++env) {
+            const float *p = starts + env * (9 + 19 * f->cars);
+            auto &ball = balls[env];
+            ball.pos = xyz(p);
+            ball.vel = xyz(p + 3);
+            ball.ang_vel = xyz(p + 6);
+            p += 9;
+            for (int slot = 0; slot < f->cars; ++slot, p += 19) {
+                auto &car = cars[env * f->cars + slot];
+                car.pos = xyz(p);
+                car.vel = xyz(p + 3);
+                car.ang_vel = xyz(p + 6);
+                car.basis_forward = xyz(p + 9);
+                car.basis_right = xyz(p + 12);
+                car.basis_up = xyz(p + 15);
+                car.basis_authoritative = 1;
+                car.boost = p[18];
+                car.boost_amount = p[18] * .01f;
+            }
+        }
+        // Clear retained contacts, timers, scores, pads and previous inputs.
+        // Fresh wheels prevent suspension and jump state from leaking over.
+        f->sim.reset_to_kickoff(seed, stream);
+        f->sim.upload_car_states(cars.data(), total, stream);
+        f->sim.upload_wheel_runtime_states(wheels.data(), total, stream);
+        f->sim.upload_ball_states(balls.data(), f->count, stream);
+        read_state<<<(total+127)/128,128,0,stream>>>(f->sim.device_view(), f->count, f->cars,
+            f->drivers.ptr, dst, true, nullptr);
+        // The upload sources above are scoped to this call.
+        check(cudaStreamSynchronize(stream)); });
 }
 
 API norm_reset(Fields *f, float *dst, const uint8_t *reset, const int64_t *seeds, cudaStream_t stream)

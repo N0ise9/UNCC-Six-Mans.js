@@ -5,6 +5,7 @@ import path from "node:path";
 import { builds, runtimeReceipt } from "./practice-versions.mjs";
 import { historicWindows } from "./practice-trends.mjs";
 import { academyPractice, academySnapshot } from "./practice-academy.mjs";
+import { competitiveSnapshot, competitiveTraining } from "./practice-competitive.mjs";
 import { completedAcademy, matchPlaySnapshot, matchTraining, matchSnapshot } from "./practice-match.mjs";
 import { neuralDrills, neuralSkills } from "./practice-skills.mjs";
 export { watchSkills } from "./practice-skills.mjs";
@@ -1029,6 +1030,9 @@ export function practiceReader(studyRoot, alive) {
         }
         const training = matchTraining(archive, read("match/status", matchSnapshot),
           fs.existsSync(path.join(folder, "match", "paused")), alive, play);
+        training.competitive = competitiveTraining(read("competitive/status", competitiveSnapshot),
+          fs.existsSync(path.join(folder, "competitive", "paused")),
+          fs.existsSync(path.join(folder, "competitive", "enabled")), alive);
         const saved = historicWindows(read("match/performance-baselines", row => row),
           training.match.freedom?.matchPlay);
         if (saved) training.match.baselines = saved;

@@ -138,7 +138,10 @@ def _windows(game, width):
     if not paths or (not examples and not game.get("commands")):
         return
     source = game.get("source")
-    if source not in ("regulation", "retry", "replay", "lan"):
+    if source == "contested":
+        if game.get("training") is not True or game.get("passed") is not True:
+            return
+    elif source not in ("regulation", "retry", "replay", "lan"):
         return
     sparring = source == "regulation" and game.get("sparring") is True
     if examples and source != "retry" and not sparring:

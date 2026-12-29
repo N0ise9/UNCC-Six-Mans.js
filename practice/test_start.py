@@ -224,6 +224,49 @@ class PracticeStartTests(TestCase):
         self.server.assert_not_called()
         self.host.assert_not_called()
 
+    def test_competitive_is_an_independent_resumable_choice_without_lan(self):
+        self.mastered_suite()
+        match = self.home / "match"
+        match.mkdir()
+        for marker in ("paused", "training.pt", "enabled"):
+            (match / marker).touch()
+        folder = self.home / "competitive"
+        folder.mkdir()
+        (folder / "paused").touch()
+        (folder / "status.json").write_text(json.dumps(dict(version=1, pid=81, phase="placement")))
+        self.popen.return_value = Mock(pid=81, poll=Mock(return_value=None))
+        with patch("start.running", side_effect=lambda task: task == "competitive" and self.popen.called):
+            start.start(training_only=True, trainer="competitive")
+            start.start(training_only=True)
+            with self.assertRaisesRegex(RuntimeError, "Pause Competitive"):
+                start.start_match()
+        self.popen.assert_called_once()
+        self.assertEqual(self.popen.call_args.args[0][-2:], ["competitive_train.py", "--watch"])
+        self.assertTrue((match / "paused").exists())
+        self.assertTrue((folder / "enabled").exists())
+        self.assertFalse((folder / "paused").exists())
+        self.server.assert_not_called()
+        self.host.assert_not_called()
+        self.open.assert_not_called()
+        with patch("start.running", return_value=False):
+            start.start_match()
+        self.assertFalse((folder / "enabled").exists())
+        self.assertTrue((folder / "status.json").exists())
+
+    def test_competitive_start_rejects_overlapping_trainers_and_stale_receipts(self):
+        self.mastered_suite()
+        match = self.home / "match"
+        match.mkdir()
+        (match / "enabled").touch()
+        with self.assertRaisesRegex(RuntimeError, "checkpoint"):
+            start.start_competitive()
+        (match / "training.pt").touch()
+        with patch("start.running", side_effect=lambda task: task == "match"):
+            with self.assertRaisesRegex(RuntimeError, "Pause the other trainer"):
+                start.start_competitive()
+        self.popen.assert_not_called()
+        self.assertFalse((self.home / "competitive/enabled").exists())
+
     def test_complete_suite_switches_only_when_opted_in_and_never_starts_lan(self):
         self.mastered_suite()
         match = self.home / "match"

@@ -1,4 +1,4 @@
-"""Read-only CPU sparring for a frozen GPU checkpoint and its starting driver.
+"""Read-only CPU sparring for GPU or competitive snapshots and their starting driver.
 
 Each seed produces four runs. The candidate and parent each play Blue and
 Orange against the same opponent. Twelve-second probes exercise varied
@@ -22,6 +22,7 @@ import torch
 
 from gpu_moves import restore
 import match_free_play
+from match_controls import _validate as _validate_actor
 from match_exchange import Exercise
 from match_freedom import Direct, DirectLearner
 from match_learn import export
@@ -54,6 +55,23 @@ STATS = (
 )
 
 
+def _academy():
+    """Read the exact motor catalogue used by Adapter, without rebuilding it."""
+    from match_skills import _catalogue, _status
+
+    root = HOME / "academy"
+    generation = _status(root)
+    rows = _catalogue(root, HOME / "match" / "skills", generation)
+    return dict(run=int(rows["run"][0]), generation=generation, count=len(rows))
+
+
+def _updates(candidate, parent):
+    if "competitiveUpdates" in candidate:
+        return dict(competitiveUpdates=candidate["competitiveUpdates"],
+                    parentUpdates=parent["competitiveUpdates"])
+    return dict(gpuUpdates=candidate.get("gpuUpdates", 0), parentUpdates=parent.get("gpuUpdates", 0))
+
+
 def _drivers(candidate, parent):
     generation = parent.get("generation")
     if (
@@ -63,12 +81,29 @@ def _drivers(candidate, parent):
         or candidate.get("generation") != generation
     ):
         raise ValueError("Expected two snapshots from the same parent generation")
+    competitive = "competitiveUpdates" in candidate or "competitiveUpdates" in parent
+    if competitive:
+        for snapshot in (candidate, parent):
+            academy = snapshot.get("academy")
+            if ("gpuUpdates" in snapshot or type(snapshot.get("competitiveUpdates")) is not int
+                    or snapshot["competitiveUpdates"] < 0 or not isinstance(academy, dict)
+                    or set(academy) != {"run", "generation", "count"}
+                    or any(type(v) is not int for v in academy.values())):
+                raise ValueError("Invalid competitive snapshot or mixed sources")
+        if (parent["competitiveUpdates"] != 0 or candidate["academy"] != parent["academy"]
+                or parent["academy"] != _academy()):
+            raise ValueError("Expected the original competitive parent and its certified Academy")
     for key in ("foundation", "moves"):
         a, b = candidate.get(key), parent.get(key)
         if not a or not b:
             raise ValueError(f"Both snapshots require frozen {key}")
         if key == "foundation":
             same = a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
+        elif competitive:
+            # Competition trains the selector and retains new demonstrations.
+            # The original certified launch table must stay identical. Both
+            # complete libraries are independently checked by restore below.
+            same = len(a) == len(b) and torch.equal(a[0], b[0])
         else:
             same = len(a) == len(b) and all(torch.equal(u, v) for u, v in zip(a, b))
         if not same:
@@ -80,7 +115,9 @@ def _drivers(candidate, parent):
         with torch.random.fork_rng(devices=[]):
             model = DirectLearner("cpu")
         model.model.load_state_dict(snapshot["model"], strict=True)
-        return Direct(model.export().weights, restore(snapshot["moves"]))
+        weights = model.export().weights
+        _validate_actor(weights)
+        return Direct(weights, restore(snapshot["moves"]))
 
     return foundation, {"candidate": driver(candidate), "parent": driver(parent)}
 
@@ -164,7 +201,7 @@ def kickoffs(candidate, parent, *, team_size=3, seeds=10, seed=6923719):
                 totals[name].update(stats)
                 row[name] = stats
             rows.append(row)
-    return dict(generation=parent["generation"], gpuUpdates=candidate.get("gpuUpdates", 0),
+    return dict(generation=parent["generation"], **_updates(candidate, parent),
                 controller="academy", opponent="Nexto", mode="kickoff", teamSize=team_size,
                 seed=seed, runsPerDriver=len(rows), settleSeconds=SETTLE/MOTOR_HZ,
                 totals=totals, pairedRuns=rows)
@@ -215,8 +252,7 @@ def compare(
         pairs["ahead" if margin > 0 else "behind" if margin < 0 else "tied"] += 1
     return dict(
         generation=parent["generation"],
-        gpuUpdates=candidate.get("gpuUpdates", 0),
-        parentUpdates=parent.get("gpuUpdates", 0),
+        **_updates(candidate, parent),
         controller="academy",
         opponent=opponent,
         mode="regulation" if seconds == SECONDS else "probe",

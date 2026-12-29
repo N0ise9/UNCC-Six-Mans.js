@@ -155,6 +155,8 @@ def start_match():
     """Run only offline match training. Never resume LAN joins or the legacy learner."""
     if not match_enabled():
         raise RuntimeError("Match training needs the completed Academy and match mode enabled.")
+    if running("competitive"):
+        raise RuntimeError("Pause Competitive Academy before starting match training.")
     keep_legacy_paused()
     pause = HOME / "match/paused"
     if running("match"):
@@ -166,13 +168,47 @@ def start_match():
         raise RuntimeError("The previous trainer is still stopping. Try again after it saves.")
     python = PRACTICE / ".local/neural311/Scripts/python.exe"
     pause.unlink(missing_ok=True)
-    return launch("match", [str(python), "-u", "-B", "match_train.py", "--watch"], PRACTICE)
+    child = launch("match", [str(python), "-u", "-B", "match_train.py", "--watch"], PRACTICE)
+    (HOME / "competitive/enabled").unlink(missing_ok=True)
+    return child
 
 
 def match_ready(child):
     report = trainer_report("match")
     return (report.get("phase") in ("starting", "learning", "evaluating")
             and running("match") and owns_report(child, report))
+
+
+def start_competitive():
+    """Select the competitive branch without unpausing the main match trainer."""
+    if not match_enabled() or not (HOME / "match/training.pt").is_file():
+        raise RuntimeError("Competitive Academy needs the completed Academy and a match checkpoint.")
+    folder = HOME / "competitive"
+    pause = folder / "paused"
+    if running("competitive"):
+        if pause.exists():
+            raise RuntimeError("Competitive Academy is still saving. Try again after it stops.")
+        print("Competitive Academy already running.")
+        return None
+    if (running("match") or running("neural") or running("academy")
+            or watcher(REPLAY_LOCK, "practice-replays.mjs")):
+        raise RuntimeError("Pause the other trainer and wait for its checkpoint first.")
+    keep_legacy_paused()
+    folder.mkdir(exist_ok=True)
+    (folder / "enabled").touch()
+    pause.unlink(missing_ok=True)
+    python = PRACTICE / ".local/neural311/Scripts/python.exe"
+    try:
+        return launch("competitive", [str(python), "-u", "-B", "competitive_train.py", "--watch"], PRACTICE)
+    except OSError:
+        pause.touch()
+        raise
+
+
+def competitive_ready(child):
+    report = trainer_report("competitive")
+    return (report.get("phase") in ("starting", "learning", "placement", "exam", "retention")
+            and running("competitive") and owns_report(child, report))
 
 
 def start_academy():
@@ -251,12 +287,14 @@ def open_dashboard():
         os.startfile(str(page))
 
 
-def start(*, training_only=False):
+def start(*, training_only=False, trainer=None):
     LOGS.mkdir(parents=True, exist_ok=True)
     errors = []
     pending = {}
     study = ("study", lambda: start_watcher("study", STUDY_LOCK, "study-watch.mjs"))
-    if match_enabled():
+    if trainer == "competitive" or (trainer is None and (HOME / "competitive/enabled").is_file()):
+        tasks = [("competitive", start_competitive), study]
+    elif trainer == "match" or match_enabled():
         tasks = [("match", start_match), study]
     elif (HOME / "academy/enabled").is_file():
         tasks = [("academy", start_academy), study]
@@ -269,7 +307,7 @@ def start(*, training_only=False):
             ("training", lambda: start_watcher("training", REPLAY_LOCK, "practice-replays.mjs", train=True)),
         ]
     for name, task in tasks:
-        if training_only and name not in ("training", "academy", "match"):
+        if training_only and name not in ("training", "academy", "match", "competitive"):
             continue
         try:
             child = task()
@@ -283,11 +321,13 @@ def start(*, training_only=False):
         for name, child in list(pending.items()):
             if name == "match" and match_ready(child):
                 pass
+            elif name == "competitive" and competitive_ready(child):
+                pass
             elif name == "academy" and academy_ready(child):
                 pass
             elif child and child.poll() is not None:
                 errors.append(f"{name} exited during startup.")
-            elif name in ("academy", "match"):
+            elif name in ("academy", "match", "competitive"):
                 continue
             elif name == "study":
                 if not dashboard_ready(child):
@@ -315,10 +355,13 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--training-only", action="store_true")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--training-only", action="store_true")
+    scope.add_argument("--match-only", action="store_const", const="match", dest="trainer")
+    scope.add_argument("--competitive-only", action="store_const", const="competitive", dest="trainer")
     options = parser.parse_args()
     try:
         with exclusive("launcher"):
-            start(training_only=options.training_only)
+            start(training_only=options.training_only or bool(options.trainer), trainer=options.trainer)
     except (RuntimeError, OSError) as error:
         raise SystemExit(f"{error}\nLogs are in {LOGS}.")

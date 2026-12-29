@@ -374,7 +374,7 @@ function fixture(before, after, fastRevision) {
     resultData.practice = {
       modes: [], library: 0, local: 0, training: null, matches: null, validated: null,
       watching, continuous: watching, paused: (window.matchLesson ?? window.lesson).phase === "paused",
-      academy: window.lesson, match: window.matchLesson,
+      academy: window.lesson, match: window.matchLesson, competitive: window.competitiveLesson,
     };
   }
   if (fastRevision == null) window.STUDY = resultData;
@@ -1556,8 +1556,70 @@ async function verify(firstVisit, skills) {
     byId("academyView").click();
     check(!visible("matchPanel") && !visible("matchPlay") && visible("roadmap") && visible("academy") && byId("roadmapProgress").textContent.includes("84 of 84") &&
       byId("aiStop").textContent === "Stop match training" && !byId("aiStop").disabled, "Academy archive changed the active trainer");
+    const priorMatch = window.matchLesson;
+    window.matchLesson = { ...priorMatch, phase: "paused", stage: 7, active: false };
+    const results = { total: 120, passed: 54, modes: { "1": {total:40,passed:30}, "2": {total:40,passed:20}, "3": {total:40,passed:4} },
+      checks: { "Contest the opening within 150 ms": 108, "Gain an advantage 1.2 s after contact or score earlier": 54 } };
+    window.competitiveLesson = {
+      phase: "learning", running: true, active: "kickoff", updatedAt: new Date().toISOString(),
+      mechanical: { checked: 11, failed: ["ground"], total: 84 }, certificates: 84,
+      gpuPractice: { enabled: true, fields: 128, starts: 384, decisions: 800, updates: 8, seconds: 5.5, mode: 3 },
+      workers: 12, device: "NVIDIA GeForce RTX 5070 Ti", parentGeneration: 123, attempts: 120, updates: 10,
+      skills: ["kickoff", "defense", "challenge", "boost", "dribble", "shooting", "aerial", "passing"].map(area => ({
+        area, name: area === "kickoff" ? "Kickoffs" : area, tier: 2, requiredRate: .60, windowSize: 120, delayMs: 333,
+        focusMode: area === "kickoff" ? 3 : null,
+        attempts: 120, recent: results, placement: {...results,tier:2,needed:120,requiredRate:.6,qualified:false},
+        exam: null, retention: null, qualified: false,
+      })),
+    };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("competitiveView") && byId("aiStop").textContent.includes("competitive"),
+      "Active Competitive Academy missing from archive");
+    byId("competitiveView").click();
+    const contested = byId("competitiveChecks");
+    check(visible("competitivePanel") && !visible("academy") && !visible("matchPanel") && !visible("roadmap") &&
+      !visible("aiControls") && !byId("competitiveStop").disabled && byId("competitiveStart").disabled &&
+      byId("competitiveFocus").textContent.includes("333 ms") && byId("competitiveSkills").children.length === 8 &&
+      contested.textContent.includes("45%") && contested.textContent.includes("3v310%") && contested.textContent.includes("Retry") &&
+      contested.textContent.indexOf("Gain an advantage") < contested.textContent.indexOf("Contest the opening") &&
+      byId("competitiveNotes").textContent.includes("ground"), "Competitive outcomes, delay or weak criteria missing");
+    check(visible("competitiveGPU") && byId("competitiveGPUState").textContent.includes("3v3") &&
+      byId("competitiveGPUTotals").textContent.includes("384 starts") && byId("competitiveMetrics").textContent.includes("120") &&
+      byId("competitiveSkills").textContent.includes("3v3 focus") && byId("competitiveMode").textContent.includes("reserved for 3v3"),
+      "GPU volume mixed with tier tests or weak mode missing");
+    layout();
+    byId("competitiveSkills").children[1].click();
+    check(!visible("competitiveMode"), "Inactive skill inherited an unrelated focus");
+    const originalFetch = window.fetch, originalEndpoint = window.endpoint, competitiveCalls = [];
+    window.endpoint = { port: 44444, token: "aa111111-2222-4333-8444-555555555555" };
+    window.fetch = async (url, options) => {
+      competitiveCalls.push({url, options});
+      const resume = url.endsWith("/start");
+      window.competitiveLesson = { ...window.competitiveLesson, gpuPractice:undefined,
+        running:resume, phase:resume?"learning":"paused" };
+      window.fastRevision++;
+      return { ok:true, json:()=>({ state:resume?"running":"stopping" }) };
+    };
+    byId("competitiveStop").click();
+    await until(() => !byId("competitiveStart").disabled && byId("competitiveStop").disabled &&
+      byId("competitiveDetail").textContent.includes("defense"), "Paused competition discarded selected skill");
+    check(!visible("competitiveGPU"), "Outdated GPU metrics survived a refresh");
+    byId("competitiveFollow").click();
+    check(byId("competitiveDetail").textContent.includes("Kickoffs"), "Could not resume following current skill");
+    byId("competitiveStart").click();
+    await until(() => byId("competitiveStart").disabled && !byId("competitiveStop").disabled,
+      "Competitive start did not refresh with automatic updates off");
+    check(competitiveCalls.length === 2 && competitiveCalls.every(({url,options},i)=>
+      url === "http://127.0.0.1:44444/competitive/" + (i ? "start" : "stop") &&
+      options.method === "POST" && options.headers["X-Norm-Token"] === window.endpoint.token &&
+      options.redirect === "error" && !options.body), "Wrong competitive control route or capability");
+    window.fetch = originalFetch;
+    window.endpoint = originalEndpoint;
     byId("matchView").click();
     check(visible("matchHeading") && !visible("academyHeading") && visible("matchPanel"), "Could not return to match training");
+    window.matchLesson = priorMatch;
+    delete window.competitiveLesson;
     const candidate = { ...scrimmages, games: 8, wins: 2, draws: 3, losses: 3, kickoffShots: 1,
       createdShots: 2, opponent: "Nexto", generation: 96 };
     Object.assign(window.matchLesson, { stage: 7, generation: 97, mode: 3, attackBaseline: 70,

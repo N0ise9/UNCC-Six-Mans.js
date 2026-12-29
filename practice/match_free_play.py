@@ -180,7 +180,7 @@ def exam(home, foundation, weights, size, side, rival, seed, interval=180):
 
 
 def _rollout(home, foundation, weights, size, side, start, seed, seconds, training, kickoff_test, window,
-             *, exam_interval=0):
+             *, exam_interval=0, contest=None):
     ticks = round(seconds*MOTOR_HZ)
     if side not in (0, 1) or ticks < 1:
         raise ValueError("A match needs a valid team and at least one decision")
@@ -188,6 +188,10 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         raise ValueError("Kickoff probes require a dedicated six-second test")
     exercise = start if isinstance(start, Exercise) else None
     direct = isinstance(weights, match_freedom.Direct)
+    if contest is not None and (not direct or not exercise or exercise.start is not contest
+            or exercise.source != "contested" or exercise.rival != "Nexto" or window or kickoff_test
+            or (not training and not contest.placement and contest.rival != "Nexto")):
+        raise ValueError("Contested Academy requires a separate direct Nexto play")
     self_play = exercise is not None and exercise.rival == "self"
     restored = False
     clock = None
@@ -224,7 +228,8 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             opponent = MatchTeam(home, foundation)
     elif native:
         import match_opponents
-        opponent = match_opponents.opponent("Nexto", home, sim, range(1-side, 2*size, 2))
+        opponent = match_opponents.opponent(contest.rival if contest else "Nexto", home, sim,
+                                            range(1-side, 2*size, 2))
     elif exercise and exercise.rival == "standard":
         if exercise.weights is None:
             raise ValueError("Missing Standard policy")
@@ -242,7 +247,8 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
     paths = [match_freedom.Path() for _ in slots] if rng is not None else []
     # Only successful, causally attributed training movements enter retention.
     # Teacher runs have neither an exploratory actor nor PPO trajectories.
-    collect = bool(window or exercise and exercise.source in ("retry", "lan", "replay"))
+    collect = bool(window or exercise and exercise.source in ("retry", "lan", "replay")
+                   or contest and training)
     events = []
     issued_controls = [[] for _ in slots]
     examples = [[] for _ in slots] if instructor else None
@@ -270,6 +276,8 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
     # A training window's duration isn't the scoreboard. Include both full
     # starts and later kickoffs. Keep time frozen until the first collision.
     window_clock = start.remaining if retry else seconds
+    if contest:
+        window_clock = contest.remaining
     paused_ticks = 0
     if not clock and start == "kickoff":
         timer = Random(seed ^ (1 << 127))
@@ -478,7 +486,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             clock.advance(end, score)
         elif end.kickoff:
             paused_ticks += 1
-        finished = clock.done if clock else tick == ticks-1 or bool(retry and goal)
+        finished = clock.done if clock else tick == ticks-1 or bool((retry or contest) and goal)
         restart = clock.restart if clock else goal
         if direct:
             # A short rehearsal is never a match win. Every real goal counts,
@@ -488,7 +496,8 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
                 result = int(score[side] > score[1-side]) - int(score[side] < score[1-side])
             after[side] = sim.neural_frame(side)
             bonuses = outcomes.step(frames, after, tick, counts, credit,
-                                    terminal=bool(clock and (restart or finished)), result=result)
+                                    terminal=bool(clock and (restart or finished) or contest and finished),
+                                    result=result)
             verified = outcomes.verified
             shared = 0.
         else:
@@ -564,6 +573,8 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             opening = None
             if kickoff_test:
                 break
+        if contest:
+            contest.observe(tick, frames, after, verified, picked[sim._cars[side].id], commands[side])
         if review is not None:
             review.step(tick, after, counts, kickoffs)
         if finished:
