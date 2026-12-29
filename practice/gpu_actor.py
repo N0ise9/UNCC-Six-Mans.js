@@ -81,6 +81,42 @@ def advantages(
     return result
 
 
+@torch.no_grad()
+def _opponent_advantages(adv, opponent, eligible=None):
+    """Balance the policy signal within each league opponent, keeping row counts.
+
+    A lopsided match can have both a large value error and many more scoring
+    events. Neither should set the baseline for ordinary self-play. Limit
+    amplification in quiet groups to twice the previous global scaling.
+    """
+    from league_schedule import RIVALS
+
+    adv = adv.flatten()
+    groups = torch.arange(len(RIVALS), device=adv.device)[:, None] == opponent.flatten()
+    if eligible is not None:
+        groups &= eligible.flatten()
+    count = groups.sum(1, dtype=adv.dtype)
+    divisor = count.clamp_min(1.)
+    total = count.sum().clamp_min(1.)
+    sums = torch.where(groups, adv, 0.).sum(1)
+    mean = sums / divisor
+    centered = (adv - mean[:, None]).masked_fill_(~groups, 0.)
+    within = centered.square().sum(1)
+    # Recover the old, globally centered variance including between-group
+    # differences. The critic always uses the original unscaled returns.
+    before = within + count * (mean - sums.sum()/total).square()
+    floor = (.5 * (before.sum()/total).sqrt()).clamp_min(.03)
+    scale = torch.maximum((within/divisor).sqrt(), floor)
+    scaled = (centered / scale[:, None]).sum(0)
+
+    # Share of squared advantages, not gradient norm or win probability.
+    after = within / scale.square()
+    def share(values):
+        return 100. * values[RIVALS.index("nexto")] / values.sum().clamp_min(1e-16)
+    diagnostics = torch.stack((share(count), share(before), share(after)))
+    return scaled, diagnostics
+
+
 def _log_prob(dist, action):
     return dist[0].log_prob(action[..., :5]).sum(-1) + dist[1].log_prob(
         action[..., 5:]
@@ -315,6 +351,7 @@ class Actor:
         movements=None,
         first_play_only=False,
         learner_mask=None,
+        opponent=None,
         midpoint=None,
         trial=None,
         symmetry_weight=0.,
@@ -329,6 +366,7 @@ class Actor:
         never attribute the action or its entropy to the trainable driver.
         For fixed-length exercises remove everything after the first
         terminal per seat, including the associated critic samples.
+        Optional opponent IDs follow league_schedule.RIVALS per decision.
         """
         n = value.numel()
         if (
@@ -347,6 +385,12 @@ class Actor:
             or policy_mask.device != value.device
         ):
             raise ValueError("Expected a boolean policy mask matching the value tensor")
+        if opponent is not None:
+            from league_schedule import RIVALS
+            if (opponent.shape != value.shape or opponent.device != value.device
+                    or opponent.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+                    or ((opponent < 0) | (opponent >= len(RIVALS))).any().item()):
+                raise ValueError("Expected integer opponent IDs matching the value tensor")
         if movements is not None:
             from gpu_moves import Choices
             if (policy_mask is None or movements.shape != (*value.shape, Choices.width)
@@ -399,6 +443,8 @@ class Actor:
                 action = action.reshape(n, 8).index_select(0, indices)
                 log_prob, value = select(log_prob), select(value)
                 targets, adv, raw = select(targets), select(adv), select(raw)
+                if opponent is not None:
+                    opponent = select(opponent)
                 if trial is not None:
                     trial = trial.index_select(0, indices)
                 if movements is not None:
@@ -429,7 +475,13 @@ class Actor:
                     sampledJumpPct=0.0,
                     **self.retention_metrics(),
                 )
-            if count == n or choices is not None:
+            shares = None
+            if opponent is not None:
+                # A trainable movement gate gets policy credit even when the
+                # driver did not act. Frozen controls have no such decision.
+                eligible = None if count == n or choices is not None else raw
+                adv, shares = _opponent_advantages(adv, opponent, eligible)
+            elif count == n or choices is not None:
                 adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(0.03)
             else:
                 centered = (adv - (adv * raw).sum() / count) * raw
@@ -491,7 +543,8 @@ class Actor:
                 opening *= raw
             if midpoint is not None:
                 log_prob = log_prob + ml * enabled
-            if self.parent is not None:
+            anchored = self.parent is not None and self.anchor_weight > 0.
+            if anchored:
                 def reference_policy(batch):
                     if self.legacy_parent:
                         batch = batch.clone()
@@ -522,7 +575,7 @@ class Actor:
             critic = F.smooth_l1_loss(output[:, -1], targets[rows])
             entropy = (policy_weight[rows] * entropies).mean()
             drift = output.new_zeros(())
-            if self.parent is not None:
+            if anchored:
                 # Anchor the underlying deployed policy. Annealing must not
                 # silently increase the strength of the parent penalty.
                 frozen = self.driver._distribution(reference[rows])
@@ -641,6 +694,10 @@ class Actor:
                 self.driver.steps += 1
             probs = previous[1].probs
             mismatch = 1.0 - torch.maximum(probs, 1.0 - probs).prod(-1)
+            diagnostics = {}
+            if shares is not None:
+                diagnostics = dict(zip(("nextoPolicyRowsPct", "nextoAdvantageBeforePct",
+                                        "nextoAdvantageAfterPct"), shares.tolist(), strict=True))
             return dict(
                 decisions=n,
                 rawDecisions=count,
@@ -664,5 +721,6 @@ class Actor:
                 launchChosen=choices.launches if choices is not None else 0,
                 moveUpdates=int(accepted > 0 and choices is not None),
                 moveKl=move_kl.item(),
+                **diagnostics,
                 **self.retention_metrics(),
             )

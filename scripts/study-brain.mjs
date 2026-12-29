@@ -48,6 +48,7 @@ function project(row, source) {
   }
   return { version, source, driver, generation, updated, rival, side, mode, frames,
     ...(typeof row.precision === "boolean" ? { precision: row.precision } : {}),
+    ...(league !== undefined && row.contactCredit === true ? { contactCredit: true } : {}),
     ...(league === undefined ? {} : { leagueUpdate: league }) };
 }
 

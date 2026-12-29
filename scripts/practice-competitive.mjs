@@ -220,6 +220,13 @@ function leagueSnapshot(row) {
   if (pool) metrics.sparring = pool;
   if (record(row.skillRecords)) metrics.skillRecords = skillRecords(row.skillRecords, row.updates);
   if (Array.isArray(row.fundamentals)) metrics.fundamentals = fundamentals(row.fundamentals, row.updates);
+  if (count(row.outcomeSince) && row.outcomeSince <= row.updates) {
+    metrics.outcomeSince = row.outcomeSince;
+    for (const key of ["impactCredits", "entryCredits", "speedCredits"])
+      if (count(row[key])) metrics[key] = row[key];
+    if (Number.isFinite(row.learningRate) && row.learningRate >= .0000075 && row.learningRate <= .000015)
+      metrics.learningRate = row.learningRate;
+  }
   if (count(row.drivingSince) && row.drivingSince <= row.updates) metrics.drivingSince = row.drivingSince;
   if (count(row.driveTrials)) metrics.driveTrials = row.driveTrials;
   if (count(row.steeringSince) && row.steeringSince <= row.updates) {

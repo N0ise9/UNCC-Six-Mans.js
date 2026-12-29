@@ -9,12 +9,12 @@ from math import pi
 import torch
 
 from gpu_observations import History, observe
+from league_exploration import STEERING_UPDATES as WARM_UPDATES
 from league_senses import DeviceSenses
 from league_symmetry import reflect, symmetry_loss
 from match_policy import BASE_WIDTH
 
 
-WARM_UPDATES = 128
 WARM_STEPS = 5
 ROUTE_INTERVAL = 5  # coprime to the three rotating modes
 
@@ -78,7 +78,7 @@ class Steering:
         return (1.1*model(x)[:, 1].tanh()-target).square().mean()
 
     def practice(self, model):
-        # Keep corrective practice even after the initial intensive period.
+        # The league runs this exercise only during the steering warmup.
         loss = .35*self.error(model, self.x, self.target)
         if self.routes is not None:
             loss = loss + .25*min(1., len(self.routes[0])/32.)*self.error(model, *self.routes)

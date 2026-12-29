@@ -72,6 +72,10 @@ def record(r, result):
     r["rejected"] += 1-result["updates"]
     r["lastBatchSeconds"] = result["seconds"]
     r["kl"], r["moveKl"] = result["kl"], result["moveKl"]
+    for name in ("nextoPolicyRowsPct", "nextoAdvantageBeforePct", "nextoAdvantageAfterPct",
+                 "sampledJumpPct", "deterministicJumpPct"):
+        if name in result:
+            r[name] = result[name]
 
 
 def exam_due(r):
@@ -169,7 +173,11 @@ class Training:
         r.setdefault("drivingSince", r["updates"])
         r.setdefault("driveTrials", 0)
         r.setdefault("steeringSince", r["updates"])
-        for key in ("steeringSteps", "turnExamples", "routeTests", "routeExamples"):
+        if "outcomeSince" not in r:
+            r["outcomeSince"] = r["updates"]
+            r["explorationReason"] = "Collecting results with the new match rewards."
+        for key in ("steeringSteps", "turnExamples", "routeTests", "routeExamples",
+                    "impactCredits", "entryCredits", "speedCredits"):
             r.setdefault(key, 0)
         r["memory"] = self.model.memory.report()
         league_exploration.initialize(r)
@@ -376,11 +384,14 @@ class Training:
         mode = 1+r["waves"] % 3
         self.gpu.exploration = r["exploration"]
         self.gpu.actor.anchor_weight = r["anchorWeight"]
+        for group in self.gpu.actor.optimizer.param_groups:
+            group["lr"] = r["learningRate"]
         result = self.gpu.train(self.model, mode, r["updates"])
         record(r, result)
         r["fineDecisions"] += result.get("fineDecisions", 0)
         r["driveTrials"] += result.get("driveTrials", 0)
-        for key in ("steeringSteps", "turnExamples", "routeTests", "routeExamples"):
+        for key in ("steeringSteps", "turnExamples", "routeTests", "routeExamples",
+                    "impactCredits", "entryCredits", "speedCredits"):
             r[key] += result.get(key, 0)
         r["memory"] = self.model.memory.report()
         league_exploration.observe(r, result)

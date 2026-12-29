@@ -1,13 +1,16 @@
-"""Adjust learner exploration from comparable league practice, never exam results."""
+"""Adjust direct learning and exploration from comparable full match practice."""
 
 MODES = ("1", "2", "3")
 RIVALS = ("champion", "nexto")
 WARMUP = 256
+STEERING_UPDATES = 128
 WAVES = 64          # per mode, about nine minutes per field at 128 steps
 GAMES = 24          # per opponent and mode per window
 COOLDOWN = 40       # let a regulation period elapse after changing the policy noise
 LEVELS = 6
-COUNTS = ("games", "wins", "draws", "goalsFor", "goalsAgainst", "touchesFor", "touchesAgainst")
+RATES = (7.5e-6, 1.e-5, 1.25e-5, 1.5e-5)
+BASE_RATE = 1
+COUNTS = ("games", "wins", "draws", "goalsFor", "goalsAgainst")
 
 
 def _empty():
@@ -17,10 +20,12 @@ def _empty():
 
 def _settings(report):
     level = report["explorationState"]["level"]
+    report["learningRate"] = RATES[report["explorationState"]["rate"]]
     step = report["updates"]
     report["exploration"] = (round(.40-.22*step/WARMUP, 10) if step < WARMUP
                              else round(.18+.03*level, 2))
-    report["anchorWeight"] = round(.010-.008*level/LEVELS, 6)
+    warmed = "steeringSince" in report and step >= report["steeringSince"] + STEERING_UPDATES
+    report["anchorWeight"] = 0. if warmed else round(.010-.008*level/LEVELS, 6)
 
 
 def initialize(report, reset=False):
@@ -29,14 +34,21 @@ def initialize(report, reset=False):
     champion = report.get("championUpdate", 0)
     if not state or reset or state["championUpdate"] != champion:
         promotion = reset or bool(state)
+        rate = max(0, state.get("rate", BASE_RATE)-1) if state else BASE_RATE
         state = report["explorationState"] = dict(
-            championUpdate=champion, level=0, collecting=_empty(), windows=[],
+            championUpdate=champion, level=0, rate=rate, collecting=_empty(), windows=[],
             cooldown=dict.fromkeys(MODES, 0), waiting=dict.fromkeys(MODES, promotion))
         report["explorationReason"] = (
             "Initial exploration tapers over 256 learner updates." if report["updates"] < WARMUP
             else "New champion. Gather fresh practice results." if promotion
             else "Gathering practice results against the champion and Nexto in all three modes.")
+    if "rate" not in state:
+        # The old samples included proximity-only possessions and steering
+        # drills. Start a clean comparison without resetting exploration.
+        state.update(rate=BASE_RATE, windows=[], collecting=_empty())
+        report["explorationReason"] = "Collecting full match results with the new rewards."
     if (type(state["level"]) is not int or not 0 <= state["level"] <= LEVELS
+            or type(state["rate"]) is not int or state["rate"] not in range(len(RATES))
             or len(state["windows"]) > 2 or set(state["collecting"]) != set(MODES)):
         raise ValueError("Invalid league exploration state")
     _settings(report)
@@ -48,8 +60,6 @@ def _sample(rows):
     for rival in RIVALS:
         group = [rows[mode][rival] for mode in MODES]
         signals = dict(points=[(r["wins"]+.5*r["draws"])/r["games"] for r in group])
-        if all(r["touchesFor"]+r["touchesAgainst"] >= 100 for r in group):
-            signals["touches"] = [r["touchesFor"]/(r["touchesFor"]+r["touchesAgainst"]) for r in group]
         # Goals arrive mid-match. Use observed field minutes, not the number
         # of completed games, as their denominator.
         if all(r["ticks"] and r["ticks"] >= 4500*GAMES for r in group):
@@ -64,7 +74,7 @@ def _trend(first, later):
     # modes. A noisy reversal in one mode alone cannot move the schedule.
     changes = set()
     for rival in RIVALS:
-        for key, threshold in (("points", .08), ("touches", .03), ("attack", .10), ("defense", .10)):
+        for key, threshold in (("points", .08), ("attack", .10), ("defense", .10)):
             if key not in first[rival] or key not in later[rival]:
                 continue
             before, after = first[rival][key], later[rival][key]
@@ -86,19 +96,23 @@ def _review(report, state):
         return
     first = windows.pop(0)
     latest = [_trend(first, w) for w in windows]
-    level = state["level"]
-    if latest == [0, 0] and level < LEVELS:
-        level += 1
-        reason = "Three steady practice windows. Try more variation with a lighter champion penalty."
-    elif latest == [-1, -1] and level:
-        level -= 1
-        reason = "Practice results declined twice. Reduce variation and stay closer to the champion."
+    level, rate = state["level"], state["rate"]
+    if latest == [0, 0]:
+        level = min(LEVELS, level+1)
+        rate = min(len(RATES)-1, rate+1)
+        reason = "Three steady windows. Increase variation and learning rate within limits."
+    elif latest == [1, 1] or latest == [-1, -1]:
+        level = max(0, level-1)
+        rate = max(0, rate-1)
+        reason = ("Practice is improving. Take smaller steps to preserve progress."
+                  if latest[0] > 0 else "Results declined twice. Reduce variation and step size.")
     else:
-        report["explorationReason"] = (
-            "Practice is improving. Keep the current exploration." if latest == [1, 1]
-            else "Holding exploration within bounds while collecting more practice evidence.")
+        report["explorationReason"] = "Mixed results. Keep the same learning rate and exploration."
         return
-    state.update(level=level, windows=[], cooldown=dict.fromkeys(MODES, COOLDOWN))
+    if (level, rate) == (state["level"], state["rate"]):
+        report["explorationReason"] = "At the upper limit." if latest[0] == 0 else "At the lower limit."
+        return
+    state.update(level=level, rate=rate, windows=[], cooldown=dict.fromkeys(MODES, COOLDOWN))
     report["explorationReason"] = reason
     _settings(report)
 
@@ -113,8 +127,8 @@ def observe(report, result):
     ready = result.get("championReady", True)
     waiting = state["waiting"][mode]
     state["waiting"][mode] = not ready
+    _settings(report)
     if report["updates"] <= WARMUP:
-        _settings(report)
         if report["updates"] == WARMUP:
             report["explorationReason"] = "Gathering practice results in all three modes."
         return

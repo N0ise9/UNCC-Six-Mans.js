@@ -70,6 +70,34 @@ test("champion checks keep measured active time for current and finished tests o
   }
 });
 
+test("league team rewards start at a recorded update and preserve a zero champion penalty", () => {
+  const row = leagueReport();
+  const project = outcomeSince => competitiveSnapshot({ ...row, anchorWeight:0, outcomeSince }).metrics;
+  for (const update of [0, 15, row.updates]) {
+    assert.equal(project(update).outcomeSince,update);
+    assert.equal(project(update).anchorWeight,0);
+  }
+  for (const invalid of [undefined, null, "1", -1, .5, row.updates+1, Infinity])
+    assert.equal(project(invalid).outcomeSince,undefined);
+});
+
+test("league bonuses count awarded credits and report the bounded direct learning rate", () => {
+  const row = { ...leagueReport(), outcomeSince:0, impactCredits:123, entryCredits:37, speedCredits:0, learningRate:.00001 };
+  const project = patch => competitiveSnapshot({ ...row, ...patch }).metrics;
+  const fields = ["impactCredits", "entryCredits", "speedCredits"];
+  for (const key of fields) {
+    assert.equal(project()[key],row[key]);
+    for (const invalid of [-1, .5, "1", Infinity, Number.MAX_SAFE_INTEGER+1])
+      assert.equal(project({ [key]:invalid })[key],undefined);
+  }
+  for (const learningRate of [.0000075, .00001025, .000015])
+    assert.equal(project({ learningRate }).learningRate,learningRate);
+  for (const learningRate of [.00000749, .00001501, ".00001", NaN, Infinity])
+    assert.equal(project({ learningRate }).learningRate,undefined);
+  for (const key of [...fields, "learningRate"])
+    assert.equal(project({ outcomeSince:undefined })[key],undefined);
+});
+
 test("fundamentals only expose verified complete counts from the fixed mirrored suite", () => {
   const row = leagueReport(), project = () => competitiveSnapshot(row).metrics;
   const score = (hits,total) => ({ hits,total });

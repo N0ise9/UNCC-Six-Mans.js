@@ -33,6 +33,53 @@ def sample(report, count=1, **kwargs):
 
 
 class ExplorationTest(TestCase):
+    def test_rate_moves_once_on_confirmed_trends_and_ignores_one_good_window(self):
+        report = initial()
+        self.assertEqual(report["learningRate"], 1.e-5)
+        sample(report, 2)
+        self.assertEqual(report["learningRate"], 1.e-5)
+        sample(report)
+        self.assertEqual(report["learningRate"], 1.25e-5)
+        self.assertEqual(report["exploration"], .21)
+        for _ in range(schedule.COOLDOWN):
+            for mode in (1, 2, 3):
+                wave(report, mode)
+        sample(report)
+        sample(report, outcome="win")
+        restored = json.loads(json.dumps(report))
+        schedule.initialize(restored)
+        self.assertEqual(restored, report)
+        sample(restored, outcome="win")
+        self.assertEqual(restored["learningRate"], 1.e-5)
+        self.assertEqual(restored["exploration"], .18)
+        sample(report, outcome="loss")
+        self.assertEqual(report["learningRate"], 1.25e-5)
+        self.assertEqual(report["exploration"], .21)
+
+    def test_legacy_state_keeps_noise_and_starts_fresh_comparison_once(self):
+        report = initial()
+        sample(report, 3)
+        state = report["explorationState"]
+        state.pop("rate")
+        state["collecting"]["1"]["waves"] = 42
+        schedule.initialize(report)
+        self.assertEqual(state["collecting"]["1"]["waves"], 0)
+        self.assertEqual(report["learningRate"], 1.e-5)
+        self.assertEqual(report["exploration"], .21)
+        state["rate"] = -1
+        with self.assertRaises(ValueError):
+            schedule.initialize(report)
+
+    def test_steering_and_champion_penalty_end_together_even_on_an_old_learner(self):
+        report = initial(5000)
+        report["steeringSince"] = 5000-127
+        wave(report, 2, accepted=False)
+        self.assertGreater(report["anchorWeight"], 0.)
+        wave(report, 3)
+        self.assertEqual(report["anchorWeight"], 0.)
+        schedule.initialize(report, reset=True)
+        self.assertEqual(report["anchorWeight"], 0.)
+
     def test_warmup_and_old_checkpoint_never_use_prior_results(self):
         report = initial(0)
         self.assertEqual(report["exploration"], .4)
@@ -66,13 +113,14 @@ class ExplorationTest(TestCase):
             wave(report, 3)
         self.assertEqual(len(state["windows"]), 1)
 
-    def test_no_change_during_improvement_or_noisy_reversals(self):
+    def test_lower_rate_during_improvement_and_hold_for_noisy_reversals(self):
         for second, third in (("win", "win"), ("win", "loss"), ("even", "win")):
             report = initial()
             sample(report)
             sample(report, outcome=second)
             sample(report, outcome=third)
             self.assertEqual(report["exploration"], .18)
+            self.assertEqual(report["learningRate"], 7.5e-6 if second == third else 1.e-5)
         report = initial()
         sample(report)
         sample(report, 2, goals=1)
@@ -93,6 +141,7 @@ class ExplorationTest(TestCase):
         sample(report, outcome="loss")
         self.assertEqual(report["exploration"], .18)
         self.assertEqual(report["anchorWeight"], .01)
+        self.assertEqual(report["learningRate"], 1.e-5)
 
     def test_promotion_restarts_evidence_and_skips_transition_wave(self):
         report = initial()
@@ -121,6 +170,7 @@ class ExplorationTest(TestCase):
         for r in (report, saved):
             sample(r, 32)
             self.assertEqual(r["exploration"], .36)
+            self.assertEqual(r["learningRate"], 1.5e-5)
             self.assertEqual(r["anchorWeight"], .002)
             self.assertLessEqual(len(r["explorationState"]["windows"]), 2)
         self.assertEqual(saved, report)

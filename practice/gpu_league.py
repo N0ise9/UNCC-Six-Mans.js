@@ -13,12 +13,12 @@ from gpu_contested_rewards import _lane
 from gpu_fields import Fields
 from gpu_match import Clock, HZ, Sparring
 from gpu_moves import Library, approach, restore
-from league_access import potential
+from league_contact import PlayCredit
 from league_metrics import Metrics
 from league_precision import device_midpoint
 from league_senses import DeviceSenses
 from league_routes import RoutePractice
-from league_steering import ROUTE_INTERVAL, Steering
+from league_steering import ROUTE_INTERVAL, WARM_UPDATES, Steering
 from league_variation import DriveTrials
 from league_schedule import DEFAULT, MINIMUM, MAXIMUM, MEASURES, RIVALS, layout
 from match_freedom import DirectLearner, _parameters
@@ -207,44 +207,41 @@ class Rivals(Library):
 
 
 class Reward:
-    """A team defends, wins possession and scores. No designated shooter."""
+    """Team outcomes. A change in goal danger borrows credit from later."""
     def __init__(self, f):
-        self.progress = torch.zeros_like(f.scores)
-        self.streak = torch.zeros_like(f.scores, dtype=torch.int32)
+        self.danger = torch.zeros_like(f.scores)
+        self.control = torch.zeros_like(f.touched, dtype=torch.int32)
         self.owner = torch.zeros_like(f.scores, dtype=torch.bool)
-        self.access = torch.zeros_like(f.scores)
         self.direction = f.ball.new_tensor([1., -1.])
+        self.plays = PlayCredit(f)
 
-    def access_change(self, observed, restart):
-        # Use the new forecast, never the old ETA or a future simulation.
-        # Adjacent steps share the same potential across optimizer windows.
-        after = potential(observed).masked_fill_(restart[:, None], 0.)
-        change = GAMMA*after - self.access
-        self.access.copy_(after)
-        return change.repeat_interleave(observed.shape[1]//2, -1)
-
-    def step(self, f, delta, winner, restart, kickoff):
-        stopped = restart | kickoff
-        cars = f.cars.view(f.n, 2, -1, 19)
-        gap = (cars[..., :3]-f.ball[:, None, None, :3]).norm(dim=-1)
-        speed = (cars[..., 3:6]-f.ball[:, None, None, 3:6]).norm(dim=-1)
-        control = ((gap <= 290.) & (speed <= 750.) & ~cars[..., 18].bool()).any(-1)
-        exclusive = control & ~control.flip(-1) & ~stopped[:, None]
-        self.streak.add_(1).mul_(exclusive)
-        # One charge per sustained takeover. An isolated touch, a harmless
-        # clearance or a shared 50/50 earns no possession reward.
-        takeover = (self.streak == 3) & ~self.owner
+    def step(self, f, delta, winner, restart, kickoff, x):
+        stopped = (restart | kickoff)[:, None]
+        # Control starts with a touch. The same car must stay with the
+        # ball, uncontested, for three decisions including that touch.
+        gap = (f.cars[..., :3]-f.ball[:, None, :3]).norm(dim=-1)
+        speed = (f.cars[..., 3:6]-f.ball[:, None, 3:6]).norm(dim=-1)
+        near = (gap <= 290.) & (speed <= 750.) & ~f.cars[..., 18].bool()
+        touched = f.touched.bool()
+        contest = (near | touched).view(f.n, 2, -1).any(-1).all(-1, keepdim=True)
+        keep = near & (touched | (self.control > 0)) & ~(contest | stopped)
+        self.control.add_(1).mul_(keep)
+        self.held = (self.control.view(f.n, 2, -1) >= 3).any(-1)
+        takeover = self.held & ~self.owner
         self.owner.logical_or_(takeover).logical_and_(~(takeover.flip(-1) | restart[:, None]))
+
+        # A shot and the end of that shot cancel in the discounted return,
+        # even across training batches.
         self.threat = _lane(f.ball, self.direction)
-        threat = self.threat.float()
-        depth = (f.ball[:, 1:2]/5200.).clamp(-1., 1.) * self.direction
-        held = (self.streak >= 3).float()
-        progress = (.14*depth + .18*(held-held.flip(-1)) + .32*(threat-threat.flip(-1)))
-        progress.masked_fill_(stopped[:, None], 0.)
+        threat = (self.threat & ~stopped).float()
+        danger = .32*(threat-threat.flip(-1))
         shared = (GOAL*delta - CONCEDE*delta.flip(-1) + RESULT*winner
-                  - OPPONENT*takeover.flip(-1) + progress-self.progress)
-        self.progress.copy_(progress)
-        return shared.repeat_interleave(f.c//2, -1)
+                  - OPPONENT*takeover.flip(-1) + GAMMA*danger-self.danger)
+        secured = (self.control.view(f.n, 2, -1) == 3).any(-1)
+        self.impact, self.preparation, self.speed = self.plays.step(
+            x, f, self.danger, danger, restart | kickoff | x[:, 0, 13].bool(), secured, delta.bool())
+        self.danger.copy_(danger)
+        return shared.repeat_interleave(f.c//2, -1) + self.impact + self.preparation + self.speed
 
 
 class Turn(NamedTuple):
@@ -269,6 +266,10 @@ class Turn(NamedTuple):
     mid_active: torch.Tensor
     mid_executed: torch.Tensor
     trial: torch.Tensor
+    opponent: torch.Tensor
+    impact: torch.Tensor
+    preparation: torch.Tensor
+    speed: torch.Tensor
     events: torch.Tensor
 
 
@@ -336,6 +337,7 @@ class Games:
         c.seeds.copy_(torch.arange(f.n, device=f.device)+self.seed)
         f.reset(all_fields.byte()*2, c.seeds)
         self.metrics.reset()
+        self.reward.plays.reset()
         self.history.reset(all_fields)
         self.senses.reset(all_fields)
         self.library.reset(all_fields)
@@ -345,7 +347,7 @@ class Games:
         c.kickoff.fill_(True)
         c.last_ball.copy_(f.ball)
         for buf in (c.scores, c.overtime, c.paused, c.wait, c.extra, c.air, self.previous,
-                    self.reward.progress, self.reward.streak, self.reward.owner, self.reward.access,
+                    self.reward.danger, self.reward.control, self.reward.owner,
                     self.trials.left, self.trials.choice,
                     self.library.velocity, self.library.context, self.fixed.context, self.fixed.velocity):
             buf.zero_()
@@ -422,13 +424,13 @@ class Games:
         self.fixed.refine(mx, fixed_taken, live & ~driving & (self.active[:, None] != 2), final)
         f.half_step(final, True)
         delta, winner, restart, done, events = self.clock.advance(f)
-        rewards = self.reward.step(f, delta, winner, restart, self.clock.kickoff)
+        rewards = self.reward.step(f, delta, winner, restart, self.clock.kickoff, self.x)
         # The metrics count windows containing a press, including a jump
         # whose wheels only leave the ground in the next window.
         pressed = torch.maximum(controls, final)
         pressed[..., 5] = torch.maximum(pressed[..., 5], self.previous[..., 5])
         stats = self.metrics.step(f, pressed, delta, restart, kickoff,
-                                  self.reward.streak >= 3, self.reward.threat)
+                                  self.reward.held, self.reward.threat)
         extra = torch.stack((stats[:, :, 1].flip(-1), stats[:, :, 2].flip(-1),
                              delta, delta.flip(-1)), -1)
         measured = (torch.cat((stats, extra), -1)*learner[..., None]).sum(1)
@@ -448,7 +450,8 @@ class Games:
             *(x.repeat_interleave(self.size, -1) for x in
               (contacts.flip(-1).bool(), delta.bool(), delta.flip(-1).bool())),
             restart[:, None].expand(-1, f.c), driving, mx, mid.action, mid.log_prob, enabled,
-            final, trial)),
+            final, trial, self.active[:, None].expand(-1, f.c),
+            self.reward.impact, self.reward.preparation, self.reward.speed)),
             self.categories @ torch.cat((scores.float(), measured), -1))
         self.active.copy_(torch.where(done, self.target, self.active))
         self.categories.copy_(self.active[None] == self.names)
@@ -462,7 +465,6 @@ class Games:
         self.previous.copy_(final).masked_fill_(restart[:, None, None], 0.)
         self.previous[..., 0].copy_(f.pedal)
         self.x.copy_(self.observe())
-        turn.reward.add_(self.own(self.reward.access_change(self.x, restart | done)))
         self.steps.add_(1)
         return turn
 
@@ -503,13 +505,13 @@ class Graph:
         if viewer is not None:
             viewer.publish(game, b)
         practice = example = None
-        if steering_age is not None:
+        if steering_age is not None and steering_age < WARM_UPDATES:
             if steering_age % ROUTE_INTERVAL == 0:
                 example = self.routes.lessons(b)
             practice = Steering(game.actor, steering_age, example)
         metrics = game.actor.update(*b[:6], game.own(game.x), policy_mask=b.policy,
                                     movements=b.movements, learner_mask=b.learner, epochs=1,
-                                    trial=b.trial, symmetry_weight=.08, steering=practice,
+                                    trial=b.trial, opponent=b.opponent, symmetry_weight=.08, steering=practice,
                                     midpoint=(b.mid_x, b.mid_action, b.mid_logp, b.mid_active))
         if practice is not None and metrics["epochs"]:
             metrics.update(steeringSteps=practice.steps, turnExamples=len(practice.x),
@@ -517,6 +519,8 @@ class Graph:
                            routeExamples=self.routes.accepted if example is not None else 0)
         accepted = remember(model.memory, b, game.size) if metrics["epochs"] else 0
         events = b.events.sum(0)
+        useful, prepared, fast = torch.stack([((credit > 0) & b.learner).sum()
+                                              for credit in (b.impact, b.preparation, b.speed)]).tolist()
         measured = {k: dict(zip(MEASURES, map(int, values), strict=True))
                     for k, values in zip(OPPONENTS, events[:, len(STATS):].tolist(), strict=True)}
         counts = game.categories.sum(1).tolist()
@@ -524,7 +528,8 @@ class Graph:
         fixed = game.fixed
         ready = fixed.version == version and not (
             (fixed.active != fixed.target) & (game.active[fixed.fields] == 1)).any().item()
-        return dict(metrics, acceptedSequences=accepted, updates=int(metrics["epochs"] > 0),
+        return dict(metrics, impactCredits=useful, entryCredits=prepared, speedCredits=fast,
+                    acceptedSequences=accepted, updates=int(metrics["epochs"] > 0),
                     opponents=summary(events[:, :len(STATS)].tolist()), measures=measured,
                     actual=active, championReady=ready)
 

@@ -39,6 +39,10 @@ test("league traces preserve zero and reject impossible or mislabeled driver ide
     save({ ...trace(), leagueUpdate });
     assert.equal(read("training").sample?.leagueUpdate, [0, 50].includes(leagueUpdate) ? leagueUpdate : undefined);
   }
+  save({ ...trace(), leagueUpdate: 50, contactCredit: true });
+  assert.equal(read("training").sample.contactCredit, true);
+  save({ ...trace(), contactCredit: true });
+  assert.equal(read("training").sample.contactCredit, undefined);
   save({ ...trace("lan"), leagueUpdate: 0 });
   assert.equal(read("lan").sample, null);
 });

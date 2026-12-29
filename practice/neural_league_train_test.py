@@ -209,6 +209,21 @@ class Checkpoints(TestCase):
         self.assertEqual(u.schedule.report()["1"]["sample"]["nexto"]["ticks"], 0)
         torch.testing.assert_close(u.model.model[0].weight, t.model.model[0].weight)
 
+    def test_direct_rate_reaches_optimizer_and_survives_resume_without_changing_selector(self):
+        t = self.trainer
+        t.report["explorationState"]["rate"] = 3
+        league.league_exploration.initialize(t.report)
+        selector = t.model.strategy.optimizer.param_groups[0]["lr"]
+        t.advance()
+        self.assertEqual(t.gpu.actor.optimizer.param_groups[0]["lr"], 1.5e-5)
+        self.assertEqual(t.model.strategy.optimizer.param_groups[0]["lr"], selector)
+        t.checkpoint()
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.assertEqual(u.report["learningRate"], 1.5e-5)
+        self.assertEqual(u.model.optimizer.param_groups[0]["lr"], 1.5e-5)
+        self.assertEqual(u.report["outcomeSince"], 0)
+
     def test_steering_practice_resumes_without_repeating_the_intensive_period(self):
         t = self.trainer
         t.advance()

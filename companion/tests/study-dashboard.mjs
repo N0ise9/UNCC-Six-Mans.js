@@ -1694,6 +1694,8 @@ async function verify(firstVisit, skills) {
     check(visible("leagueLearning")&&["30 Hz","567 extra decisions","0.32×","0.002","Exploring more approaches.",
       "12 / 128","129 accepted","Aerials 2","Recoveries 4","Challenges 1"].every(text=>learning.textContent.includes(text)),
       "League precision, exploration or memory missing");
+    check(learning.textContent.includes("The champion penalty limits")&&!learning.textContent.includes("Match rewards"),
+      "Legacy report claimed to use the new rewards");
     check(visible("leagueRules")&&details.textContent.includes("Nexto → Champion")&&details.textContent.includes("57.1%")&&
       details.textContent.includes("Giving Norm more contests.")&&details.textContent.includes("32.5%")&&
       details.textContent.includes("35%")&&byId("leagueSampleStatus").textContent.includes("in progress"),
@@ -1733,6 +1735,30 @@ async function verify(firstVisit, skills) {
       details.textContent.includes("Gathering evidence."),"Stale changes from the previous mode");
     byId("leagueModes").children[3].click();
     byId("leagueDefinitionsPanel").open=false;
+    Object.assign(window.competitiveLesson,{updates:160,outcomeSince:47});
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>learning.textContent.includes("Steering warmup · 127 / 128 updates"),
+      "Steering warmup ended too early");
+    check(learning.textContent.includes("Since update 47")&&!learning.textContent.includes("Champion penaltyOff")&&
+      !learning.textContent.includes("Bonuses awarded")&&!learning.textContent.includes("Learning rate"),
+      "Warmup lost its reward start or champion penalty");
+    Object.assign(window.competitiveLesson,{updates:161,anchorWeight:0,impactCredits:123,entryCredits:37,
+      speedCredits:0,learningRate:.0000075,explorationReason:"Reduced the learning rate after weaker practice results."});
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>learning.textContent.includes("Steering warmup complete"),"Steering warmup did not finish");
+    check(["Champion penaltyOff","Teammates share","Goal +4.5","Conceded −5","Win +2","Loss −2",
+      "uncontested possession −0.18","goal threat","best touch per play","shot danger","toward their goal or away from ours",
+      "+0.06 on the ground","+0.09 with height and airtime","+0.02 once","first useful touch","within 1 second",
+      "more than 1.5 seconds away","Touch improvements 123 · Boost on entry 37 · Speed 0","Learning rate0.0000075",
+      "Reduced the learning rate","Car speed before contact","touch quality","up to +0.03 once per play","Within 2 seconds",
+      "six decisions","touch cancels pending credit"].every(text=>learning.textContent.includes(text))&&
+      !learning.textContent.includes("matching the champion")&&!learning.textContent.includes("The champion penalty limits")&&
+      byId("leagueTurnPractice").textContent.includes("35 useful alternatives from 235")&&
+      byId("leagueTurnPractice").textContent.includes("These totals are historical."),
+      "Full matches still show steering lessons or the wrong team rewards");
+    layout();
     await leagueBrain();
     byId("competitiveView").click();
     window.competitiveLesson={...window.competitiveLesson,phase:"paused",paused:true,running:false,exam:null};
@@ -2094,9 +2120,13 @@ async function verify(firstVisit, skills) {
     check(inspect(113).includes("Previous skill indicator"),"Legacy Brain layout unexpectedly changed");
     training.leagueUpdate = 68;
     training.precision = true;
+    training.contactCredit = true;
     training.generation = 191;
     byId("refresh").click();
     await until(() => byId("brainGeneration").textContent === "League update 68", "Brain missed the newer GPU trace");
+    check(byId("brainRewardLabel").textContent==="Team + individual reward"&&
+      byId("brainRewardNote").textContent.includes("useful touch")&&byId("brainRewardNote").textContent.includes("boost on entry")&&
+      !byId("brainHelp").textContent.includes("immediate team reward"),"Brain omitted individual touch or boost credit");
     for(const [i,text] of [[113,"Ball velocity change X"],[118,"Ball spin change Z"],[119,"Ball bearing"],
       [124,"Relative ball velocity"],[125,"Teammate 1"],[174,"Rival 3"],[175,"2s trend"],[192,"Rival pressure"],
       [193,"Mid-step decision"],[196,"Car velocity change"],[197,"Match state"]])

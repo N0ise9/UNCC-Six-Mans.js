@@ -32,7 +32,7 @@ def model(device="cpu", sign=1.):
 
 def fields(n=1):
     return SimpleNamespace(n=n, c=4, device="cpu", cars=torch.zeros(n, 4, 19),
-                           scores=torch.zeros(n, 2), ball=torch.zeros(n, 9))
+                           scores=torch.zeros(n, 2), ball=torch.zeros(n, 9), touched=torch.zeros(n, 4))
 
 
 class LeagueRules(TestCase):
@@ -63,22 +63,27 @@ class LeagueRules(TestCase):
         f = fields()
         r = Reward(f)
         no = torch.zeros(1, dtype=torch.bool)
+        x = torch.zeros(1, 4, 28)
         def pay():
-            return r.step(f, f.scores, f.scores, no, no)
+            return r.step(f, f.scores, f.scores, no, no, x)
         self.assertFalse(torch.stack([pay() for _ in range(6)]).any())
         f.cars[0, :2, 0] = 2000.
         self.assertFalse(pay().any())
         f.cars[0, 2:, 3] = 2000.
         self.assertFalse(pay().any())
         f.cars[0, 2:, 3] = 0.
-        payment = torch.stack([pay() for _ in range(12)]).sum(0)
+        self.assertFalse(torch.stack([pay() for _ in range(12)]).any())
+        f.touched[0, 2] = 1.
+        payment = pay()
+        f.touched.zero_()
+        payment += torch.stack([pay() for _ in range(12)]).sum(0)
         f.cars[0, 2:, 3] = 2000.
         payment += pay()
-        # Progress cancels. Only one genuine loss of possession remains.
+        # Only one genuine loss of possession.
         torch.testing.assert_close(payment, torch.tensor([[-OPPONENT, -OPPONENT, 0., 0.]]))
         goals = torch.tensor([[0., 1.]])
         result = torch.tensor([[-1., 1.]])
-        torch.testing.assert_close(r.step(f, goals, result, ~no, ~no),
+        torch.testing.assert_close(r.step(f, goals, result, ~no, ~no, x),
                                    torch.tensor([[-CONCEDE-RESULT]*2+[GOAL+RESULT]*2]))
 
     def test_frozen_actor_and_movements_change_only_on_new_match(self):
@@ -183,6 +188,8 @@ class Native(TestCase):
                 (home / "match/brain-training-watch").touch()
                 return watch(home, 1234, update)
             league.viewer = viewer
+            league.steering_since = -128
+            league.actor.anchor_weight = 0.
             for wave, mode in enumerate((1, 2, 1, 3)):
                 result = league.train(current, mode, wave)
                 self.assertEqual(result["updates"], 1)
@@ -198,7 +205,12 @@ class Native(TestCase):
                 self.assertEqual(int(game.learners[seat]), 2*mode*field+side*mode)
                 self.assertEqual(len(packet["frames"]), 8)
                 b = league.graphs[mode].batch
+                self.assertNotIn("turnExamples", result)
+                self.assertEqual(result["parentKL"], 0.)
+                self.assertAlmostEqual(result["nextoPolicyRowsPct"], 100.*10/56, places=4)
+                self.assertTrue((b.opponent[:, seat] == 2).all())
                 self.assertTrue(packet["precision"])
+                self.assertTrue(packet["contactCredit"])
                 self.assertGreater(result["fineDecisions"], 0)
                 self.assertEqual(result["fineDecisions"], int(b.mid_active.sum()))
                 self.assertFalse((b.mid_active & (~b.policy | ~b.learner)).any())

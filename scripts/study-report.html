@@ -5262,7 +5262,7 @@ footer{margin:20px 3px;max-width:1030px}
         gpu?(league&&(!league.running||league.stopping)?'Start or resume the Autonomous League for new decisions against Nexto.':
           !sample||old?'Waiting for a new sample from a GPU league game against Nexto.':
           'Follow one car against Nexto. '+(sample.precision?'The clip samples main decisions. Direct controls can update at 30 Hz. ':
-            '')+'Each clip finishes before the newest available clip plays. Pause to inspect a decision and its immediate team reward.'):
+            '')+'Each clip finishes before the newest available clip plays. Pause to inspect a decision and its immediate reward.'):
         !sample||old?'Waiting for the next Autonomous update. The first sample can take a full training cycle.':
           'One Autonomous car in a full simulation. Each new update brings the latest decisions and their rewards.');
       $('brainPause').textContent=paused?'Resume':'Pause';
@@ -5453,8 +5453,11 @@ footer{margin:20px 3px;max-width:1030px}
       show('brainCommandHint','Button percentages show press probability. Negative throttle brakes or reverses.');
       $('brainAssistedNote').hidden=s.driver!=='assisted';
       $('brainPrecisionNote').hidden=!s.precision;
-      show('brainRewardLabel',leagueTrace(s)?'Team reward':'Decision reward');
-      show('brainRewardNote',leagueTrace(s)?
+      const contactCredit=leagueTrace(s)&&s.contactCredit===true;
+      show('brainRewardLabel',contactCredit?'Team + individual reward':leagueTrace(s)?'Team reward':'Decision reward');
+      show('brainRewardNote',contactCredit?
+        'The immediate reward combines the team’s points at this step with any credit this car earned for a useful touch, boost on entry or speed that helped finish the play.':
+        leagueTrace(s)?
         'Team reward is the immediate change credited to Norm’s team at this decision. It can reflect a change in danger even when the score stays the same.':
         r.reward==null?'':'The decision reward is the credit assigned to that individual action after the simulation checks outcomes.');
       show('brainValue',signed(r.value,3));$('brainRewardBox').hidden=r.reward==null;
@@ -5846,6 +5849,8 @@ footer{margin:20px 3px;max-width:1030px}
     $('leagueScoreTable').replaceChildren(leagueGrid(title,['Update','Score','W–D–L','Goals','Final decision'],ledger));
     lastStrength=key;
   }
+  const steeringWarmup=128;
+  const steeringComplete=c=>number(c.outcomeSince)&&number(c.steeringSince)&&c.updates-c.steeringSince>=steeringWarmup;
   let lastDrives;
   function leagueFundamentals(c){
     const panel=$('leagueFundamentals'),rows=c.fundamentals??[],latest=rows.at(-1);
@@ -5854,10 +5859,12 @@ footer{margin:20px 3px;max-width:1030px}
     const turns=$('leagueTurnPractice');
     turns.hidden=!number(c.steeringSince);
     if(!turns.hidden){
-      const progress=Math.min(128,c.updates-c.steeringSince);
-      turns.textContent=(progress<128?'Intensive steering practice · '+progress+' / 128 updates':'Ongoing steering practice')+
+      const progress=c.updates-c.steeringSince,done=steeringComplete(c);
+      turns.textContent=(done?'Steering warmup complete':progress<steeringWarmup?
+        'Intensive steering practice · '+progress+' / '+steeringWarmup+' updates':'Ongoing steering practice')+
         ' · '+fmt(c.turnExamples??0)+' open turns · '+fmt(c.routeExamples??0)+' useful alternatives from '+fmt(c.routeTests??0)+' simulated route comparisons. '+
-        'Norm tests different turns after missed opportunities on a separate field. These comparisons check car control without predicting how other players would react.';
+        (done?'These totals are historical. Norm now practices in full games.':
+          'Norm tests different turns after missed opportunities on a separate field. These comparisons check car control without predicting how other players would react.');
     }
     const key=JSON.stringify([c.drivingSince,c.steeringSince,c.championUpdate,c.benchmarkError,rows]);
     if(lastDrives===key)return;
@@ -5966,17 +5973,34 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function leagueLearning(c){
     const panel=list('leagueLearning'),stats=el('dl'),m=c.memory;
+    const outcomes=number(c.outcomeSince);
+    if(outcomes)stats.append(desc('Match rewards','Since update '+fmt(c.outcomeSince),
+      steeringComplete(c)?'Steering warmup complete':number(c.steeringSince)?
+        'Steering warmup · '+(c.updates-c.steeringSince)+' / '+steeringWarmup+' updates':null));
     if(typeof c.precision==='boolean')stats.append(desc('Direct controls',c.precision?'Up to 30 Hz':'15 Hz',
       number(c.fineDecisions)?fmt(c.fineDecisions)+' extra decisions so far':null));
     if(number(c.exploration))stats.append(desc('Exploration scale',fmt(c.exploration,3)+'×','Variation in practice inputs'));
-    if(number(c.anchorWeight))stats.append(desc('Champion penalty',fmt(c.anchorWeight,5),
+    if(outcomes&&number(c.learningRate))stats.append(desc('Learning rate',fmt(c.learningRate,10),
+      'How much direct controls adapt per update. Norm adjusts this rate using practice results.'));
+    if(outcomes&&c.anchorWeight===0)stats.append(desc('Champion penalty','Off',
+      'Norm faces the champion in practice and promotion checks. Choosing different actions costs nothing.'));
+    else if(number(c.anchorWeight))stats.append(desc('Champion penalty',fmt(c.anchorWeight,5),
       number(c.steeringSince)?'Base weight for matching the champion. Lead ground steering uses '+fmt(c.anchorWeight*.05,6)+' outside kickoffs.':'Weight on matching the champion'));
     if(number(c.driveTrials))stats.append(desc('Driving trials',fmt(c.driveTrials),'Wider steering and throttle choices for up to 0.4 seconds'));
     if(m)stats.append(desc('Saved sequences',fmt(m.sequences)+' / '+fmt(m.capacity),fmt(m.accepted)+' accepted so far'));
     panel.hidden=!stats.children.length;
     if(panel.hidden)return;
     panel.append(stats);
-    if(number(c.steeringSince))panel.append(el('p','All eight controls can vary in direct practice. Longer trials vary steering and throttle together. The champion penalty limits changes to the learned policy without taking points off an individual attempt.','sub'));
+    if(outcomes){
+      const credits=[['Touch improvements',c.impactCredits],['Boost on entry',c.entryCredits],['Speed',c.speedCredits]]
+        .filter(([,n])=>number(n)).map(([name,n])=>name+' '+fmt(n));
+      if(credits.length)panel.append(el('p','Bonuses awarded · '+credits.join(' · '),'mint'));
+      panel.append(
+        el('p','Teammates share these rewards. Goal +4.5 · Conceded −5 · Win +2 · Loss −2 · Opponents touch the ball and keep uncontested possession −0.18. Changes in goal threat give a small temporary signal.'),
+        el('p','Each car earns credit for its best touch per play. Norm checks how the hit changes shot danger and ball speed toward their goal or away from ours. The cap rises from +0.06 on the ground to +0.09 with height and airtime.','sub'),
+        el('p','Boost on entry adds up to +0.02 once, on the first useful touch. Norm measures boost when the predicted intercept is within 1 second. Each extra unit adds less. Later pickups or use leave the bonus unchanged. A reset or a full second with the ball more than 1.5 seconds away ends the play.','sub'));
+      if(number(c.speedCredits))panel.append(el('p','Car speed before contact and touch quality earn up to +0.03 once per play. Within 2 seconds, the team must score, secure possession or keep a save clear for six decisions. An opponent’s touch cancels pending credit.','sub'));
+    }else if(number(c.steeringSince))panel.append(el('p','All eight controls can vary in direct practice. Longer trials vary steering and throttle together. The champion penalty limits changes to the learned policy without taking points off an individual attempt.','sub'));
     if(c.explorationReason)panel.append(el('p',c.explorationReason,'sub'));
     if(m?.sequences)panel.append(el('p',memoryKinds(m.byKind),'sub'));
   }
