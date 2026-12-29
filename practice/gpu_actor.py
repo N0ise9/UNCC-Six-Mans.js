@@ -318,6 +318,7 @@ class Actor:
         midpoint=None,
         trial=None,
         symmetry_weight=0.,
+        steering=None,
         epochs=4
     ):
         """Train on one on-policy [time, ..., feature] window, in memory only.
@@ -526,13 +527,13 @@ class Actor:
                 # silently increase the strength of the parent penalty.
                 frozen = self.driver._distribution(reference[rows])
                 current = self.driver._distribution(output)
-                drift = (
-                    weight[rows]
-                    * sum(
-                        torch.distributions.kl_divergence(a, b).sum(-1)
-                        for a, b in zip(frozen, current)
-                    )
-                ).mean()
+                if steering is not None:
+                    from league_steering import anchor_cost
+                    cost = anchor_cost(x[rows], frozen, current)
+                else:
+                    cost = sum(torch.distributions.kl_divergence(a, b).sum(-1)
+                               for a, b in zip(frozen, current))
+                drift = (weight[rows]*cost).mean()
             return policy, critic, entropy, ratio, drift
 
         params = tuple(model.parameters())
@@ -556,6 +557,8 @@ class Actor:
                     (policy + 0.5 * critic - 0.001 * entropy + self.anchor_weight * drift)
                     * (len(batch) / n)
                 ).backward()
+            if steering is not None:
+                steering.practice(model).backward()
             if symmetry_weight:
                 # Only learner-controlled decisions, never a frozen rival,
                 # launch or saved sequence. A mirror is an auxiliary target,
@@ -583,6 +586,8 @@ class Actor:
                 moments = [deepcopy(opt.state_dict()) for opt in optimizers]
                 for opt in optimizers:
                     opt.step()
+                if steering is not None:
+                    steering.warm(self)
                 for attempt in range(9):
                     proposed = torch.cat([model(batch) for batch in batches])
                     current = self._distribution(proposed, trial)

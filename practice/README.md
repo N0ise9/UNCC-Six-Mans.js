@@ -45,6 +45,18 @@ During open play Norm compares some direct decisions with a reflection of the sa
 
 Some ground decisions start a wider steering and throttle trial for up to six decisions (0.4 seconds). Each new command can correct the initial choice, with immediate full-range overrides. Contact, jumping, leaving the ground, a saved move or a restart can interrupt it. Shots threatening Norm's goal and close approaches are excluded at the main decision. The optimizer uses the actual sampling distribution. Retained examples use the controls sent to physics. Frozen opponents, champion checks and LAN drivers run without training exploration.
 
+All eight outputs can vary during direct practice. Throttle spans braking, reverse and forward travel. Steering, pitch, yaw and roll are continuous. Jump, boost and powerslide are sampled button presses. The longer ground trials vary only the two ground axes so a button press or a change in attitude never has to wait for a steering trial to end.
+
+### Learning from missed turns
+
+The match reward does not deduct points for exploring. Separately, a regularizer pulls the learned control distribution toward the champion's. During lead-car ground play the steering component of that regularizer uses 5% of its usual weight. Other components, kickoffs, support roles and the maximum size of a policy update keep their original limits. Champion checks still use full matches.
+
+Each league update includes 512 new unobstructed steering examples. The target is a signed turn toward a stationary ball, including fine corrections near alignment. These examples only teach the direction and strength of steering. They are never counted as touches or successful match plays. During the first 128 accepted updates the trainer also takes five extra supervised steps per batch. These steps share the main update's rollback and divergence checks. The checkpoint stores the starting update, so a restart does not renew the intensive period.
+
+Every fifth update, a separate GPU field batch compares up to 128 missed ground opportunities. Norm replays the recorded inputs, straight driving, coasting and two alternative turns. An alternative must reach the ball earlier than the available challenge window and avoid a dangerous touch. The original, straight and coast runs must all miss within that window. The winning starting turn and its mirror supply training examples. This isolated comparison uses a parked opponent and fresh physics state. It checks driving technique and cannot determine how every other player would respond. No instructor controls the car during league matches or LAN play.
+
+### Practice mix and variation
+
 The league starts with a lighter penalty for drifting from the champion. After the first 256 accepted updates, exploration can rise from 0.18 to 0.36 in steps of 0.03. The penalty can fall from 0.010 to 0.002. A change requires evidence across three practice windows, each with at least 64 accepted batches per mode and 24 completed games per mode against each of the champion and Nexto. A sustained decline can reverse a step. Changes have a cooldown. A promotion starts a fresh comparison. The trainer never uses the independent evaluation scores to adjust exploration.
 
 Choose a mode under **Practice results** to see the current and target field shares, share of learner decisions, recent changes and performance against each opponent. Self-play contributes twice as many learner decisions per field because both teams learn.

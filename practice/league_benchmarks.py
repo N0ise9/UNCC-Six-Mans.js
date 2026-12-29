@@ -43,5 +43,5 @@ class Benchmarks:
                 print(f"Fundamentals check {update} failed: {exc}", flush=True)
                 continue
             rows = sorted([*report.get("fundamentals", ()), result], key=lambda row: row["update"])
-            keep = (report["championUpdate"], report["drivingSince"])
+            keep = (report["championUpdate"], report["drivingSince"], report.get("steeringSince"))
             report["fundamentals"] = [r for r in rows[:-48] if r["update"] in keep] + rows[-48:]

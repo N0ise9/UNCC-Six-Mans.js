@@ -1626,7 +1626,8 @@ async function verify(firstVisit, skills) {
         headToHead:score(3),modes:{1:score(1),2:score(1),3:score(1)}};
     };
     Object.assign(window.competitiveLesson,{championUpdate:11,historyUpdate:21,
-      drivingSince:21,driveTrials:1617,fundamentals:[11,21,33].map(update=>({update,
+      drivingSince:21,driveTrials:1617,steeringSince:33,routeExamples:35,routeTests:235,turnExamples:1024,
+      fundamentals:[11,21,33].map(update=>({update,
         left:{hits:4,total:60},right:{hits:25,total:60},recovery:{hits:1,total:18},
         positioning:{hits:12,total:24},defense:{hits:5,total:24}})),
       strengthHistory:[point(11,0,6),point(21,11,2),point(33,11,4)],sparring:{
@@ -1672,6 +1673,8 @@ async function verify(firstVisit, skills) {
     check(!byId("leagueFundamentals").hidden&&byId("leagueDriveSummary").textContent.includes("Left 4 / 60")&&
       byId("leagueDriveTable").textContent.includes("21 · Baseline")&&
       byId("leagueDriveTable").textContent.includes("11 · Champion")&&
+      byId("leagueDriveTable").textContent.includes("33 · Before steering practice")&&
+      byId("leagueTurnPractice").textContent.includes("35 useful alternatives from 235")&&
       byId("leagueDriveTable").textContent.includes("(5/24)")&&
       byId("leagueLearning").textContent.includes("Driving trials"),"Missing mirrored driving results");
     byId("leagueSkillRecords").open=true;

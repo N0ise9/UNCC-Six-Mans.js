@@ -173,7 +173,7 @@ function skillRecords(rows, updates) {
 function fundamentals(rows, updates) {
   const checks = [];
   const attempts = { left:60, right:60, recovery:18, positioning:24, defense:24 };
-  for (const row of rows.slice(-50)) {
+  for (const row of rows.slice(-51)) {
     if (!record(row) || row.version !== 1 || !count(row.update) || row.update > updates ||
         row.update <= (checks.at(-1)?.update ?? -1)) continue;
     const result = { update:row.update };
@@ -222,6 +222,14 @@ function leagueSnapshot(row) {
   if (Array.isArray(row.fundamentals)) metrics.fundamentals = fundamentals(row.fundamentals, row.updates);
   if (count(row.drivingSince) && row.drivingSince <= row.updates) metrics.drivingSince = row.drivingSince;
   if (count(row.driveTrials)) metrics.driveTrials = row.driveTrials;
+  if (count(row.steeringSince) && row.steeringSince <= row.updates) {
+    metrics.steeringSince = row.steeringSince;
+    if (count(row.turnExamples)) metrics.turnExamples = row.turnExamples;
+    if (count(row.routeTests) && count(row.routeExamples) && row.routeExamples <= row.routeTests) {
+      metrics.routeTests = row.routeTests;
+      metrics.routeExamples = row.routeExamples;
+    }
+  }
   if (label(row.benchmarkError)) metrics.benchmarkError = row.benchmarkError;
   return metrics;
 }

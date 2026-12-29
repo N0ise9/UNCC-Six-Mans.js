@@ -209,6 +209,30 @@ class Checkpoints(TestCase):
         self.assertEqual(u.schedule.report()["1"]["sample"]["nexto"]["ticks"], 0)
         torch.testing.assert_close(u.model.model[0].weight, t.model.model[0].weight)
 
+    def test_steering_practice_resumes_without_repeating_the_intensive_period(self):
+        t = self.trainer
+        t.advance()
+        t.checkpoint()
+        old = league.load(t.path)
+        for name in ("steeringSince","steeringSteps","routeTests","routeExamples","turnExamples"):
+            old["report"].pop(name)
+        torch.save(old, t.path)
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        first = u.report["steeringSince"]
+        self.assertEqual(first, 1)
+        self.attach(u)
+        with patch.object(u.gpu, "train", return_value=dict(wave(2), steeringSteps=5,
+                          turnExamples=512, routeTests=28, routeExamples=9)):
+            u.advance()
+        u.checkpoint()
+        v = league.Training(self.home)
+        v.resume("cpu", ACADEMY)
+        self.assertEqual(v.report["steeringSince"], first)
+        self.assertEqual(v.report["updates"], first+1)
+        self.assertEqual([v.report[k] for k in ("steeringSteps","turnExamples","routeTests","routeExamples")],
+                         [5,512,28,9])
+
     def test_upgrade_preserves_legacy_logits_and_does_not_clear_new_learning_on_resume(self):
         from competitive_checks import driver
         t = self.trainer

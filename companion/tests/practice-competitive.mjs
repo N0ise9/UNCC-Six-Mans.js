@@ -82,6 +82,13 @@ test("fundamentals only expose verified complete counts from the fixed mirrored 
   assert.deepEqual(project().fundamentals, [clean]);
   assert.equal(project().driveTrials,325);
   assert.equal(project().drivingSince,1);
+  Object.assign(row,{steeringSince:1,routeTests:248,routeExamples:42,turnExamples:512});
+  assert.equal(project().routeExamples,42);
+  assert.equal(project().turnExamples,512);
+  row.routeExamples=249;
+  assert.equal(project().routeExamples,undefined);
+  row.steeringSince=row.updates+1;
+  assert.equal(project().steeringSince,undefined);
 });
 
 test("league control and exploration telemetry exposes only verified memory counts", () => {

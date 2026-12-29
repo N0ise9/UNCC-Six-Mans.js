@@ -168,6 +168,9 @@ class Training:
         self.model.precision = True
         r.setdefault("drivingSince", r["updates"])
         r.setdefault("driveTrials", 0)
+        r.setdefault("steeringSince", r["updates"])
+        for key in ("steeringSteps", "turnExamples", "routeTests", "routeExamples"):
+            r.setdefault(key, 0)
         r["memory"] = self.model.memory.report()
         league_exploration.initialize(r)
 
@@ -253,6 +256,7 @@ class Training:
         self.gpu = League(self.model, self.champion, self.opponent, moments,
                           fields=fields, window=WINDOW, seed=randbits(31))
         self.gpu.viewer = lambda update: watch(self.home, r["parentGeneration"], update)
+        self.gpu.steering_since = r["steeringSince"]
         self.gpu.mixes = self.schedule.targets()
         self.checkpoint()
         self.export_champion()
@@ -356,8 +360,8 @@ class Training:
             r["comparisons"] = r.get("comparisons", 0)+1
             r["exam"] = league_exam.summary(self.test)
             self.checkpoint()
-        baseline = (self.benchmarks is not None and r["updates"] == r["drivingSince"]
-                    and not r.get("fundamentals"))
+        baseline = (self.benchmarks is not None and r["updates"] == r["steeringSince"]
+                    and not any(row["update"] == r["updates"] for row in r.get("fundamentals", ())))
         if self.test is not None or baseline:
             r["workers"] = available_workers(self.pool, _lan_playing(self.home))
             if self.benchmarks is not None and self.examiner.future is None:
@@ -376,6 +380,8 @@ class Training:
         record(r, result)
         r["fineDecisions"] += result.get("fineDecisions", 0)
         r["driveTrials"] += result.get("driveTrials", 0)
+        for key in ("steeringSteps", "turnExamples", "routeTests", "routeExamples"):
+            r[key] += result.get(key, 0)
         r["memory"] = self.model.memory.report()
         league_exploration.observe(r, result)
         self.schedule.observe(result)

@@ -17,6 +17,8 @@ from league_access import potential
 from league_metrics import Metrics
 from league_precision import device_midpoint
 from league_senses import DeviceSenses
+from league_routes import RoutePractice
+from league_steering import ROUTE_INTERVAL, Steering
 from league_variation import DriveTrials
 from league_schedule import DEFAULT, MINIMUM, MAXIMUM, MEASURES, RIVALS, layout
 from match_freedom import DirectLearner, _parameters
@@ -470,6 +472,7 @@ class Graph:
     def __init__(self, actor, model, mode, fields, seed, packets, window, mix):
         self.fields = Fields(fields, mode, seed)
         self.window = window
+        self.routes = RoutePractice(self.fields)
         try:
             self.game = Games(self.fields, actor, model, mode, seed, packets, mix)
             for _ in range(3):
@@ -489,7 +492,7 @@ class Graph:
         self.graph = self.batch = None
         self.fields.__exit__(None, None, None)
 
-    def train(self, model, packets, version, mix, viewer=None):
+    def train(self, model, packets, version, mix, viewer=None, steering_age=None):
         game, b = self.game, self.batch
         game.refresh(model, packets, version, mix)
         game.steps.zero_()
@@ -499,10 +502,19 @@ class Graph:
             self.graph.replay()
         if viewer is not None:
             viewer.publish(game, b)
+        practice = example = None
+        if steering_age is not None:
+            if steering_age % ROUTE_INTERVAL == 0:
+                example = self.routes.lessons(b)
+            practice = Steering(game.actor, steering_age, example)
         metrics = game.actor.update(*b[:6], game.own(game.x), policy_mask=b.policy,
                                     movements=b.movements, learner_mask=b.learner, epochs=1,
-                                    trial=b.trial, symmetry_weight=.08,
+                                    trial=b.trial, symmetry_weight=.08, steering=practice,
                                     midpoint=(b.mid_x, b.mid_action, b.mid_logp, b.mid_active))
+        if practice is not None and metrics["epochs"]:
+            metrics.update(steeringSteps=practice.steps, turnExamples=len(practice.x),
+                           routeTests=self.routes.attempts if example is not None else 0,
+                           routeExamples=self.routes.accepted if example is not None else 0)
         accepted = remember(model.memory, b, game.size) if metrics["epochs"] else 0
         events = b.events.sum(0)
         measured = {k: dict(zip(MEASURES, map(int, values), strict=True))
@@ -529,6 +541,7 @@ class League:
         self.mixes = {mode: DEFAULT.copy() for mode in (1, 2, 3)}
         self.viewer = None
         self.exploration = None
+        self.steering_since = None
         device = model.bias.device
         self.stream = torch.cuda.Stream(device)
         self.stream.wait_stream(torch.cuda.current_stream(device))
@@ -576,7 +589,8 @@ class League:
             else:
                 self.actor.set_exploration(self.exploration)
             viewer = self.viewer(update) if self.viewer else None
-            result = self.graphs[mode].train(model, self.packets, self.version, self.mixes[mode], viewer)
+            age = None if self.steering_since is None else update-self.steering_since
+            result = self.graphs[mode].train(model, self.packets, self.version, self.mixes[mode], viewer, age)
             self.stream.synchronize()
         return dict(result, mode=mode, seconds=perf_counter()-start,
                     fieldSeconds=self.fields*self.window/HZ)
