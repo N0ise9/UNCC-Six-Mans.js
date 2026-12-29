@@ -95,6 +95,19 @@ class SimulationPool:
         else:
             self.evaluation = count
 
+    def open_lanes(self, count):
+        """Reserve persistent processes once. One caller owns the pool at a time."""
+        if not 1 <= count <= self.workers:
+            raise ValueError("Invalid simulation lane count")
+        require_capacity(max(0, count - len(self.lanes)))
+        while len(self.lanes) < count:
+            self.lanes.append(ProcessPoolExecutor(
+                1, mp_context=multiprocessing.get_context("spawn"), initializer=_init_worker))
+
+    def submit_slice(self, lane, function, job):
+        """Run one independent simulation slice in its owning process."""
+        return self.lanes[lane].submit(_dispatch, function, job)
+
     def wave(self, function, jobs, *, inference=None):
         if not 1 <= len(jobs) <= self.workers:
             raise ValueError("Expected at most one job per simulation worker")
@@ -104,12 +117,9 @@ class SimulationPool:
             require_capacity()
             return [result]
         for retry in range(2):
-            require_capacity(max(0, len(jobs) - len(self.lanes)))
             # A shared queue can send multiple short jobs to the first
             # process that starts, leaving other workers completely idle.
-            while len(self.lanes) < len(jobs):
-                self.lanes.append(ProcessPoolExecutor(
-                    1, mp_context=multiprocessing.get_context("spawn"), initializer=_init_worker))
+            self.open_lanes(len(jobs))
             try:
                 if inference is None:
                     futures = [lane.submit(_dispatch, function, job) for lane, job in zip(self.lanes, jobs)]

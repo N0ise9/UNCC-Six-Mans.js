@@ -5859,6 +5859,11 @@ footer{margin:20px 3px;max-width:1030px}
     target.replaceChildren(leagueGrid('Skill records against Nexto',['Skill',...keys.map(format)],rows));
     target.scrollLeft=scroll;
   }
+  function checkTime(row){
+    if(!number(row.activeSeconds)||row.activeSeconds<0)return '';
+    const seconds=Math.floor(row.activeSeconds);
+    return ' · Active time '+(seconds>=60?Math.floor(seconds/60)+'m ':'')+(seconds%60)+'s';
+  }
   function leagueChecks(c){
     const exam=c.exam,latest=c.lastExam,check=list('leagueCheck'),history=list('leagueHistory');
     const running=c.running&&!c.stopping;
@@ -5876,7 +5881,7 @@ footer{margin:20px 3px;max-width:1030px}
       const bar=el('div',null,'track'),fill=el('i');
       fill.style.width=(100*exam.completed/exam.total)+'%';
       bar.append(fill);
-      check.append(el('small',fmt(exam.completed)+' / '+fmt(exam.total)+' games complete · '+pc(exam.completed,exam.total)),bar);
+      check.append(el('small',fmt(exam.completed)+' / '+fmt(exam.total)+' games complete · '+pc(exam.completed,exam.total)+checkTime(exam)),bar);
       if(exam.phase==='confirmation'){
         check.append(el('p',fmt(exam.completed-72)+' / 72 extra games complete. The table combines both rounds.'));
       }
@@ -5886,7 +5891,7 @@ footer{margin:20px 3px;max-width:1030px}
       const scores=leagueMode&&result.modes?result.modes[leagueMode]:result;
       const name=scores===result?'All modes':format(leagueMode);
       const title=(result.phase==='confirmation'?'Both rounds':exam?'Current check':'Last check')+' · '+name+' · Update '+fmt(result.candidateUpdate)+
-        ' against champion '+fmt(result.championUpdate);
+        ' against champion '+fmt(result.championUpdate)+(exam?'':checkTime(result));
       if(result.initial){
         const first=leagueResult(result.initial),combined=scores.headToHead;
         const fresh=Object.fromEntries(Object.keys(first).map(k=>[k,combined[k]-first[k]]));
@@ -5903,7 +5908,7 @@ footer{margin:20px 3px;max-width:1030px}
       if(typeof row.promote!=='boolean')continue;
       const li=el('li');
       li.append(el('strong','Update '+fmt(row.candidateUpdate)),
-        el('small',row.promote?'Promoted':'Retained '+fmt(row.championUpdate),row.promote?'mint':'sub'));
+        el('small',(row.promote?'Promoted':'Retained '+fmt(row.championUpdate))+checkTime(row),row.promote?'mint':'sub'));
       const score=leagueMode?row.modes?.[leagueMode]?.headToHead:row.headToHead;
       if(score?.games)li.append(el('small',leagueRecord(score)+' W–D–L vs champion'+
         (row.phase==='confirmation'?' · Both rounds':row.phase==='screen'?' · Initial round':'')));

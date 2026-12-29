@@ -54,6 +54,22 @@ test("autonomous league reports preserve protected and live identities, separate
   assert.equal(competitiveSnapshot({ ...row, version:3 }),null);
 });
 
+test("champion checks keep measured active time for current and finished tests only when valid", () => {
+  const row = leagueReport(), project = () => competitiveSnapshot(row).metrics;
+  assert.equal(project().exam.activeSeconds, undefined);
+  row.exam.activeSeconds = 0;
+  row.lastExam.activeSeconds = 290.25;
+  row.examHistory = [{...row.lastExam, activeSeconds:106.5}];
+  const metrics = project();
+  assert.equal(metrics.exam.activeSeconds, 0);
+  assert.equal(metrics.lastExam.activeSeconds, 290.25);
+  assert.equal(metrics.examHistory[0].activeSeconds, 106.5);
+  for (const invalid of [-.1, Infinity, NaN, "12", null]) {
+    row.exam.activeSeconds = invalid;
+    assert.equal(project().exam.activeSeconds, undefined);
+  }
+});
+
 test("league control and exploration telemetry exposes only verified memory counts", () => {
   const row = leagueReport(), project = () => competitiveSnapshot(row).metrics;
   const memory = { sequences:128, capacity:128, labels:1024, accepted:243, strength:.5, streak:2,

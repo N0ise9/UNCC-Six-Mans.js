@@ -2,8 +2,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from math import comb
+from queue import Empty
 from random import Random
 from secrets import randbits
+from time import perf_counter
 
 from competitive_checks import driver
 from league_records import evidence
@@ -48,10 +50,10 @@ def begin(candidate, champion, seed=None):
             type(s["update"]) is not int or s["update"] < 0 for s in (candidate, champion)):
         raise ValueError("Invalid league exam identity")
     return dict(candidate=deepcopy(candidate), champion=deepcopy(champion), seed=seed,
-                scores={}, evidence={}, done=False)
+                scores={}, evidence={}, activeSeconds=0., done=False)
 
 
-def _game(home, candidate, champion, job):
+def _game(home, candidate, champion, job, score_only=False):
     from match_exchange import Exercise
     from match_free_play import _rollout
     size, seed, side, pairing = job
@@ -61,7 +63,7 @@ def _game(home, candidate, champion, job):
     # A null foundation disables the Academy adviser on BOTH sides, preserving
     # the GPU driver's learned raw controls, launch table and saved moves.
     return _rollout(home, None, direct, size, side, exercise, seed, SECONDS,
-                    False, False, 0, exam_interval=INTERVAL)
+                    False, False, 0, exam_interval=INTERVAL, league=True, score_only=score_only)
 
 
 def _score(result, job):
@@ -96,7 +98,10 @@ def _slice(home, token, index, job, candidate, champion):
     if _live is None or _live[0] != key:
         if _live:
             _live[1].close()
-        _live = key, _game(home, candidate, champion, job)
+        if candidate is None or champion is None:
+            raise RuntimeError("Missing frozen drivers for a new match")
+        score_only = index >= TOTAL or job[-1] != "candidateNexto"
+        _live = key, _game(home, candidate, champion, job, score_only)
     match = _live[1]
     try:
         row = next(match)
@@ -241,6 +246,8 @@ def _summarize(state):
                   phase="confirmation" if confirm else "screen",
                   reason=("Testing the same candidate on fresh mirrored starts." if confirm else
                           "Comparing frozen drivers over complete games."))
+    if "activeSeconds" in state:
+        result["activeSeconds"] = int(state["activeSeconds"])
     if confirm:
         result["initial"] = screen
     return result, screen, fresh, pairs, jobs
@@ -259,69 +266,74 @@ def summary(state):
 
 
 class Examiner:
-    """At most one asynchronous slice per lane. Only the caller mutates state."""
+    """One asynchronous round at a time, with independently paced workers."""
     def __init__(self, home, pool):
         self.home, self.pool = home, pool
         self.executor = ThreadPoolExecutor(1, thread_name_prefix="League-exams")
-        self.future = self.state = None
+        self.future = self.state = self.round = None
 
     def schedule(self, state, workers):
-        if self.future is not None or state["done"]:
-            return
+        from league_workers import Round
         if not 1 <= workers <= self.pool.workers:
             raise ValueError("Invalid league worker count")
-        if self.state is not state:
-            self.limit = summary(state)["total"]
-            self.state, self.token = state, randbits(96)
-            self.drivers = driver(state["candidate"]), driver(state["champion"])
-            self.jobs = _plan(state["seed"], True)
-            self.lanes = [None]*self.pool.workers
-        active = set(self.lanes)
-        upcoming = iter(i for i in range(self.limit) if i not in active and i not in state["scores"])
-        for i in range(workers):
-            if self.lanes[i] is None:
-                self.lanes[i] = next(upcoming, None)
-        # Reassign a parked match only if a worker-count reduction would
-        # otherwise strand it. Never compact active lanes at the end of a
-        # wave. Doing so resets every remaining match on a different process.
-        parked = (j for j in range(workers, self.pool.workers) if self.lanes[j] is not None)
-        for i in range(workers):
-            if self.lanes[i] is None:
-                j = next(parked, None)
-                if j is None:
-                    break
-                self.lanes[i], self.lanes[j] = self.lanes[j], None
-        self.indices = self.lanes[:workers]
-        while self.indices[-1] is None:
-            self.indices.pop()
-        jobs = [(self.home, self.token, i, self.jobs[i], *self.drivers) if i is not None
-                else (None,)*6 for i in self.indices]
-        self.future = self.executor.submit(self.pool.wave, _slice, jobs)
+        if self.future is not None:
+            if self.state is not state:
+                raise ValueError("League assessment changed during a round")
+            self.round.workers = workers
+            return
+        if state["done"]:
+            return
+        self.limit = summary(state)["total"]
+        self.state = state
+        jobs = _plan(state["seed"], self.limit == CONFIRMED)
+        drivers = driver(state["candidate"]), driver(state["champion"])
+        self.round = Round(self.pool, workers, jobs, state["scores"], _slice,
+                           self.home, randbits(96), drivers)
+        self.started = perf_counter()
+        self.future = self.executor.submit(self.round.run)
 
     def poll(self, state, wait=False):
-        if self.future is None or (not wait and not self.future.done()):
+        if self.future is None:
             return False
         if state is not self.state:
-            raise ValueError("League assessment changed during a worker wave")
-        rows = self.future.result()
-        if [row[0] for row in rows] != self.indices:
-            raise ValueError("Unexpected league result order")
-        self.future = None
-        for lane, (index, score, *stats) in enumerate(rows):
-            if score is not None:
-                if index in state["scores"]:
-                    raise ValueError("Duplicate league game")
-                if stats:
-                    if len(stats) != 1 or index >= TOTAL or self.jobs[index][-1] != "candidateNexto":
-                        raise ValueError("Unexpected league skill evidence")
-                    state.setdefault("evidence", {})[index] = stats[0]
-                state["scores"][index] = score
-                self.lanes[lane] = None
-        if len(state["scores"]) == TOTAL and self.limit == TOTAL:
-            self.limit = _summarize(state)[0]["total"]
-        state["done"] = len(state["scores"]) == self.limit
-        self.pool.completed(False, sum(i is not None for i in self.indices))
-        return True
+            raise ValueError("League assessment changed during a round")
+        if wait:
+            # Pause after at most the current short slice on each worker.
+            self.round.stop.set()
+        finished = wait or self.future.done()
+        if finished:
+            self.future.result()
+        count = 0
+        while True:
+            try:
+                index, score, *stats = self.round.ready.get_nowait()
+            except Empty:
+                break
+            if index in state["scores"]:
+                raise ValueError("Duplicate league game")
+            if stats:
+                if len(stats) != 1 or index >= TOTAL or self.round.jobs[index][-1] != "candidateNexto":
+                    raise ValueError("Unexpected league skill evidence")
+                state.setdefault("evidence", {})[index] = stats[0]
+            state["scores"][index] = score
+            count += 1
+        if len(state["scores"]) == self.limit:
+            # Join the last producer before extending a screen or advancing
+            # to another driver. All submitted matches must be accounted for.
+            self.future.result()
+            finished = True
+            state["done"] = self.limit == _summarize(state)[0]["total"]
+        if "activeSeconds" in state:
+            now = perf_counter()
+            state["activeSeconds"] += now-self.started
+            self.started = now
+        if finished:
+            self.future = self.round = None
+        if count:
+            self.pool.completed(False, min(count, self.pool.workers))
+        return bool(count)
 
     def close(self):
+        if self.round is not None:
+            self.round.stop.set()
         self.executor.shutdown(wait=True, cancel_futures=True)

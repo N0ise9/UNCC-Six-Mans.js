@@ -1,7 +1,8 @@
 """Regression tests for independent, resumable league assessments."""
+from concurrent.futures import Future
 from io import BytesIO
 from pathlib import Path
-from threading import Event
+from queue import Queue
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -37,6 +38,49 @@ def results(head=(1, 0), candidate=(0, 2), champion=(0, 2)):
 
 
 class Coverage(TestCase):
+    def test_scheduling_fast_path_preserves_inputs_and_trajectory_with_fixed_commands(self):
+        from arena import Controls
+        from match_free_play import Adapter, _rollout
+        from match_exchange import Exercise
+        from match_regulation import Regulation
+        from simulation import Simulation
+        candidate, champ = snapshots()
+        a, b = exam.driver(candidate), exam.driver(champ)
+        exercise = Exercise("kickoff", "regulation", "self", weights=b)
+        observed = []
+        original = Simulation.step_neural
+
+        class ShortClock(Regulation):
+            def advance(self, end, score):
+                super().advance(end, score)
+                if self.ticks >= 90:
+                    self.done = True
+
+        def action(driver, frame, *_args, **_kwargs):
+            # Every team gets the same fixed controls on both passes. Check
+            # each driver's last executed command, including brake pulses.
+            observed.append((frame, driver.previous))
+            tick = round(frame.time*15)
+            return Controls(throttle=1. if tick < 30 else -.4, boost=tick < 28,
+                            jump=tick in (26, 33)), None
+
+        def step(sim, *args, **kwargs):
+            result = original(sim, *args, **kwargs)
+            observed.append(tuple(sim.frame(i) for i in range(2)))
+            return result
+
+        with patch("match_free_play.Regulation", ShortClock), patch.object(Adapter, "step", action), \
+                patch.object(Simulation, "step_neural", step):
+            def run(fast):
+                observed.clear()
+                game = _rollout(Path("."), None, a, 1, 0, exercise, 8731, 300, False, False, 0,
+                                exam_interval=15, league=fast, score_only=fast)
+                *slices, final = game
+                self.assertEqual("finalStats" in final, not fast)
+                return observed.copy(), slices, final["regulation"], final["counts"]["decisions"]
+
+            self.assertEqual(run(False), run(True))
+
     def test_fresh_draws_and_fixed_size_chart_sample(self):
         state = results()
         plan = exam._plan(state["seed"], True)
@@ -189,82 +233,145 @@ class Coverage(TestCase):
 
 class Asynchronous(TestCase):
     def setUp(self):
-        self.pool = Mock(workers=4)
+        self.pool = Mock(workers=4, lanes=[None]*4, sizes={})
         self.runner = exam.Examiner(Path("."), self.pool)
-        self.addCleanup(self.runner.close)
+        self.queue = Queue()
+        self.requests = []
+        self.pool.submit_slice.side_effect = self.submit
+        self.addCleanup(self.release)
         self.candidate, self.champion = snapshots()
         self.state = exam.begin(self.candidate, self.champion, 42)
 
-    def test_nonblocking_only_finished_games_persist_and_different_worker_count_can_resume(self):
-        entered, release = Event(), Event()
-        def wave(fn, jobs):
-            entered.set()
-            if not release.wait(5):
-                raise TimeoutError
-            return [(i, (2, 1) if i == 1 else None) for _, _, i, *_ in jobs]
-        self.pool.wave.side_effect = wave
+    def submit(self, lane, function, job):
+        future = Future()
+        self.requests.append(future)
+        self.queue.put((lane, job, future))
+        return future
+
+    def release(self):
+        if self.runner.round:
+            self.runner.round.stop.set()
+        for future in self.requests:
+            if not future.done():
+                future.set_exception(RuntimeError("Test finished"))
+        self.runner.close()
+
+    def take(self):
+        return self.queue.get(timeout=5)
+
+    @staticmethod
+    def finish(job, score=None):
+        _, args, future = job
+        future.set_result((1000, (args[2], score)))
+
+    def test_fast_lane_advances_without_waiting_for_gpu_or_slow_lane(self):
         self.candidate["model"]["0.weight"].zero_()
-        try:
-            self.runner.schedule(self.state, 3)
-            self.assertTrue(entered.wait(3))
-            self.assertFalse(self.runner.poll(self.state))
-            self.runner.schedule(self.state, 3)
-            self.assertEqual(self.pool.wave.call_count, 1)
-        finally:
-            release.set()
-        self.assertTrue(self.runner.poll(self.state, wait=True))
-        self.assertEqual(exam.summary(self.state)["completed"], 1)
+        self.runner.schedule(self.state, 2)
+        slow, fast = self.take(), self.take()
+        self.assertTrue((fast[1][4].weights[0] == .125).all())
+        self.assertFalse(self.runner.poll(self.state))
+        self.finish(fast)
+        continuation = self.take()
+        self.assertEqual(continuation[:1], fast[:1])
+        self.assertEqual(continuation[1][1:4], fast[1][1:4])
+        self.assertEqual(continuation[1][-2:], (None, None))
+        self.finish(continuation, (2, 1))
+        subsequent = self.take()
+        self.assertEqual(subsequent[0], fast[0])
+        self.assertNotEqual(subsequent[1][2], fast[1][2])
+        self.assertTrue(self.runner.poll(self.state))
+        self.assertEqual(self.state["scores"], {fast[1][2]: (2, 1)})
+        self.assertIsNotNone(self.runner.future)
+        self.assertFalse(slow[2].done())
+        self.runner.round.stop.set()
+        self.finish(slow)
+        self.finish(subsequent)
+        self.runner.poll(self.state, wait=True)
         data = BytesIO()
         torch.save(self.state, data)
         data.seek(0)
         saved = torch.load(data, weights_only=True, map_location="cpu")
         self.assertTrue((saved["candidate"]["model"]["0.weight"] == .125).all())
-        self.assertEqual(saved["scores"], {1: (2, 1)})
-        self.pool.wave.side_effect = lambda fn, jobs: [(i, (1, 0) if i is not None else None)
-                                                      for _, _, i, *_ in jobs]
-        self.runner.schedule(saved, 2)
-        self.assertEqual(self.runner.indices, [0, 2])
+        self.assertGreater(saved["activeSeconds"], 0)
+        self.runner.schedule(saved, 3)
+        first = [self.take() for _ in range(3)]
+        self.assertNotIn(fast[1][2], [j[1][2] for j in first])
+        self.runner.round.stop.set()
+        for j in first:
+            self.finish(j, (1, 0))
         self.runner.poll(saved, wait=True)
-        while not saved["done"]:
-            self.runner.schedule(saved, 4)
-            self.runner.poll(saved, wait=True)
-        self.assertEqual(exam.summary(saved)["completed"], exam.CONFIRMED)
+        self.assertEqual(len(saved["scores"]), 4)
 
     def test_stable_lane_for_last_long_match_and_parked_match_reassignment(self):
-        self.state = results()
-        self.state["candidate"], self.state["champion"] = self.candidate, self.champion
-        self.state["done"] = False
-        self.state["scores"] = {i: v for i, v in self.state["scores"].items() if i < exam.TOTAL}
-        for i in (3, 5, 7):
-            del self.state["scores"][i]
-        self.pool.wave.side_effect = lambda fn, jobs: [(i, (1, 0) if i == 3 else None)
-                                                      for _, _, i, *_ in jobs]
-        self.runner.schedule(self.state, 3)
-        self.runner.poll(self.state, wait=True)
-        self.runner.schedule(self.state, 3)
-        self.assertEqual(self.runner.indices, [None, 5, 7])
-        self.runner.poll(self.state, wait=True)
-        self.runner.schedule(self.state, 1)
-        self.assertEqual(self.runner.indices, [5])
+        state = self.state
+        state["scores"] = {i:(0, 1) for i in range(exam.TOTAL) if i not in (3, 5, 7)}
+        self.runner.schedule(state, 3)
+        a, b, c = [self.take() for _ in range(3)]
+        self.finish(a, (1, 0))
+        self.finish(c)
+        again = self.take()
+        self.assertEqual(again[0], c[0])
+        self.assertEqual(again[1][2], c[1][2])
+        self.runner.schedule(state, 1)
+        self.finish(b, (1, 0))
+        self.finish(again)
+        moved = self.take()
+        self.assertEqual(moved[0], 0)
+        self.assertEqual(moved[1][2], c[1][2])
+        self.assertIsNotNone(moved[1][4])
+        self.finish(moved, (0, 1))
+        self.runner.future.result(timeout=3)
+        self.runner.poll(state)
+        self.assertTrue(state["done"])
+        self.assertEqual(exam.summary(state)["completed"], 72)
 
     def test_existing_screen_extends_then_resumes_only_unfinished_confirmation(self):
         state = self.state
+        state.pop("activeSeconds")  # Existing partially graded legacy exam.
         state["scores"] = {i: (1, 0) for i in range(exam.TOTAL-1)}
-        self.pool.wave.side_effect = lambda fn, jobs: [(i, (1, 0)) for _, _, i, *_ in jobs]
         self.runner.schedule(state, 4)
-        self.assertEqual(self.runner.indices, [71])
-        self.runner.poll(state, wait=True)
+        last = self.take()
+        self.assertEqual(last[1][2], 71)
+        self.finish(last, (1, 0))
+        self.runner.future.result(timeout=3)
+        self.runner.poll(state)
         self.assertFalse(state["done"])
         self.assertEqual(exam.summary(state)["phase"], "confirmation")
+        self.assertNotIn("activeSeconds", exam.summary(state))
         self.runner.schedule(state, 3)
-        self.assertEqual(self.runner.indices, [72, 73, 74])
+        first = [self.take() for _ in range(3)]
+        self.runner.round.stop.set()
+        for item in first:
+            self.assertGreaterEqual(item[1][2], 72)
+            self.finish(item, (1, 0))
         self.runner.poll(state, wait=True)
         saved = BytesIO()
         torch.save(state, saved)
         saved.seek(0)
         restored = torch.load(saved, weights_only=True, map_location="cpu")
         self.runner.schedule(restored, 2)
-        self.assertEqual(self.runner.indices, [75, 76])
-        self.runner.poll(restored, wait=True)
-        self.assertEqual(exam.summary(restored)["completed"], 77)
-        self.runner.poll(self.state, wait=True)
+        for _ in range(69):
+            pending = self.take()
+            self.assertNotIn(pending[1][2], state["scores"])
+            self.finish(pending, (1, 0))
+        self.runner.future.result(timeout=5)
+        self.runner.poll(restored)
+        self.assertEqual(exam.summary(restored)["completed"], exam.CONFIRMED)
+
+    def test_lost_process_replays_only_unfinished_starts(self):
+        from concurrent.futures.process import BrokenProcessPool
+        state = self.state
+        self.pool.restarts = 0
+        self.runner.schedule(state, 1)
+        first = self.take()
+        self.finish(first, (0, 1))
+        second = self.take()
+        second[2].set_exception(BrokenProcessPool("interrupted"))
+        retry = self.take()
+        self.assertEqual(retry[1][2], second[1][2])
+        self.assertIsNotNone(retry[1][4])
+        self.runner.round.stop.set()
+        self.finish(retry, (2, 1))
+        self.runner.poll(state, wait=True)
+        self.assertEqual(sorted(state["scores"]), sorted((first[1][2], second[1][2])))
+        self.assertEqual(self.pool.restarts, 1)

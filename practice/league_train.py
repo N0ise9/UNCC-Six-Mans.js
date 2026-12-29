@@ -322,7 +322,9 @@ class Training:
 
     def poll(self, wait=False):
         import league_exam
-        if self.test is not None and self.examiner.poll(self.test, wait=wait):
+        if self.test is None:
+            return
+        if self.examiner.poll(self.test, wait=wait):
             result = league_exam.summary(self.test)
             if self.test["done"]:
                 self.finish_exam(result)
@@ -333,6 +335,8 @@ class Training:
                     # Preserve the completed screen before dispatching the
                     # independent second round, even on a non-save wave.
                     self.checkpoint()
+        elif "activeSeconds" in self.test and self.report["exam"] is not None:
+            self.report["exam"]["activeSeconds"] = int(self.test["activeSeconds"])
 
     def advance(self):
         import league_exam
@@ -345,7 +349,7 @@ class Training:
             r["comparisons"] = r.get("comparisons", 0)+1
             r["exam"] = league_exam.summary(self.test)
             self.checkpoint()
-        if self.test is not None and self.examiner.future is None:
+        if self.test is not None:
             r["workers"] = available_workers(self.pool, _lan_playing(self.home))
             self.examiner.schedule(self.test, r["workers"])
         mode = 1+r["waves"] % 3

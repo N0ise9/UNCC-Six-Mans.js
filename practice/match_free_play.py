@@ -199,7 +199,7 @@ def exam(home, foundation, weights, size, side, rival, seed, interval=180):
 
 
 def _rollout(home, foundation, weights, size, side, start, seed, seconds, training, kickoff_test, window,
-             *, exam_interval=0, contest=None):
+             *, exam_interval=0, contest=None, league=False, score_only=False):
     ticks = round(seconds*MOTOR_HZ)
     if side not in (0, 1) or ticks < 1:
         raise ValueError("A match needs a valid team and at least one decision")
@@ -233,6 +233,11 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             raise ValueError("Invalid independent training field")
         start = exercise.start
         restored = not isinstance(start, str)
+    if league and not (direct and not training and not window and exam_interval and clock
+                       and foundation is None and exercise.rival in ("Nexto", "self")):
+        raise ValueError("Fast feedback requires an autonomous league exam")
+    if score_only and not league:
+        raise ValueError("Score-only evaluation requires a league exam")
     if not restored and start not in STARTS and (not training or start not in FINISHES + match_creation.STARTS):
         raise ValueError("Invalid opening for direct play")
     sim = Simulation(seed, size, reference=not training, stable_pickups=not training)
@@ -501,7 +506,12 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             issued = tuple(commands)
             lost = counts["giveaways"]
         try:
-            goal = sim.step_neural(*commands, refine=refine)
+            if league and not clock.live_zero:
+                # The only mid-window decision is at tick 4. At zero the
+                # ball can end the game at any tick, so keep full feedback.
+                goal = sim.step_neural(*commands, refine=refine, midpoint_only=True)
+            else:
+                goal = sim.step_neural(*commands, refine=refine)
         except BallDown:
             goal = False
         after = [sim.frame(i) for i in range(2*size)]
@@ -514,6 +524,18 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             paused_ticks += 1
         finished = clock.done if clock else tick == ticks-1 or bool((retry or contest) and goal)
         restart = clock.restart if clock else goal
+        if score_only:
+            # No score-only worker supplies rewards, demonstrations or
+            # skill records. Carry the actual inputs across the boundary,
+            # including fractional brake pulses, on both teams.
+            for i, slot in enumerate(slots):
+                drivers[i].executed(Controls(*_values(sim._cars[slot].get_controls())))
+                if self_play:
+                    rivals[i].executed(Controls(*_values(sim._cars[2*i+1-side].get_controls())))
+            if finished:
+                break
+            fresh = restart
+            continue
         if direct:
             # A short rehearsal is never a match win. Every real goal counts,
             # including the last goal of regulation and the overtime winner.
@@ -634,7 +656,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         result["bootstrap"] = labels
     if window:
         result = chunk(True)
-    if window or exam_interval:
+    if window or exam_interval and not score_only:
         # Use cumulative team counters, not the final training window's delta.
         keys = ("openTouches", "shots", "saves", "pressureWins", "ownGoalTouches")
         if direct:

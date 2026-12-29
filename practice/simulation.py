@@ -348,7 +348,7 @@ class Simulation:
                                       rot_mat=rs.Angle(yaw=yaw).as_rot_mat(),
                                       boost=uniform(10, 90)))
 
-    def _observe(self, touches=None, *, contacts_only=False, with_flips=False):
+    def _observe(self, touches=None, *, contacts_only=False, with_flips=False, brake_states=None):
         arena = self._arena
         tick = arena.tick_count
         if touches is None:
@@ -357,6 +357,8 @@ class Simulation:
         flips = [] if with_flips else None
         for i, car in enumerate(self._cars):
             state = car.get_state()
+            if brake_states is not None:
+                brake_states[i] = state
             if not contacts_only:
                 # Native IDs of the selected bodies vary between arenas.
                 observed.append(_observe(car, state, i + 1 if self.stable_pickups else None))
@@ -428,20 +430,31 @@ class Simulation:
         self._observe()
         return any(self._frames[0].scores)
 
-    def _brake_releases(self, controls, window):
+    def _brake_releases(self, controls, window, states=None):
         """Accumulate fractional requests independently for each opted-in car."""
         releases = {}
         for slot in self.brake_slots:
-            car, action = self.frame(slot).me, controls[slot]
-            if not car.grounded or car.demolished or action.boost or action.jump or action.handbrake:
-                self._brake_remainder.pop(slot, None)
-                continue
+            action = controls[slot]
             pedal = action.throttle
-            if not 0 < abs(pedal) < 1:
+            if action.boost or action.jump or action.handbrake or not 0 < abs(pedal) < 1:
                 self._brake_remainder.pop(slot, None)
                 continue
-            forward = ((car.vel[0]*cos(car.yaw) + car.vel[1]*sin(car.yaw))*cos(car.pitch)
-                       + car.vel[2]*sin(car.pitch))
+            if states is None:
+                car = self.frame(slot).me
+                if not car.grounded or car.demolished:
+                    self._brake_remainder.pop(slot, None)
+                    continue
+                velocity, angle = car.vel, car
+            else:
+                # Same angle conversion and arithmetic as the full frame,
+                # including at the 25 uu/s brake-to-reverse boundary.
+                state = states[slot]
+                if not state.is_on_ground or state.is_demoed:
+                    self._brake_remainder.pop(slot, None)
+                    continue
+                velocity, angle = state.vel.as_tuple(), state.rot_mat.as_angle()
+            forward = ((velocity[0]*cos(angle.yaw) + velocity[1]*sin(angle.yaw))*cos(angle.pitch)
+                       + velocity[2]*sin(angle.pitch))
             if not _fractional_brake(pedal, forward):
                 self._brake_remainder.pop(slot, None)
                 continue
@@ -460,20 +473,27 @@ class Simulation:
                 releases.setdefault(ticks, []).append(slot)
         return releases
 
-    def step_neural(self, *controls: Controls, recovery=None, reset_contact=None, refine=None) -> bool:
+    def step_neural(self, *controls: Controls, recovery=None, reset_contact=None, refine=None,
+                    midpoint_only=False) -> bool:
         """Advance one 15 Hz window, stopping at the first goal.
 
         By default hold the inputs for four 60 Hz steps. With feedback,
         tick zero uses the supplied commands. Before ticks 1 through 7,
         refine(tick, frames) returns all cars' commands from fresh physics.
+        In midpoint-only evaluation, call refine only before tick 4. Keep
+        all eight contact, goal and fractional-brake checks. Callers needing
+        exact ball-down timing must use full feedback instead.
         Touches accumulate for the whole window in either case.
         """
+        if midpoint_only and (refine is None or recovery is not None or reset_contact is not None):
+            raise ValueError("Midpoint feedback requires an isolated control callback")
         self._apply(controls)
         arena = self._arena
         touches = [False] * len(self._cars)
         self.brake_requests = [0] * len(self._cars)
         self.brake_ticks = [0] * len(self._cars)
         stride = 2 if refine is None else 1
+        brake_states = [None] * len(self._cars) if midpoint_only else None
         releases = self._brake_releases(controls, 8) if refine is None else {}
         if reset_contact is not None:
             prior = self._cars[0].get_state()
@@ -481,11 +501,14 @@ class Simulation:
         for start in range(0, 8, stride):
             if refine is not None:
                 if start:
-                    controls = refine(start, self._frames)
+                    if not midpoint_only or start == 4:
+                        controls = refine(start, self._frames)
+                    # Restore the requested pedal after any single-tick pulse.
                     self._apply(controls)
                 # A new pedal request can arrive on any tick. Use the
                 # latest direction of travel even after crossing zero.
-                releases = self._brake_releases(controls, 1)
+                states = brake_states if start not in (0, 4) else None
+                releases = self._brake_releases(controls, 1, states)
             if recovery is None and reset_contact is None and not releases:
                 arena.step(stride)
             else:
@@ -510,6 +533,9 @@ class Simulation:
                         recovery.recovery_tick(_observe(learner, state), controls[0], any(state.wheels_with_contact))
             if start + stride == 8 or arena.blue_score != self._scores[0] or arena.orange_score != self._scores[1]:
                 break
-            self._observe(touches, contacts_only=refine is None, with_flips=refine is not None)
+            if midpoint_only and start != 3:
+                self._observe(touches, contacts_only=True, brake_states=brake_states)
+            else:
+                self._observe(touches, contacts_only=refine is None, with_flips=refine is not None)
         self._observe(touches)
         return any(self._frames[0].scores)

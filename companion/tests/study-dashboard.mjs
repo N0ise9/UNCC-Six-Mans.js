@@ -1611,7 +1611,8 @@ async function verify(firstVisit, skills) {
       byId("leagueBreakdown").children.length===3&&
       byId("leagueHistory").children.length===1&&byId("leagueHistory").textContent.includes("regressed")&&
       byId("leagueCheck").textContent.includes("Candidate vs Nexto")&&
-      byId("leagueCheck").textContent.includes("30 / 72"),"Wrong opponent, totals, decision or check");
+      byId("leagueCheck").textContent.includes("30 / 72")&&!byId("leagueCheck").textContent.includes("Active time"),
+      "Wrong opponent, totals, decision, timing or check");
     layout();
     byId("leagueModes").children[3].click();
     check(byId("leagueBreakdown").children.length===1&&byId("leagueBreakdown").textContent.includes("3v3")&&
@@ -1629,7 +1630,8 @@ async function verify(firstVisit, skills) {
         recent:8,retained:2,distinct:9,selected:"specialist",capacity:6,updates:[21,33]},
       skillRecords:{1:{control:{update:10,value:62.8,games:8}},2:{},3:{
         defense:{update:21,value:5.25,games:8},kickoffs:{update:33,value:50,games:8}}},
-      exam:{...exam,phase:"confirmation",total:144,completed:89,championUpdate:11,
+      lastExam:{...prior,activeSeconds:204.5},examHistory:[{...prior,activeSeconds:204.5}],
+      exam:{...exam,phase:"confirmation",total:144,completed:89,championUpdate:11,activeSeconds:391.9,
         initial:point(52,11,4),headToHead:{...vs,games:30,wins:18,draws:6,losses:6,goalsFor:39,goalsAgainst:24},
         modes:Object.fromEntries([1,2,3].map(m=>[m,{...pairings,headToHead:{...vs,wins:6,losses:2,goalsFor:13,goalsAgainst:8}}]))}});
     Object.assign(window.competitiveLesson,{precision:true,fineDecisions:567,exploration:.32,anchorWeight:.002,
@@ -1652,6 +1654,8 @@ async function verify(firstVisit, skills) {
       "Allocation changes and practice measurements missing");
     check(visible("leagueStrength")&&visible("leaguePromotionRules")&&
       byId("leagueCheckHelp").textContent.includes("Confirmation round")&&
+      byId("leagueCheck").textContent.includes("Active time 6m 31s")&&
+      byId("leagueHistory").textContent.includes("Active time 3m 24s")&&
       byId("leagueCheck").textContent.includes("17 / 72 extra games")&&
       byId("leagueCheck").textContent.includes("Confirmation · 2 / 16 games · 2–0–0 W–D–L · +4")&&
       byId("leagueCheck").textContent.includes("Both rounds · 3v3")&&
@@ -1724,7 +1728,8 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(()=>!byId("competitiveStart").disabled&&byId("competitiveStart").textContent.includes("Resume league")&&
-      byId("leagueCheckStatus").textContent.includes("retained"),"Paused league lost its saved state");
+      byId("leagueCheckStatus").textContent.includes("retained")&&
+      byId("leagueCheck").textContent.includes("Active time 3m 24s"),"Paused league lost its saved state or active time");
     check(byId("leagueBreakdown").children.length===1&&byId("leagueModes").children[3].getAttribute("aria-pressed")==="true"&&
       !byId("leagueMetrics").textContent.includes("simulated min/s"),"League filter lost or stale throughput reported");
     layout();

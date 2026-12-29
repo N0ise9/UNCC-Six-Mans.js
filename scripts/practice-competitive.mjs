@@ -106,6 +106,7 @@ function evaluation(row, updates, showRounds = false) {
       candidateUpdate > updates || championUpdate > candidateUpdate || completed > total || !total ||
       ![null, true, false].includes(promote) || (promote !== null && completed !== total)) return null;
   const summary = { candidateUpdate, championUpdate, completed, total, promote };
+  if (Number.isFinite(row.activeSeconds) && row.activeSeconds >= 0) summary.activeSeconds = row.activeSeconds;
   if ((row.phase === "screen" && total === 72) ||
       (row.phase === "confirmation" && total === 144 && completed >= 72)) summary.phase = row.phase;
   if (label(reason)) summary.reason = reason;

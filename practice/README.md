@@ -61,13 +61,17 @@ The dashboard explains how each measurement is estimated. Acceleration during bo
 
 **Practice results** shows completed games by opponent and mode. A game can span many learner updates. Use **Champion checks** to assess progress against fixed opponents. Update 0 is the original Stage 7 autonomous driver. A compatible former Competitive Academy candidate can appear as a historical opponent.
 
-The first check requires 120 accepted updates and a finished game in each mode. Later candidates are at least 240 updates apart. While GPU training continues, CPU workers run full RocketSim games with both drivers frozen and exploration off. The initial round plays four starts on both colors in each mode. A candidate qualifies for confirmation with two more wins than losses against the champion, one more win with a positive goal difference, or an even record with at least four more goals than the champion.
+The first check requires 120 accepted updates and a finished game in each mode. Later candidates are at least 240 accepted updates apart, so the next check may start after a waiting period. While GPU training continues, CPU workers run full RocketSim games with both drivers frozen and exploration off. The initial round plays four starts on both colors in each mode. A candidate qualifies for confirmation with two more wins than losses against the champion, one more win with a positive goal difference, or an even record with at least four more goals than the champion.
 
 | Pairing | Initial games | Additional games for confirmation |
 | --- | ---: | ---: |
 | Candidate against champion | 24 | 48 |
 | Candidate against Nexto | 24 | 12 |
 | Champion against Nexto | 24 | 12 |
+
+Each CPU worker advances its own game independently of the GPU update clock. Longer matchups start first, and workers take another game as soon as they finish. Progress can arrive out of order. Each worker keeps its frozen drivers and match in memory between ten-second slices. During LAN play the trainer lowers the worker limit. Pausing waits for the current slice. When training resumes, completed scores still count and unfinished games restart from the original draw.
+
+Physics still runs at 120 Hz. The evaluator builds detailed car frames for the main decision and the four-tick correction, with full feedback at zero seconds for the exact ground contact. All candidate games used for skill records keep full event accounting. Other checks skip unused reward calculations. The dashboard shows active time for assessments started with this version. It excludes time spent paused.
 
 Only the tested snapshot can replace the champion. Confirmation uses fresh starts and counts each mirrored pair once. To promote, the candidate needs at least four more wins than losses in the 48 fresh head-to-head games, positive goal differences in confirmation and overall, and consistent wins across fresh starts. The one-sided sign test requires at least six non-tied pairs and a tail probability at most 0.10. A mode with at least two more losses than wins in the initial eight direct games and at least four more losses in the next sixteen blocks promotion.
 
