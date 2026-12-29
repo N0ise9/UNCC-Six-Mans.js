@@ -1558,49 +1558,17 @@ async function verify(firstVisit, skills) {
       byId("aiStop").textContent === "Stop match training" && !byId("aiStop").disabled, "Academy archive changed the active trainer");
     const priorMatch = window.matchLesson;
     window.matchLesson = { ...priorMatch, phase: "paused", stage: 7, active: false };
-    const results = { total: 120, passed: 54, modes: { "1": {total:40,passed:30}, "2": {total:40,passed:20}, "3": {total:40,passed:4} },
-      checks: { "Contest the opening within 150 ms": 108, "Gain an advantage 1.2 s after contact or score earlier": 54 } };
     window.competitiveLesson = {
-      phase: "learning", running: true, active: "kickoff", updatedAt: new Date().toISOString(),
-      mechanical: { checked: 11, failed: ["ground"], total: 84 }, certificates: 84,
-      gpuPractice: { enabled: true, fields: 128, starts: 384, decisions: 800, updates: 8, seconds: 5.5, mode: 3 },
-      workers: 12, device: "NVIDIA GeForce RTX 5070 Ti", parentGeneration: 123, attempts: 120, updates: 10,
-      skills: ["kickoff", "defense", "challenge", "boost", "dribble", "shooting", "aerial", "passing"].map(area => ({
-        area, name: area === "kickoff" ? "Kickoffs" : area, tier: 2, requiredRate: .60, windowSize: 120, delayMs: 333,
-        focusMode: area === "kickoff" ? 3 : null,
-        attempts: 120, recent: results, placement: {...results,tier:2,needed:120,requiredRate:.6,qualified:false},
-        exam: null, retention: null, qualified: false,
-      })),
+      phase:"learning", running:true, enabled:true, league:true, updatedAt:new Date().toISOString(),
+      parentGeneration:123, updates:44, championUpdate:0, fields:120,
     };
     window.fastRevision++;
     byId("refresh").click();
-    await until(() => visible("competitiveView") && byId("aiStop").textContent.includes("competitive"),
-      "Active Competitive Academy missing from archive");
+    await until(()=>visible("competitiveView")&&byId("competitiveView").textContent.includes("Live"),
+      "Active league missing from archive");
     byId("competitiveView").click();
-    const contested = byId("competitiveChecks");
-    check(visible("competitivePanel") && !visible("academy") && !visible("matchPanel") && !visible("roadmap") &&
-      !visible("aiControls") && !byId("competitiveStop").disabled && byId("competitiveStart").disabled &&
-      byId("competitiveFocus").textContent.includes("333 ms") && byId("competitiveSkills").children.length === 8 &&
-      contested.textContent.includes("45%") && contested.textContent.includes("3v310%") && contested.textContent.includes("Retry") &&
-      contested.textContent.indexOf("Gain an advantage") < contested.textContent.indexOf("Contest the opening") &&
-      byId("competitiveNotes").textContent.includes("ground"), "Competitive outcomes, delay or weak criteria missing");
-    check(visible("competitiveGPU") && byId("competitiveGPUState").textContent.includes("3v3") &&
-      byId("competitiveGPUTotals").textContent.includes("384 starts") && byId("competitiveMetrics").textContent.includes("120") &&
-      byId("competitiveSkills").textContent.includes("3v3 focus") && byId("competitiveMode").textContent.includes("reserved for 3v3"),
-      "GPU volume mixed with tier tests or weak mode missing");
-    window.competitiveLesson = { ...window.competitiveLesson, phase:"placement", assessing:"kickoff",
-      testingUpdate:6, gpuPractice:{...window.competitiveLesson.gpuPractice, continuous:true,
-        startsPerSecond:212.3, moveUpdates:8, duringTests:4} };
-    window.fastRevision++;
-    byId("refresh").click();
-    await until(() => byId("competitiveGPUHelp").textContent.includes("update 6") &&
-      byId("competitiveGPUHelp").textContent.includes("update 10") &&
-      byId("competitiveGPUTotals").textContent.includes("4 updates during tests") &&
-      byId("competitiveMetrics").textContent.includes("starts/s"), "Live and frozen GPU progress not distinguished");
-    check(!contested.textContent.includes("Practice"), "Stale CPU practice rate republished as GPU training");
-    layout();
-    byId("competitiveSkills").children[1].click();
-    check(!visible("competitiveMode"), "Inactive skill inherited an unrelated focus");
+    check(!visible("aiControls")&&!visible("matchPanel")&&!visible("academy")&&visible("leagueReport")&&
+      !byId("competitiveStop").disabled&&byId("competitiveStart").disabled,"Training panels overlap");
     const originalFetch = window.fetch, originalEndpoint = window.endpoint, competitiveCalls = [];
     window.endpoint = { port: 44444, token: "aa111111-2222-4333-8444-555555555555" };
     window.fetch = async (url, options) => {
@@ -1613,10 +1581,7 @@ async function verify(firstVisit, skills) {
     };
     byId("competitiveStop").click();
     await until(() => !byId("competitiveStart").disabled && byId("competitiveStop").disabled &&
-      byId("competitiveDetail").textContent.includes("defense"), "Paused competition discarded selected skill");
-    check(!visible("competitiveGPU"), "Outdated GPU metrics survived a refresh");
-    byId("competitiveFollow").click();
-    check(byId("competitiveDetail").textContent.includes("Kickoffs"), "Could not resume following current skill");
+      byId("competitiveStart").textContent.includes("Resume league"), "Paused league did not save");
     byId("competitiveStart").click();
     await until(() => byId("competitiveStart").disabled && !byId("competitiveStop").disabled,
       "Competitive start did not refresh with automatic updates off");
@@ -1626,8 +1591,53 @@ async function verify(firstVisit, skills) {
       options.redirect === "error" && !options.body), "Wrong competitive control route or capability");
     window.fetch = originalFetch;
     window.endpoint = originalEndpoint;
+    const vs={games:10,wins:3,draws:2,losses:5,goalsFor:18,goalsAgainst:23,touchesFor:32,touchesAgainst:52,overtimes:2};
+    const group={self:{games:20,draws:0,goals:58,touches:80,overtimes:1},champion:vs,nexto:vs,history:vs};
+    const pairings={headToHead:vs,candidateNexto:vs,championNexto:vs};
+    const exam={...pairings,candidateUpdate:52,championUpdate:0,promote:null,completed:30,total:72};
+    const prior={...exam,candidateUpdate:21,completed:72,promote:false,reason:"Champion retained. A mode regressed."};
+    window.competitiveLesson={
+      league:true, enabled:true, running:true, phase:"learning", updates:68, championUpdate:0, promotions:0,
+      fields:120, mode:2, fieldSeconds:9000, fieldSecondsPerSecond:124.1, decisions:1246, moveUpdates:54,
+      parentGeneration:123, updatedAt:new Date().toISOString(), modes:{1:group,2:group,3:group},
+      lastExam:prior, exam, examHistory:[prior],
+    };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>visible("leagueReport")&&byId("leagueMetrics").textContent.includes("68")&&
+      byId("leagueCheckStatus").textContent.includes("52"),"League report missing learner or frozen check");
+    check(!byId("competitiveReport")&&byId("matchPageTitle").textContent==="Autonomous League"&&
+      byId("leagueMetrics").textContent.includes("150")&&byId("leagueMetrics").textContent.includes("simulated min/s")&&
+      byId("leagueBreakdown").children.length===3&&
+      byId("leagueHistory").children.length===1&&byId("leagueHistory").textContent.includes("regressed")&&
+      byId("leagueCheck").textContent.includes("Candidate vs Nexto")&&
+      byId("leagueCheck").textContent.includes("30 / 72"),"Wrong opponent, totals, decision or check");
+    layout();
+    byId("leagueModes").children[3].click();
+    check(byId("leagueBreakdown").children.length===1&&byId("leagueBreakdown").textContent.includes("3v3")&&
+      byId("leagueBreakdown").textContent.includes("32–52"),"League filter lost touch results");
+    await leagueBrain();
+    byId("competitiveView").click();
+    window.competitiveLesson={...window.competitiveLesson,phase:"paused",paused:true,running:false,exam:null};
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>!byId("competitiveStart").disabled&&byId("competitiveStart").textContent.includes("Resume league")&&
+      byId("leagueCheckStatus").textContent.includes("retained"),"Paused league lost its saved state");
+    check(byId("leagueBreakdown").children.length===1&&byId("leagueModes").children[3].getAttribute("aria-pressed")==="true"&&
+      !byId("leagueMetrics").textContent.includes("simulated min/s"),"League filter lost or stale throughput reported");
+    layout();
+    window.endpoint = { port: 44444, token: "aa111111-2222-4333-8444-555555555555" };
+    window.fetch = async () => ({ ok:true, json:()=>({ championUpdate:0, controlMode:"champion", host:true,
+      blue:"norm", orange:"norm", bots:[], generations:[] }) });
     byId("matchView").click();
-    check(visible("matchHeading") && !visible("academyHeading") && visible("matchPanel"), "Could not return to match training");
+    await until(()=>visible("lanControlMode")&&byId("lanControlMode").value==="champion"&&!byId("lanScan").disabled,
+      "League LAN view did not open champion controls");
+    window.fetch = originalFetch;
+    window.endpoint = originalEndpoint;
+    check(visible("matchHeading")&&visible("matchPlay")&&!visible("matchArchive")&&!visible("aiControls")&&
+      !visible("competitivePanel")&&!byId("updated").textContent&&byId("matchView").textContent.includes("LAN"),
+      "League LAN view includes old training");
+    layout();
     window.matchLesson = priorMatch;
     delete window.competitiveLesson;
     const candidate = { ...scrimmages, games: 8, wins: 2, draws: 3, losses: 3, kickoffShots: 1,
@@ -1926,6 +1936,53 @@ async function verify(firstVisit, skills) {
     await playControls();
     await spectatorTeams();
   }
+  async function leagueBrain() {
+    const fetch = window.fetch, endpoint = window.endpoint;
+    window.endpoint = { port: 44444, token: "aa111111-2222-4333-8444-555555555555" };
+    const frame = {
+      tick: 1, clock: 240, score: [0, 0], inputs: Array(882).fill(0), h1: Array(96).fill(0), h2: Array(96).fill(0),
+      action: [.2, .4, 0, 0, 0, 1, 0, 1], policy: [.2, .3, 0, 0, 0, .8, .1, .9], value: .123, reward: -.04,
+      ball: [500, 0, 100, 0, 0, 0], cars: [[0, 0, -200, 17, 1.5, 0], [1, 20, 300, 17, -1.5, 0]],
+      path: [[500, 0, 100]], read: [20, 1800, .5, 1, 0, 0, 0],
+    };
+    const training = { version:1, generation: 123, mode: 1, driver: "autonomous", side: 0,
+      source: "training", rival: "Nexto", frames: [frame] };
+    let reads = 0;
+    window.fetch = async url => {
+      const sample = url.endsWith("/brain/training") ? training :
+        { ...training, source: "lan", rival: "LAN", frames: [{ ...frame, reward: null }] };
+      reads++;
+      return { ok: true, json: () => ({ sample: { ...sample, updated: Date.now() } }) };
+    };
+    byId("brainView").click();
+    await until(() => reads && byId("brainStatus").textContent.includes("Waiting for league"), "League feed not requested");
+    await pause(100);
+    check(!visible("brainScene") && byId("brainHelp").textContent.includes("Nexto"),
+      "Archived non-league trace appeared during league training");
+    training.leagueUpdate = 0;
+    byId("refresh").click();
+    await until(() => visible("brainScene") && byId("brainGeneration").textContent === "League update 0",
+      "League baseline was shown as a legacy generation");
+    check(byId("brainRival").textContent.includes("vs Nexto") && byId("brainValue").textContent === "+0.123" &&
+      byId("brainReward").textContent === "-0.0400" && byId("brainRewardLabel").textContent === "Team reward" &&
+      byId("brainRewardNote").textContent.includes("immediate") && !byId("brainHelp").textContent.includes("learner"),
+      "Wrong league driver, opponent or reward timing");
+    layout();
+    training.leagueUpdate = 68;
+    training.generation = 191;
+    byId("refresh").click();
+    await until(() => byId("brainGeneration").textContent === "League update 68", "Brain missed the newer GPU trace");
+    byId("brainLan").click();
+    await until(() => visible("brainScene") && byId("brainRival").textContent.includes("on LAN"), "League blocked LAN traces");
+    check(!visible("brainRewardBox") && !byId("brainGeneration").textContent.includes("League") &&
+      !byId("brainHelp").textContent.includes("learner"), "LAN inherited league or legacy learner details");
+    delete training.leagueUpdate;
+    byId("brainTraining").click();
+    await until(() => byId("brainStatus").textContent.includes("Waiting for league"), "LAN trace survived source switch");
+    check(!visible("brainScene"), "Stale training data reused after LAN");
+    window.fetch = fetch;
+    window.endpoint = endpoint;
+  }
   async function spectatorTeams() {
     const teams = byId("matchTeams"), scan = byId("lanScan"), save = byId("lanSave");
     const blue = byId("lanBlueBot"), orange = byId("lanOrangeBot");
@@ -1937,7 +1994,7 @@ async function verify(firstVisit, skills) {
     window.fetch = async (url, options) => {
       const route = new URL(url).pathname;
       calls.push(route);
-      if (route.startsWith("/lan/save/")) [, , , replies.blue, replies.orange] = route.split("/");
+      if (route.startsWith("/lan/save/")) [, , , replies.blue, replies.orange, replies.controlMode] = route.split("/");
       return { ok: true, json: () => structuredClone(replies) };
     };
     check(!teams.open && !visible("lan") && visible("matchPlayStart"), "Spectator controls displaced play");
@@ -1975,6 +2032,33 @@ async function verify(firstVisit, skills) {
     byId("lanReset").click();
     check(blue.value === "norm" && orange.value === "norm" && byId("lanBlueInfo").textContent.includes("Waiting for a Phase 2 model") &&
       !byId("aiStop").disabled && !byId("matchPlayStop").disabled, "Missing readiness warning or independent controls");
+    const driver = byId("lanControlMode");
+    Object.assign(replies, { normAvailable: true, championUpdate: 0 });
+    scan.click();
+    await until(() => !scan.disabled && driver.value === "champion", "Did not default to the league champion");
+    check(!driver.disabled && driver.selectedOptions[0].textContent === "Latest league champion #0",
+      "Baseline champion did not appear in the picker");
+    change("lanControlMode", "learner");
+    save.click();
+    await until(() => !scan.disabled, "Could not save the legacy driver");
+    check(calls.at(-1) === "/lan/save/norm/norm/learner" && driver.value === "learner" &&
+      byId("lanSaved").textContent.includes("Legacy match learner"), "Explicit legacy driver was replaced");
+    replies.championUpdate = 21;
+    scan.click();
+    await until(() => !scan.disabled, "Could not refresh the champion");
+    check(driver.value === "learner", "Promotion changed the selected legacy driver");
+    byId("lanReset").click();
+    check(driver.value === "champion" && driver.selectedOptions[0].textContent.endsWith("#21") && !save.disabled,
+      "Reset did not pick the newest champion");
+    save.click();
+    await until(() => !scan.disabled, "Could not save the champion");
+    check(calls.at(-1) === "/lan/save/norm/norm/champion" && byId("lanSaved").textContent.includes("champion #21"),
+      "Wrong driver saved after reset");
+    window.matchLesson = { ...window.matchLesson, play: { phase: "playing", generation: 100, controlMode: "champion", controlUpdates: 0 } };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("matchPlayState").textContent === "Playing · League champion #0",
+      "Live play confused the loaded champion with the next champion or a legacy generation");
     layout();
     teams.querySelector("summary").click();
     await until(() => !visible("lan"), "LAN picker never closed");

@@ -60,7 +60,7 @@ export function competitiveCommands(folder, status, launch = launchTraining) {
       return { state: c?.running ? "stopping" : "stopped" };
     }
     if (action !== "start" || !c || !completedAcademy(ai.academy) || !ai.match ||
-        (!c.parentGeneration && ai.match.stage !== 7) || ["complete", "review"].includes(c.phase) ||
+        (!c.parentGeneration && ai.match.stage !== 7) ||
         ai.watching || ai.stopping || c.stopping) throw Error("Competitive training unavailable.");
     if (!c.running) await launch("--competitive-only");
     const next = status();
@@ -77,7 +77,7 @@ export function parseLanRoute(url) {
   if (!url.startsWith("/lan/save/")) return null;
   const choices = url.slice("/lan/save/".length).split("/");
   if (choices.length !== 2 && !(choices.length === 3 &&
-      ["learner", "protected", "standard"].includes(choices[2]))) return null;
+      ["champion", "learner", "protected", "standard"].includes(choices[2]))) return null;
   return choices.slice(0, 2).every(id => lanChoice.test(id)) ? ["save", ...choices] : null;
 }
 

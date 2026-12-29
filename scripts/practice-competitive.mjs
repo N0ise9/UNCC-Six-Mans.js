@@ -1,111 +1,95 @@
 // Project only the local, aggregate outcomes. Internal errors, paths, model
 // files, process ids and per-attempt training data stay off the dashboard.
-import { watchSkills } from "./practice-skills.mjs";
-
-const original = new Set(["driving", ...watchSkills]);
-const areas = new Set(["kickoff", "defense", "challenge", "boost", "dribble", "shooting", "aerial", "passing"]);
 const runningPhases = ["starting", "learning", "placement", "exam", "retention"];
 const count = n => Number.isSafeInteger(n) && n >= 0;
-const rate = n => Number.isFinite(n) && n > 0 && n <= 1;
 const record = value => !!value && typeof value === "object" && !Array.isArray(value);
 const label = text => typeof text === "string" && text.length <= 140 &&
   /^[\p{L}\p{N}][\p{L}\p{N}(),. %°'’+·×<>=≤≥:/&!?–—_-]*$/u.test(text) &&
   !text.replace(/(?<=\d)\/(?=\d)|uu\/s/gi, "").includes("/");
 
-function sample(row, exam = false) {
+const opponents = ["self", "champion", "nexto", "history"];
+const pairings = ["headToHead", "candidateNexto", "championNexto"];
+const modes = ["1", "2", "3"];
+
+function result(row, self = false, practice = false) {
   if (!record(row)) return null;
-  const { passed, total, requiredRate, needed, qualified } = row;
-  if (!count(total) || !count(passed) || passed > total || !record(row.checks) || !record(row.modes)) return null;
-  const entries = Object.entries(row.checks);
-  if (entries.length > 24 || !entries.every(([key, n]) => label(key) && count(n) && n <= total)) return null;
-  const modes = {};
-  let attempts = 0, successes = 0;
-  for (const [key, group] of Object.entries(row.modes)) {
-    if (!["1", "2", "3"].includes(key) || !count(group?.total) || !count(group.passed) ||
-        group.passed > group.total) return null;
-    modes[key] = { passed: group.passed, total: group.total };
-    attempts += group.total;
-    successes += group.passed;
+  const fields = self ? ["games", "draws", "goals", "touches"] :
+    ["games", "draws", "wins", "losses", "goalsFor", "goalsAgainst"];
+  if (practice) {
+    fields.push("overtimes");
+    if (!self) fields.push("touchesFor", "touchesAgainst");
   }
-  if (attempts !== total || successes !== passed) return null;
-  const result = { passed, total, modes, checks: Object.fromEntries(entries) };
-  if (exam) {
-    if (!count(needed) || !needed || needed < total || !rate(requiredRate) ||
-        ![null, true, false].includes(qualified) || (qualified && (total < needed || passed < requiredRate * total))) return null;
-    Object.assign(result, { requiredRate, needed, qualified });
-    if (count(row.tier) && row.tier >= 1 && row.tier <= 7) result.tier = row.tier;
-    if (count(row.update)) result.update = row.update;
-  }
-  return result;
+  if (!fields.every(k => count(row[k])) || row.draws > row.games ||
+      (!self && row.wins + row.losses + row.draws !== row.games)) return null;
+  return Object.fromEntries(fields.map(k => [k, row[k]]));
 }
 
-function skill(row) {
-  if (!record(row)) return null;
-  const { area, name, tier, delayMs, qualified, attempts, passed, requiredRate, windowSize } = row;
-  if (!areas.has(area) || !label(name) || !count(tier) || tier < 1 || tier > 7 ||
-      !count(delayMs) || delayMs > 400 || typeof qualified !== "boolean" ||
-      !count(attempts) || !count(passed) || passed > attempts || !rate(requiredRate) ||
-      !count(windowSize) || !windowSize) return null;
-  const recent = sample(row.recent);
-  if (!recent || recent.total > windowSize) return null;
-  const modes = area === "passing" ? [2, 3] : [1, 2, 3];
-  const focusMode = modes.includes(row.focusMode) ? row.focusMode : null;
-  return { area, name, tier, delayMs, qualified, attempts, passed, requiredRate, windowSize, recent, focusMode,
-    gpuStarts: count(row.gpuStarts) ? row.gpuStarts : 0, lastPlacement: sample(row.lastPlacement, true),
-    placement: sample(row.placement, true), exam: sample(row.exam, true), retention: sample(row.retention, true) };
+function matchups(row, practice) {
+  const output = {};
+  for (const name of practice ? opponents : pairings) {
+    const score = result(row?.[name], name === "self", practice);
+    if (!score) return null;
+    output[name] = score;
+  }
+  return output;
 }
 
-function gpuPractice(row) {
-  if (!record(row) || typeof row.enabled !== "boolean") return null;
-  const { enabled, fields, starts, decisions, updates, seconds, mode } = row;
-  // Never forward the trainer's failure reason, which can include a local path.
-  if (![fields, starts, decisions, updates].every(count) || !Number.isFinite(seconds) ||
-      seconds < 0 || (enabled && !fields) || ![1, 2, 3, 0, null].includes(mode)) return null;
-  const gpu = { enabled, fields, starts, decisions, updates, seconds, mode: mode || null };
-  if (row.continuous === true && enabled) {
-    gpu.continuous = true;
-    for (const key of ["duringTests", "moveOffered", "moveChosen", "launchChosen", "moveUpdates", "acceptedSequences"])
-      if (count(row[key])) gpu[key] = row[key];
-    if (Number.isFinite(row.startsPerSecond) && row.startsPerSecond >= 0) gpu.startsPerSecond = row.startsPerSecond;
+function byMode(rows, practice) {
+  const output = {};
+  for (const key of modes) {
+    const scores = matchups(rows?.[key], practice);
+    if (!scores) return null;
+    output[key] = scores;
   }
-  return gpu;
+  return output;
+}
+
+function evaluation(row, updates) {
+  if (!record(row)) return null;
+  const { candidateUpdate, championUpdate, completed, total, reason, promote } = row;
+  if (![candidateUpdate, championUpdate, completed, total].every(count) ||
+      candidateUpdate > updates || championUpdate > candidateUpdate || completed > total || !total ||
+      ![null, true, false].includes(promote) || (promote !== null && completed !== total)) return null;
+  const summary = { candidateUpdate, championUpdate, completed, total, promote };
+  if (label(reason)) summary.reason = reason;
+  const scores = matchups(row, false);
+  if (scores) Object.assign(summary, scores);
+  const groups = byMode(row.modes, false);
+  if (groups) summary.modes = groups;
+  return summary;
+}
+
+function leagueSnapshot(row) {
+  const metrics = { league:true, phase:row.phase, updatedAt:row.updatedAt };
+  // An incomplete first report still needs live stop controls.
+  if (count(row.parentGeneration)) metrics.parentGeneration = row.parentGeneration;
+  if (label(row.device)) metrics.device = row.device;
+  if (!count(row.updates) || !count(row.championUpdate) || row.championUpdate > row.updates) return metrics;
+  for (const key of ["updates", "championUpdate", "historyUpdate", "historyAcademyUpdate", "workers", "nextExam",
+    "sessions", "promotions", "fields", "window", "waves", "decisions", "moveUpdates", "moveChosen", "moveOffered"])
+    if (count(row[key])) metrics[key] = row[key];
+  if ([1, 2, 3].includes(row.mode)) metrics.mode = row.mode;
+  for (const key of ["seconds", "fieldSeconds", "fieldSecondsPerSecond"])
+    if (Number.isFinite(row[key]) && row[key] >= 0) metrics[key] = row[key];
+  metrics.modes = byMode(row.modes, true);
+  const exam = evaluation(row.exam, row.updates), last = evaluation(row.lastExam, row.updates);
+  metrics.exam = exam?.promote === null ? exam : null;
+  metrics.lastExam = last && last.promote !== null ? last : null;
+  metrics.examHistory = Array.isArray(row.examHistory) ? row.examHistory.slice(-12)
+    .map(e => evaluation(e, row.updates)).filter(e => e && e.promote !== null) : [];
+  return metrics;
 }
 
 export function competitiveSnapshot(row) {
-  if (!record(row) || row.version !== 1 || !count(row.pid) || !row.pid ||
+  if (!record(row) || !count(row.pid) || !row.pid ||
       ![...runningPhases, "paused", "complete", "review", "error"].includes(row.phase) ||
       typeof row.updatedAt !== "string" || !Number.isFinite(Date.parse(row.updatedAt))) return null;
-  const { phase, updatedAt, parentGeneration, updates, attempts, active, workers, certificates } = row;
-  const metrics = { phase, updatedAt };
-  if (Array.isArray(row.skills) && row.skills.length === areas.size && count(parentGeneration) &&
-      count(updates) && count(attempts) && count(workers) && count(certificates)) {
-    const skills = row.skills.map(skill);
-    if (skills.every(Boolean) && new Set(skills.map(s => s.area)).size === areas.size &&
-        (areas.has(active) || (active === null && skills.every(s => s.qualified)))) {
-      Object.assign(metrics, { parentGeneration, updates, attempts, active, workers, certificates, skills });
-      if (areas.has(row.assessing)) metrics.assessing = row.assessing;
-      for (const key of ["testingUpdate", "qualifiedUpdate"])
-        if (count(row[key]) && row[key] <= updates) metrics[key] = row[key];
-      if (count(row.testedStarts)) metrics.testedStarts = row.testedStarts;
-      if (count(row.decisions)) metrics.decisions = row.decisions;
-      if (Number.isFinite(row.lastBatchSeconds) && row.lastBatchSeconds > 0 && row.lastBatchSeconds < 3600)
-        metrics.lastBatchSeconds = row.lastBatchSeconds;
-      if (label(row.device)) metrics.device = row.device;
-      const gpu = gpuPractice(row.gpuPractice);
-      if (gpu) metrics.gpuPractice = gpu;
-      const audit = row.mechanical;
-      if (count(audit?.total) && count(audit.checked) && audit.checked <= audit.total &&
-          Array.isArray(audit.failed) && audit.failed.length <= audit.checked + 1 && audit.failed.every(id => original.has(id))) {
-        metrics.mechanical = { checked: audit.checked, total: audit.total, failed: audit.failed.slice() };
-        const { lastSkill, lastTest, lastPassed, lastTotal, lastQualified } = audit;
-        if (original.has(lastSkill) && [1, 2, 3].includes(lastTest) && count(lastPassed) &&
-            count(lastTotal) && lastTotal && lastPassed <= lastTotal && typeof lastQualified === "boolean")
-          Object.assign(metrics.mechanical, { lastSkill, lastTest, lastPassed, lastTotal, lastQualified });
-      }
-    }
-  }
-  // Keep the stop control available during startup and if the details cannot
-  // be validated. Never infer a pass from incomplete results.
+  if (row.version === 2 && row.league === true) return { pid:row.pid, metrics:leagueSnapshot(row) };
+  if (row.version !== 1) return null;
+  // A previous trainer may need to be paused after an upgrade. Only expose
+  // its liveness and the generation needed to switch to the league.
+  const metrics = { phase:row.phase, updatedAt:row.updatedAt };
+  if (count(row.parentGeneration)) metrics.parentGeneration = row.parentGeneration;
   return { pid: row.pid, metrics };
 }
 

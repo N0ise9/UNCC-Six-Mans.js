@@ -132,7 +132,11 @@ def trainer_report(name):
             if delay is None:
                 raise
             sleep(delay)
-    return data if isinstance(data, dict) and data.get("version") == 1 else {}
+    if not isinstance(data, dict):
+        return {}
+    if name == "competitive" and data.get("version") == 2 and data.get("league") is True:
+        return data
+    return data if data.get("version") == 1 else {}
 
 
 def academy_report():
@@ -156,7 +160,7 @@ def start_match():
     if not match_enabled():
         raise RuntimeError("Match training needs the completed Academy and match mode enabled.")
     if running("competitive"):
-        raise RuntimeError("Pause Competitive Academy before starting match training.")
+        raise RuntimeError("Pause Autonomous League before starting match training.")
     keep_legacy_paused()
     pause = HOME / "match/paused"
     if running("match"):
@@ -180,15 +184,15 @@ def match_ready(child):
 
 
 def start_competitive():
-    """Select the competitive branch without unpausing the main match trainer."""
+    """Use the same exclusive slot and controls as the previous drill trainer."""
     if not match_enabled() or not (HOME / "match/training.pt").is_file():
-        raise RuntimeError("Competitive Academy needs the completed Academy and a match checkpoint.")
+        raise RuntimeError("Autonomous League needs the completed Academy and a match checkpoint.")
     folder = HOME / "competitive"
     pause = folder / "paused"
     if running("competitive"):
         if pause.exists():
-            raise RuntimeError("Competitive Academy is still saving. Try again after it stops.")
-        print("Competitive Academy already running.")
+            raise RuntimeError("Autonomous League is still saving. Try again after it stops.")
+        print("Autonomous League already running.")
         return None
     if (running("match") or running("neural") or running("academy")
             or watcher(REPLAY_LOCK, "practice-replays.mjs")):
@@ -199,7 +203,7 @@ def start_competitive():
     pause.unlink(missing_ok=True)
     python = PRACTICE / ".local/neural311/Scripts/python.exe"
     try:
-        return launch("competitive", [str(python), "-u", "-B", "competitive_train.py", "--watch"], PRACTICE)
+        return launch("competitive", [str(python), "-u", "-B", "league_train.py", "--watch"], PRACTICE)
     except OSError:
         pause.touch()
         raise

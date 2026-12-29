@@ -83,6 +83,23 @@ class Library:
         self.attempted.masked_fill_(restart[:, None], False)
         self.blocked.masked_fill_(restart[:, None], 0)
 
+    def _nearest(self, q):
+        # Avoid a car x library x feature temporary on large field counts.
+        cost = (q.square().sum(-1, keepdim=True) + self.starts.square().sum(-1)
+                - 2.*(q @ self.starts.T))
+        return cost.min(-1)
+
+    def _propose(self, row, index, launch):
+        proposal = self.launches[row.clamp(0, len(SPAWNS)-1), index]
+        if len(self.starts):
+            demo_move = self.actions[row.clamp(0, len(self.starts)-1), index.clamp_max(LENGTH-1)]
+            proposal = torch.where(launch[..., None], proposal, demo_move)
+        return proposal
+
+    def _output(self, features):
+        w1, b1, w2, b2 = self.network
+        return linear(linear(features, w1, b1).tanh(), w2, b2)
+
     def select(self, x, raw, demo, *, training=False):
         launch = x[..., 13].bool()
         valid = ~demo.bool()
@@ -107,22 +124,14 @@ class Library:
         index = self.index.masked_fill(~continuing, 0)
         row = torch.where(continuing, self.row, torch.where(eligible, spawn, -1))
         if len(self.starts):
-            # Avoid a car x library x feature temporary on large field counts.
-            q = approach(x)
-            cost = (q.square().sum(-1, keepdim=True) + self.starts.square().sum(-1)
-                    - 2.*(q @ self.starts.T))
-            best, nearby = cost.min(-1)
+            best, nearby = self._nearest(approach(x))
             row = torch.where(~launch & ~continuing & (blocked == 0) & (best < 1.), nearby, row)
-        proposal = self.launches[row.clamp(0, len(SPAWNS)-1), index]
-        if len(self.starts):
-            demo_move = self.actions[row.clamp(0, len(self.starts)-1), index.clamp_max(LENGTH-1)]
-            proposal = torch.where(launch[..., None], proposal, demo_move)
+        proposal = self._propose(row, index, launch)
         available = valid & (row >= 0) & (~launch | (lead & proposal.any(-1)))
         length = torch.where(launch, STEPS, LENGTH)
         features = torch.cat((x[..., :STATE], proposal,
                               torch.stack((launch, index/length, index > 0), -1)), -1)
-        w1, b1, w2, b2 = self.network
-        output = linear(linear(features, w1, b1).tanh(), w2, b2)
+        output = self._output(features)
         gate = torch.where(launch, 5.5, torch.where(index > 0, 4.5, 2.1))
         odds = output[..., 13]+gate
         mean, log_std, shift = _parameters(output, torch.tanh)

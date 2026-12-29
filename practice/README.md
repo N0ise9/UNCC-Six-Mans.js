@@ -6,114 +6,68 @@ Norm drives its own car through [RLBot v5](https://wiki.rlbot.org/v5/). Use a lo
 
 From the repository root, run `npm run practice:setup` with 64-bit Python 3.11 and Node installed. This creates a private Python environment, installs the pinned packages and verifies the [RLBot server release](https://github.com/RLBot/core/releases/tag/v5.0.1) against its SHA-256 digest. Setup does not start Rocket League. Use `npm run test:practice` to check the simulator, learning, match configuration and packet handling without launching the game.
 
-Run `npm run practice:setup-neural` once to install the neural trainer. The separate Python 3.11 environment contains the simulator and the CUDA 12.8 build of PyTorch. It uses CUDA when available and can train on CPU. Run `npm run test:neural` to check learning, checkpoints and qualification. The car only needs the regular practice environment to drive an approved model.
+Run `npm run practice:setup-neural` once to install the neural trainer. The separate Python 3.11 environment contains the simulator and the CUDA 12.8 build of PyTorch. The earlier trainers support CPU training. Autonomous League requires CUDA. Run `npm run test:neural` to check learning, checkpoints and qualification. The car only needs the regular practice environment to drive an approved model.
 
-## Match training after graduation
+## Autonomous League
 
-**Start Norm Practice** runs the offline match trainer when both `academy/enabled` and `match/enabled` exist under the practice data directory and the entire Academy has graduated. Enabling match mode is a one-time opt-in. Use **Match training** on the Study dashboard to follow progress, pause or resume. **Academy** still shows the completed curriculum. The legacy trainer stays off. Starting training alone never opens Rocket League or joins a LAN game.
+**Autonomous League** is the Study dashboard home once the league is active. **Play on LAN** controls the game, **Brain** shows individual decisions and **Academy** keeps the original 84 lessons and their results.
 
-### Competitive Academy
+1. Complete Academy and enable match training. The first league start requires a ready Stage 7 autonomous driver in `match/training.pt`. Keep `academy/enabled` and `match/enabled` in the practice data folder.
+2. Build the current CUDA simulator with `npm run practice:setup-gpu`. The league needs at least 5 GiB of free GPU memory at startup. Install the [verified Nexto files](TEACHER-PILOT.md) in `sparring/nexto` under the practice data folder.
+3. Pause the previous trainer and wait for it to save. Choose **Start league training** in **Autonomous League**. [Start Norm Practice.cmd](../Start%20Norm%20Practice.cmd) remembers the selected trainer. Training runs independently of Rocket League and never launches the game.
 
-Open **Competitive Academy** on the Study dashboard after all 84 original
-lessons have graduated and the autonomous match learner is ready. Pause the
-match trainer first. Choose **Start competitive training** to copy the
-current autonomous driver into a separate course. The verified local Nexto
-installation is required. The regular practice launcher remembers which
-trainer you last started. Pause one before switching to the other. Neither
-trainer opens a game or changes your LAN lineup when it starts.
+### What Norm learns
 
-The course covers kickoffs, goal defense, challenges, boost management,
-dribbling, shooting, aerials and passing. Norm sees the field, teammates and
-opposition without a lesson label. The judge checks what happened after the
-action. A kickoff needs a timely contest and a favorable play 1.2 seconds
-after contact or an earlier goal. A pass needs a real reception and an
-advantage afterward. Passing uses doubles and standard. The other seven
-lessons use all three modes on both colors.
+One autonomous learner plays full 1v1, 2v2 and 3v3 matches. The GPU runs the physics, drivers and policy updates. Each mode assigns 40% of fields to self-play, 30% to the frozen champion, 25% to full-speed Nexto and 5% to an earlier Norm. Both sides learn in self-play. Frozen opponents stay fixed through each game.
 
-Nexto makes its own decisions at 15 Hz. The delay applied to its controls drops one decision at
-a time from six to zero. Roughly one quarter of practice starts use full
-speed even at earlier tiers. A missed check with a gap of at least ten
-percentage points across modes reserves half the practice schedule for the
-weakest mode. The remaining half still includes all eligible modes.
+The learner controls throttle, braking, reverse, steering, pitch, yaw, roll, jump, boost and powerslide. It can use saved movements and launches or choose its own controls. Teammates share the score, so setting up a goal counts as much as finishing it.
 
-* A separate 120-start check freezes a copy of the driver at the current pressure.
-  The required success rates are 55%, 60%, 65%, 70%, 75%, 85% and 98%.
-  Each mode and every criterion must meet the target. The overall count
-  requires all criteria on the same attempt.
-* A full-speed exam uses 600 new situations. Norm needs 98% overall and
-  in each mode. Earlier competitive lessons get fresh 300-start retention
-  tests at the same rate. A failed retest returns the driver to that lesson.
-  No test actions or rewards enter learning.
-* The original certified motors remain read-only. The trainer validates
-  their certificates and runs three fresh 600-start final papers per skill
-  over time using the original two-unit precision, proficiency and timing
-  rules. A failed paper is preserved for review. It prevents a clean final
-  qualification without erasing the original certificates.
+- Conceding costs 5 reward points. Scoring earns 4.5. Winning adds 2 and losing costs 2.
+- Letting an opponent take uncontested control for three consecutive decisions costs 0.18 once per takeover. A single deflection or shared challenge carries no automatic penalty.
+- Smaller rewards track changes in field position, control and goal threats. Holding the same position does not accumulate points.
 
-#### Continuous GPU practice
+The trainer rotates modes every 128 decisions per car at 15 decisions per second. These batches let the learner update during play. The same games continue across updates, including kickoffs after goals, five minutes of regulation, live play at zero and up to five minutes of sudden-death overtime. A tie at the cap counts as a draw.
 
-Run `npm run practice:setup-gpu` to build the CUDA simulator with device
-scenario loading and contact timing. With a current build and sufficient
-memory, practice runs continuously on 256 GPU fields, or 64 with less
-headroom. The GPU generates the starts, screens out passive solutions,
-simulates the cars and ball, computes forecasts, runs Nexto and Norm,
-evaluates play outcomes and trains both control networks. No CPU simulation
-batch is required for a learning step. Without CUDA, the updated bridge or
-enough memory, the dashboard shows GPU practice off. The fallback uses
-120 RocketSim practice starts before each tier check.
+### Reading results and champion checks
 
-Each play lasts up to six seconds. The first goal ends learning credit
-for that field. PPO trains the decision to accept or reject a move and
-the controls actually used, including fine corrections to saved moves.
-Norm also rehearses retained commands. An uncontested final strike that
-adds forward speed and leads to a goal can enter the movement library.
-Kickoff rewards use contact times at 120 Hz and the advantage after the
-challenge. Pressure tests still use the independent RocketSim judge.
+**Practice results** shows completed games by opponent and mode. A game can span many learner updates. Use **Champion checks** to assess progress against fixed opponents. Update 0 is the original Stage 7 autonomous driver. A compatible former Competitive Academy candidate can appear as a historical opponent.
 
-After 12 accepted GPU updates, CPU workers test a frozen copy in the
-background. The live learner continues against Nexto while the copy takes
-its tests. The dashboard identifies both update numbers. It shows the
-latest completed tier result during a new test. Practice starts per second
-include checkpoint and scheduling time. Historical GPU totals carry over
-from earlier versions, while per-skill GPU counts begin at the switch.
+The first check requires 120 accepted updates and a finished game in each mode. Later candidates are at least 240 updates apart. While GPU training continues, CPU workers run 72 separate RocketSim games with frozen drivers and no exploration. Each pairing plays four starts on both colors in all three modes.
 
-Placement, final exam and retention checks in a single qualification run
-all use the same weights, including after a restart. Only that copy can
-qualify. The GPU uses the launches and saved movements available to the
-neural selector. RocketSim also has the full Academy fallback used by LAN
-play. Physics, forecasts and some reward estimates can differ between the
-simulators. Qualification always depends on the independent tests.
+| Pairing | Full games |
+| --- | ---: |
+| Candidate against champion | 24 |
+| Candidate against Nexto | 24 |
+| Champion against Nexto | 24 |
 
-The `competitive` directory under the practice data folder holds the
-resumable checkpoint, progress report and frozen comparison snapshots.
-The latest learner is `candidate.pt`. A successful exam and all required
-retention tests produce `qualified.pt` with the tested weights. Check the
-dashboard for which lessons have passed and any precision review flags.
-The match trainer and LAN champion retain their own weights. Use a
-separate full-speed check to measure transfer, for example from the
-repository root.
+Promotion requires at least four more wins than losses against the champion, a positive goal difference and consistent gains across mirrored starts (one-sided sign test, p <= 0.10). A substantial decline against Nexto or in any mode blocks promotion. Only the tested snapshot can replace the champion. A failed check leaves the champion in place and the learner keeps training. Test games supply no training examples or rewards.
 
-```powershell
-$course = Join-Path $env:LOCALAPPDATA 'Norm Practice\competitive'
-$python = 'practice\.local\neural311\Scripts\python.exe'
-& $python practice/gpu_sparring.py --candidate "$course\candidate.pt" --parent "$course\parent.pt" --team-size 3 --kickoffs --seeds 20
-& $python practice/gpu_sparring.py --candidate "$course\candidate.pt" --parent "$course\parent.pt" --team-size 3 --seconds 300 --seeds 2
-```
+### Saving and resuming
 
-### Play with Phase 2 Norm
+Choose **Pause** and wait for the saved checkpoint before closing the trainer. **Resume league training** restores the learner, optimizer, champion, opponent history and saved comparison results from `competitive/league/training.pt`. GPU matches start fresh. Interrupted comparison games replay from the same seeds. An unexpected shutdown can lose work since the last save.
 
-1. Sign in to Steam, then choose **Play Rocket League** on the **Match training** tab or use [Play Rocket League with Norm.cmd](../Play%20Rocket%20League%20with%20Norm.cmd). The desktop launcher can also start Steam. The launcher opens offline RLBot mode and leaves the menus to you. An existing compatible session can stay open.
-2. Host a LAN Soccar match on this PC. Set built-in bots to off. Choose 1v1, 2v2 or 3v3 and pick either team. Norm takes an available slot on the less populated side. For self-play, spectate with both teams empty for 30 seconds. Existing human players keep their seats.
-3. For spectator matches, expand **Match training → Play with Norm → LAN teams**. Choose Blue and Orange independently, then select **Save for next match**. Both default to Phase 2 Norm using the selected driver. You can also pick installed RLBot agents or built-in bots, swap sides, or use **Norm vs Nexto**. Choose a size both sides support. Changes apply at the next spectator fill. A human joining takes priority and switches the room back to the single-Norm rules.
-4. The dashboard shows the watcher state and player generation. **Stop watcher** ends automatic joining and leaves the game and trainer alone. The command launcher accepts `--stop` for the same action and `--check` for a read-only readiness check.
+In that folder, `candidate.pt` is the latest saved learner, `champion.pt` is the frozen champion and `champion.npz` is its lightweight LAN export. The `champions` folder keeps prior champions. Keep the resumable checkpoint with these exports.
 
-The Standard option loads the newest completed tactical training generation, which may be ahead of its approved champion. Each save atomically publishes the small CPU policy in `match/player.npz` alongside the existing certified motor export. A shared snapshot keeps all copies on the same version for the match. Next match they can load a newer one. Each bot observes teammates including humans and controls only its own assigned RLBot car. Training can run or pause independently. The LAN player never updates weights during play.
+### Play on LAN
 
-**LAN teams & driver settings** selects how each Norm seat drives. **Standard** uses the latest tactical model, **Protected** uses the fixed foundation, and **Learner** uses the frozen LAN champion from Assisted or Autonomous. The learner is the default when available. The match starts with a consistent pair of exports from `match/player.npz` and `match/controls.npz`. Missing or unusable control exports fall back to Standard.
+1. Sign in to Steam. Choose **Play Rocket League** on **Play on LAN** or use [Play Rocket League with Norm.cmd](../Play%20Rocket%20League%20with%20Norm.cmd). The launcher opens offline RLBot mode or reuses a compatible session.
+2. In **LAN teams & driver settings**, choose Blue and Orange independently or select **Norm vs Nexto**. Choose a supported size and **Save for next match**.
+3. Host LAN Soccar on this PC with built-in bots off. Join a team for a single Norm in an open slot on the less populated side. To watch the selected lineup, spectate with both teams empty for 30 seconds. Humans have priority when joining.
+4. **Stop watcher** ends automatic joining and leaves the game and trainer running. The command launcher accepts `--stop` and a read-only `--check`.
 
-In balanced bot-only LAN matches, the learner can keep up to 24 anonymous field states in `match/lan-experience.json`. It skips free play, human players, kickoffs and positions that cannot be reconstructed reliably. The states include car and ball motion and pad timers. They can supply starting positions during initial training. Once both learners are active, their retries come from their own simulations. LAN results never count toward approval.
+**Latest league champion** is the default when published, unless another driver was explicitly selected. All Norm seats keep the same version through the match. A newly promoted champion becomes available at the next match or rematch. An invalid champion export blocks that selection. **Legacy match learner**, **Protected** and **Standard** remain available. LAN results never train the league learner or count toward promotion.
 
-Norm teammates share one role decision per team every eight physics ticks, even if their packets arrive at different times. Each car keeps its own motion history. The live player uses the cached training forecast and the same brake pulses as the simulator. Status writes run separately from car control.
+### Watching Norm's brain
+
+Open **Brain** and choose a source. Use **Pause**, the arrow buttons or the timeline to inspect the field, network and controller together. Point to a square for its group and value. Click to pin it and click again to release.
+
+- **Training** samples a learner in one GPU game against Nexto per policy update while watched. The decisions come from the weights used before that update. Playback speed affects only the display.
+- **LAN** follows the league champion or a legacy learner in a balanced, all-bot game. With auto-refresh on, it shows up to 15 decisions per second. Busy frames may be skipped. Goal replays and demolitions pause new decisions. Commands appear before individual brake pulses. LAN play has no training reward.
+- Norm is mint, defends left and attacks right. The top of the map is the driver's left facing upfield. Mint network values are positive and purple values are negative. Activations show network activity and cannot establish intent.
+
+## Legacy Phase 2 match training
+
+The **Match training** tab, Stage 7 branches, performance reports and approval rules below apply only to the earlier match trainer. The Autonomous League uses the full-game schedule and champion checks above. The original **Academy** remains available separately.
 
 ### Reading the Match training tab
 
@@ -136,16 +90,6 @@ Rank each driver by wins minus losses, breaking ties by goal difference. To earn
 Expand **Learner controls** for sources, example uses, shots, saves and button differences. Button differences compare Assisted to its protected proposal on the very same frame. They exclude analog adjustments. **Standard performance** holds the separate approval tests. The remaining sections cover recent games, planning, full-speed opponents, skill selection and replay samples.
 
 For a read-only comparison of the published learner, Protected and Standard, run `python match_learner_probe.py --sizes 1 2 3 --seconds 10` in the neural environment from the practice directory. Use the same seed and openings for repeat comparisons and fresh seeds for confirmation.
-
-### Watching Norm's brain
-
-Select **Brain** between **Match training** and **Academy**. Choose a source and use **Pause**, the arrow buttons or the timeline to inspect the same instant on the pitch, in the network and on the controller. Point to any square for its group and signed value. Click to pin a value while the play continues. Click the same square again to release it.
-
-- **Training** follows one Autonomous seat from the first full-match simulation. Each completed update supplies a new window, tagged with the generation that made the decisions. It shows every second 15 Hz decision, up to 180 samples. The trainer waits for delayed rewards before publishing a window. Playback speed changes only the display. A new window replaces a playing window, while Pause holds one for inspection.
-- **LAN** follows one Assisted or Autonomous learner in a balanced, all-bot LAN game. With auto-refresh on, the visible tab checks about every 30 ms during play and shows up to 15 decisions per second. The displayed age starts when the driver issues the decision. Pause to review the last six samples. A busy writer skips samples to keep driving responsive. There are no new decisions during goal replays or while that car is demolished. The LAN driver needs to have started with this code. The view reports commands before individual brake pulses. LAN play has no training reward.
-- On both maps, Norm defends the left goal and attacks right. The top of the map is the driver's left when facing upfield. The goals, other cars and score use the actual team colors. Norm is mint.
-- Mint values are positive and purple values are negative. The display rounds inputs and hidden activations to hundredths within ±1. The activations come from the same model and observation used for each decision. They don't identify a thought, intent or the importance of an input. Predicted return estimates future discounted reward. The training decision reward includes delayed credit assigned to that action.
-- The authenticated local dashboard requests only the selected feed. Closing or pausing the view allows the request to expire within 12 seconds. The latest local snapshot for each source replaces the previous one. The snapshot contains no names, credentials or weights and is separate from checkpoints, training history and Discord analytics.
 
 ### Stage 7 control learning
 
@@ -563,7 +507,7 @@ Use `stop-host` to stop watching without changing the match. The [RLBot LAN guid
 
 ### Choosing teams in the study dashboard
 
-Open **LAN teams**, select a bot for each side and choose **Save for next match**. **Norm vs Nexto** sets up Blue Norm and Orange Nexto. You can also compare two pack bots. Phase 2 saves these choices separately in `match/lan-teams.json`. Only the legacy dashboard supports comparing two archived Norm generations. Saving the lineup leaves the current game alone. The LAN watcher reads it at the next spectator fill and rechecks that the room is still clear. If either choice is unavailable for the room size, it leaves the slots open. Use **Refresh bots** to see the current status. Joining a team returns the room to the human-player rules above.
+In **Play on LAN**, expand **LAN teams & driver settings**. Select a bot for each side and choose **Save for next match**. **Norm vs Nexto** sets up Blue Norm and Orange Nexto. You can also compare two pack bots. The dashboard saves these choices separately in `match/lan-teams.json`. Only the legacy dashboard supports comparing two archived Norm generations. Saving the lineup leaves the current game alone. The LAN watcher reads it at the next spectator fill and rechecks that the room is still clear. If either choice is unavailable for the room size, it leaves the slots open. Use **Refresh bots** to see the current status. Joining a team returns the room to the human-player rules above.
 
 For a new installation, run `practice\.local\test311\Scripts\python.exe practice\install_botpack.py` from the repository root to install the [Windows RLBot pack](https://github.com/RLBot/botpack/releases/tag/r-63) and its [shared Torch runtime](https://github.com/VirxEC/pytorch-archive/releases/tag/r-1). The installer verifies both archives. To add a trusted native v5 bot, place its complete folder in **LAN Bots** inside Norm's AI data folder, then refresh. The watcher reads `bot.toml` and `*.bot.toml` one folder deep. Use a relative Windows executable inside that folder with no shell arguments. Install its dependencies first. Bots run as local programs. Only use software you trust. The picker uses mode tags to filter choices for Soccar.
 

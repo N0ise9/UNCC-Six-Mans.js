@@ -33,6 +33,16 @@ function home(t) {
   return { root, folder, save, read: brainReader(root) };
 }
 
+test("league traces preserve zero and reject impossible or mislabeled driver identities", t => {
+  const { save, read } = home(t);
+  for (const leagueUpdate of [0, 50, -1, 10006, "test"]) {
+    save({ ...trace(), leagueUpdate });
+    assert.equal(read("training").sample?.leagueUpdate, [0, 50].includes(leagueUpdate) ? leagueUpdate : undefined);
+  }
+  save({ ...trace("lan"), leagueUpdate: 0 });
+  assert.equal(read("lan").sample, null);
+});
+
 test("each feed exposes only bounded, numerical observations and activations", t => {
   const { save, read } = home(t);
   for (const source of ["training", "lan"]) {

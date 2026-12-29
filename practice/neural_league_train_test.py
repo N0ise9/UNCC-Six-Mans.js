@@ -1,0 +1,270 @@
+"""CPU-only checks of match accounting, checkpoints and champion handoff."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import torch
+
+import league_exam as exam
+import league_live
+import league_train as league
+from academy_workers import GIB
+from competitive_checks import freeze
+from competitive_train import _state
+from match_freedom import DirectLearner, INPUTS
+from match_moves import SPAWNS, STEPS, Strategy
+from match_retention import LENGTH, Retention
+from match_train import LAN_WORKERS
+
+
+ACADEMY = dict(run=2, generation=721, count=84)
+
+
+def wave(mode, *, accepted=True, finished=True):
+    rivals = league.empty_modes()[str(mode)]
+    rivals["self"].update(goals=mode, touches=mode*2)
+    rivals["nexto"].update(goalsAgainst=4, touchesAgainst=9)
+    if finished:
+        rivals["self"].update(games=1, overtimes=1, draws=1)
+        rivals["nexto"].update(games=1, losses=1)
+        rivals["history"].update(games=1, wins=1, goalsFor=3)
+    return dict(mode=mode, opponents=rivals, updates=int(accepted), decisions=100*mode,
+                rawDecisions=90*mode, moveChosen=10*mode, launchChosen=5*mode,
+                moveOffered=20*mode, moveUpdates=int(accepted), seconds=.5, fieldSeconds=1024.,
+                kl=.0002, moveKl=.0001)
+
+
+def step(network, optimizer):
+    optimizer.zero_grad()
+    sum(p.sum() for p in network.parameters()).backward()
+    optimizer.step()
+
+
+class FakeLeague:
+    """Change both real networks while leaving the frozen test untouched."""
+    def __init__(self, model):
+        self.actor = SimpleNamespace(optimizer=model.optimizer)
+        self.set_opponents = Mock()
+
+    def train(self, model, mode, update):
+        step(model.model, self.actor.optimizer)
+        step(model.strategy.model, model.strategy.optimizer)
+        return wave(mode)
+
+
+class Counting(TestCase):
+    def test_only_finished_matches_unlock_tests_and_rejected_steps_keep_match_stats(self):
+        r = league.new_report(42, 9, ACADEMY)
+        r["nextExam"] = 3
+        for mode in (1, 2, 3):
+            league.record(r, wave(mode, finished=mode != 3))
+        self.assertFalse(league.exam_due(r))
+        for mode in (1, 2, 3):
+            league.record(r, wave(mode, accepted=mode != 1))
+        self.assertTrue(league.exam_due(r))
+        self.assertEqual((r["waves"], r["updates"], r["rejected"]), (6, 5, 1))
+        self.assertEqual((r["decisions"], r["rawDecisions"], r["fieldSeconds"]), (1200, 1080, 6144))
+        self.assertEqual(r["modes"]["1"]["nexto"]["losses"], 2)
+        self.assertEqual(r["modes"]["3"]["nexto"]["losses"], 1)
+        self.assertEqual(r["modes"]["3"]["nexto"]["goalsAgainst"], 8)
+        self.assertEqual(r["modes"]["3"]["self"]["goals"], 6)
+        self.assertNotIn("wins", r["modes"]["3"]["self"])
+
+    def test_invalid_modes_rivals_and_scores_fail_closed(self):
+        missing = wave(1)
+        del missing["opponents"]["history"]
+        bad = wave(1)
+        bad["opponents"]["nexto"]["draws"] = 1
+        for result in (wave(3), missing, bad, dict(wave(1), updates=2)):
+            r = league.new_report(42, 9, ACADEMY)
+            with self.assertRaises(ValueError):
+                league.record(r, result)
+            self.assertEqual(r, league.new_report(42, 9, ACADEMY))
+
+    def test_post_cuda_capacity_accounts_for_existing_workers_and_lan(self):
+        pool = SimpleNamespace(workers=12, lanes=[])
+        with patch("academy_workers._private", return_value=GIB), \
+                patch("academy_workers._available", return_value=(32*GIB, 16*GIB)):
+            self.assertEqual(league.available_workers(pool, False), 4)
+            pool.lanes = [None]*3
+            self.assertEqual(league.available_workers(pool, False), 7)
+            pool.lanes = [None]*12
+            self.assertEqual(league.available_workers(pool, True), LAN_WORKERS)
+            self.assertEqual(league.available_workers(pool, False), 12)
+
+
+class Checkpoints(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        t = self.trainer = league.Training(self.home)
+        t.folder.mkdir(parents=True)
+        (self.home/"match").mkdir()
+        model = DirectLearner("cpu")
+        model.strategy = Strategy("cpu")
+        model.launches = torch.zeros(len(SPAWNS), STEPS, 8).numpy()
+        model.launches[:, 0, 0] = 1.
+        model.memory = Retention()
+        step(model.model, model.optimizer)
+        model.steps = 1
+        base = dict(academy=ACADEMY, stage=7, generation=128,
+                    freedom=dict(autonomous=dict(ready=True, updates=1)))
+        torch.save(dict(report=base, independent=dict(autonomous=_state(model), foundation={})),
+                   self.home/"match/training.pt")
+        # The retired drill candidate is eligible for history only.
+        with torch.no_grad():
+            model.model[0].weight.fill_(.75)
+        prior = freeze(model, 22)
+        torch.save(dict(prior, generation=128, academy=ACADEMY, competitiveUpdates=22),
+                   t.root/"candidate.pt")
+        t.initialise("cpu", ACADEMY)
+        self.attach(t)
+
+    def attach(self, t):
+        t.gpu = FakeLeague(t.model)
+        t.pool = SimpleNamespace(workers=2, lanes=[None, None])
+        t.examiner = Mock(future=None)
+        t.examiner.poll.return_value = False
+
+    def test_only_compatible_drill_candidate_enters_history(self):
+        t = self.trainer
+        self.assertFalse((t.model.model[0].weight == .75).all())
+        self.assertTrue((t.history[0]["model"]["0.weight"] == .75).all())
+        self.assertIsNone(t.report["historyUpdate"])
+        self.assertEqual(t.report["historyAcademyUpdate"], 22)
+        old = league.load(t.root/"candidate.pt")
+        torch.save(dict(old, generation=2), t.root/"candidate.pt")
+        fresh = league.Training(self.home)
+        fresh.initialise("cpu", ACADEMY)
+        self.assertIs(fresh.history[0], fresh.champion)
+        self.assertEqual(fresh.report["historyUpdate"], 0)
+
+    def test_gpu_field_count_uses_headroom_on_each_resume(self):
+        status = self.home/"academy/status.json"
+        status.parent.mkdir()
+        status.write_text("{}", encoding="utf-8")
+        self.trainer.checkpoint()
+        with patch("league_train.academy_complete", return_value=True), \
+                patch("neural_sparring.available", return_value=True), \
+                patch("match_skills.Skills.validate", return_value=ACADEMY), \
+                patch("match_train._pool_capacity", return_value=2), \
+                patch("academy_workers.SimulationPool", return_value=Mock(workers=2)), \
+                patch("league_exam.Examiner"), patch("gpu_fields.LIBRARY"), \
+                patch("gpu_fields._load"), patch("gpu_league.League") as create, \
+                patch("torch.set_num_threads"), patch("torch.cuda.is_available", return_value=True), \
+                patch("torch.cuda.get_device_name", return_value="Stub"), \
+                patch("torch.cuda.mem_get_info") as capacity:
+            for free, count in ((10, 120), (8, 80), (5, 40), (4, 0)):
+                capacity.return_value = free*GIB, 16*GIB
+                t = league.Training(self.home)
+                resume = t.resume
+                t.resume = lambda device, academy: resume("cpu", academy)
+                create.reset_mock()
+                if not count:
+                    with self.assertRaises(MemoryError):
+                        t.open()
+                    create.assert_not_called()
+                    continue
+                t.open()
+                self.assertEqual(create.call_args.kwargs["fields"], count)
+                self.assertEqual(t.report["fields"], count)
+
+    def test_checkpoint_retains_test_driver_draw_and_partial_results_while_learning(self):
+        t = self.trainer
+        t.report["nextExam"] = 3
+        with patch("match_train._lan_playing", return_value=False):
+            for _ in range(4):
+                t.advance()
+            t.test["scores"][0] = (4, 1)
+            t.examiner.poll.return_value = True
+            t.advance()
+        self.assertEqual(t.report["updates"], 5)
+        self.assertEqual(t.report["exam"]["candidateUpdate"], 3)
+        self.assertEqual(t.report["exam"]["completed"], 1)
+        # An evolving movement library belongs to the live learner only.
+        t.model.memory.admit("autonomous", "shot", torch.zeros(LENGTH, INPUTS).half().numpy(),
+                             torch.ones(LENGTH, 8).numpy())
+        t.checkpoint()
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.assertEqual(u.model.steps, 6)
+        self.assertEqual(u.model.memory.accepted, 1)
+        self.assertEqual(len(u.test["candidate"]["moves"][1]), 0)
+        self.assertEqual(u.test["scores"], {0: (4, 1)})
+        self.assertEqual(u.test["seed"], t.test["seed"])
+        self.assertEqual(u.model.optimizer.state_dict()["state"][0]["step"].item(), 6)
+        self.assertEqual(u.model.strategy.optimizer.state_dict()["state"][0]["step"].item(), 5)
+        candidate = u.test["candidate"]["model"]["0.weight"]
+        torch.testing.assert_close(candidate, t.test["candidate"]["model"]["0.weight"])
+        self.assertFalse(torch.equal(candidate, u.model.model[0].weight))
+        self.assertFalse(torch.equal(candidate, u.champion["model"]["0.weight"]))
+        self.assertEqual(league.load(t.folder/"candidate.pt")["leagueUpdate"], 5)
+        altered = league.load(t.path)
+        altered["test"]["candidate"]["update"] = 6
+        torch.save(altered, t.path)
+        with self.assertRaisesRegex(ValueError, "different update"):
+            league.Training(self.home).resume("cpu", ACADEMY)
+
+    def assessment(self, passed):
+        t = self.trainer
+        t.advance()
+        tested = freeze(t.model, t.report["updates"])
+        t.report["comparisons"] += 1
+        t.test = exam.begin(tested, t.champion, seed=54321)
+        # Another GPU step completes before the frozen copy finishes.
+        t.examiner.future = object()
+        t.advance()
+        t.test["scores"] = {i: ((3, 0) if passed and p == "headToHead" else (0, 2))
+                            for i, (*_, p) in enumerate(exam._plan(t.test["seed"]))}
+        t.test["done"] = True
+        result = exam.summary(t.test)
+        self.assertEqual(result["promote"], passed)
+        t.finish_exam(result)
+
+    def test_only_tested_copy_promotes_rejections_keep_champion_and_rotate_history(self):
+        t = self.trainer
+        t.export_champion()
+        self.assessment(True)
+        self.assertEqual(t.champion["update"], 1)
+        self.assertEqual(t.history[-1]["update"], 0)
+        self.assertEqual(t.report["updates"], 2)
+        self.assertEqual(league.load(t.folder/"champion.pt")["leagueUpdate"], 1)
+        self.assertEqual(league.load(t.folder/"candidate.pt")["leagueUpdate"], 2)
+        initial_lan = (t.folder/league_live.FILE).read_bytes()
+        for _ in range(12):
+            self.assessment(False)
+        self.assertEqual((t.folder/league_live.FILE).read_bytes(), initial_lan)
+        with patch("match_skills.Skills") as skills:
+            skills.return_value.rows = {"run": [ACADEMY["run"]], "generation": [ACADEMY["generation"]]}
+            generation, update, exported = league_live.load(self.home, 128)
+        self.assertEqual((generation, update), (128, 1))
+        self.assertTrue((exported.weights[0] == t.champion["model"]["0.weight"].numpy()).all())
+        self.assertEqual(len(t.history), 8)
+        self.assertEqual(len(t.report["examHistory"]), 12)
+        self.assertEqual(t.report["promotions"], 1)
+        self.assertEqual(t.history[-1]["update"], 25)
+        self.assertEqual(t.report["nextExam"], 25+league.EXAM_GAP)
+        self.assertIsNone(t.test)
+        self.assertFalse(t.report["lastExam"]["promote"])
+        self.assertEqual({p.stem for p in (t.folder/"champions").glob("*.pt")}, {"0", "1"})
+        self.assertEqual(t.gpu.set_opponents.call_count, 13)
+        self.assertIs(t.gpu.set_opponents.call_args.args[0], t.champion)
+        self.assertIs(t.gpu.set_opponents.call_args.args[1], t.history[t.index])
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.assertEqual(u.champion["update"], 1)
+        self.assertEqual(u.index, t.index)
+        self.assertEqual(u.report["historyUpdate"], t.history[t.index]["update"])
+
+    def test_incomplete_or_mismatched_results_cannot_promote(self):
+        t = self.trainer
+        t.test = exam.begin(freeze(t.model, 1), t.champion, seed=9)
+        stats = exam.summary(t.test)
+        for change in (dict(promote=True), dict(completed=exam.TOTAL, promote=True, candidateUpdate=2)):
+            with self.assertRaises(ValueError):
+                t.finish_exam(dict(stats, **change))
+        t.gpu.set_opponents.assert_not_called()
+        self.assertEqual(t.champion["update"], 0)

@@ -233,15 +233,15 @@ class PracticeStartTests(TestCase):
         folder = self.home / "competitive"
         folder.mkdir()
         (folder / "paused").touch()
-        (folder / "status.json").write_text(json.dumps(dict(version=1, pid=81, phase="placement")))
+        (folder / "status.json").write_text(json.dumps(dict(version=2, league=True, pid=81, phase="learning")))
         self.popen.return_value = Mock(pid=81, poll=Mock(return_value=None))
         with patch("start.running", side_effect=lambda task: task == "competitive" and self.popen.called):
             start.start(training_only=True, trainer="competitive")
             start.start(training_only=True)
-            with self.assertRaisesRegex(RuntimeError, "Pause Competitive"):
+            with self.assertRaisesRegex(RuntimeError, "Pause Autonomous League"):
                 start.start_match()
         self.popen.assert_called_once()
-        self.assertEqual(self.popen.call_args.args[0][-2:], ["competitive_train.py", "--watch"])
+        self.assertEqual(self.popen.call_args.args[0][-2:], ["league_train.py", "--watch"])
         self.assertTrue((match / "paused").exists())
         self.assertTrue((folder / "enabled").exists())
         self.assertFalse((folder / "paused").exists())

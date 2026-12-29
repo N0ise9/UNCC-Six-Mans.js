@@ -9,7 +9,7 @@
 <style>
 *{box-sizing:border-box}
 :root{--base:#0a1017;--panel:#121d28;--line:#2a394a;--text:#edf4fb;--muted:#acbecf;--mint:#7be8c1;--blue:#83c8ff;--amber:#ffbb76;--violet:#c8b0ff}
-body{margin:0;background:radial-gradient(ellipse 58rem 31rem at 74% -13rem,#19443d,transparent),var(--base);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse 58rem 31rem at 74% -13rem,#19443d,transparent),var(--base);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
 main{width:min(95%,1320px);margin:auto;padding:26px 0 50px}
 header,.row,.inline,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,.row{justify-content:space-between}
@@ -702,25 +702,44 @@ footer{margin:20px 3px;max-width:1030px}
 #competitivePanel{overflow-wrap:anywhere}
 #competitiveActions{padding-block:14px}
 #competitiveActions>div:first-child{flex:1 1 420px}
-#competitiveSkills,#competitiveChecks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr));gap:12px;margin-top:12px}
-#competitiveSkills button{display:grid;gap:6px;padding:14px;text-align:left}
-#competitiveSkills button small{font-weight:400}
-#competitiveSkills .ticks{margin:0}
-#competitiveChecks article{padding:14px;background:#0b151e;border-radius:10px;min-width:0}
-#competitiveChecks article>p{margin:5px 0 10px}
-#competitiveChecks .airow{font-size:13px;align-items:flex-start}
-#competitiveChecks .airow b{flex:none}
-#competitiveChecks .label{margin:12px 0 5px}
 #competitivePanel .metrics{margin-top:12px}
 #competitivePanel .metrics dd{font-size:clamp(17px,2vw,24px)}
 #competitiveActions p{margin-top:2px}
-#competitiveNotes{margin-top:12px}
-#competitiveGPU{margin-top:12px;background:#0b151e;border-radius:10px;padding:12px 14px}
-#competitiveGPU .inline{gap:4px 15px}
-#competitiveGPU p{margin-top:4px}
-#competitiveMode{margin:9px 0 0}
+#leagueReport .row+p{margin:6px 0 10px}
+#leagueReport .inline{gap:5px 12px}
+#leagueReport .leagueMeta{margin-top:12px}
+#leaguePracticeNotes{margin:12px 0 0}
+#leagueMix{height:5px;border-radius:4px;margin:0 0 5px;background:linear-gradient(to right,var(--mint) 40%,var(--blue) 40% 70%,var(--amber) 70% 95%,var(--muted) 95%)}
+#leagueMix+.inline{margin-bottom:14px}
+#leagueCheck h3{margin:14px 0 3px}
+#leagueReport .leagueTable{overflow-x:auto}
+#leagueBreakdown td{white-space:nowrap}
+#leagueModes{display:flex;gap:5px;flex-wrap:wrap}
+#leagueModes button{min-height:32px;padding:5px 11px;font-size:13px}
+#leagueBreakdown{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:12px}
+#leagueReport article{background:#0d1620;border:1px solid var(--line);border-radius:11px;padding:14px;min-width:0}
+#leagueReport article h3{color:var(--blue)}
+#leagueReport table{width:100%;border-collapse:collapse;text-align:right;font-size:13px}
+#leagueReport :is(td,th){padding:9px 3px;border-bottom:1px solid var(--line)}
+#leagueReport tr:last-child td{border:0}
+#leagueReport th{font-size:12px;color:var(--muted);font-weight:500}
+#leagueReport :is(td,th):first-child{text-align:left;padding-left:0}
+#leagueReport :is(td,th):last-child{padding-right:0}
+#leagueReport .track{height:7px;background:#283747;border-radius:6px;overflow:hidden;margin:9px 0}
+#leagueReport .track i{display:block;height:100%;background:var(--mint)}
+#leagueHistory{list-style:none;padding:0;margin-bottom:0}
+#leagueHistory li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;border-top:1px solid var(--line);padding:11px 0}
+#leagueHistory li:last-child{padding-bottom:0}
+#leagueHistory li>p{flex:1 1 280px}
+#leagueHistory li>strong{font-size:14px}
+@media(max-width:480px){
+  #leagueReport article{padding:10px}
+  #leagueReport table,#leagueReport th{font-size:12px}
+  #leagueModes button{padding:4px 8px}
+}
 #matchPanel{overflow-wrap:anywhere;margin-top:0}
 #matchPlay{margin-bottom:16px;border-top:0;border-radius:0 0 14px 14px;gap:8px 22px;padding-block:12px}
+#matchPanel:has(>#matchArchive[hidden]) #matchPlay{border:1px solid var(--line);border-radius:14px;margin-top:16px}
 #matchPlay>div:first-child{flex:1 1 440px}
 #matchPlayGuide{margin-block:6px 3px;color:var(--text)}
 #matchPlay button{min-height:42px}
@@ -764,6 +783,9 @@ footer{margin:20px 3px;max-width:1030px}
   #matchPanel .metrics>div{padding:12px}
   #trainingViews{gap:6px}
   #trainingViews button{font-size:12px;padding:7px}
+}
+@media(max-width:490px){
+  #trainingViews{display:grid;grid-template-columns:auto 1fr}
 }
 #practice:has(>#matchPanel:not([hidden]))>#aiControls{border-radius:14px 14px 0 0}
 #matchPlayTitle{font-size:16px}
@@ -1024,12 +1046,13 @@ footer{margin:20px 3px;max-width:1030px}
     <div id="lanDriver" class="row" hidden>
       <label>Norm controls<br>
         <select id="lanControlMode" aria-describedby="lanControlHelp" disabled>
-          <option value="learner">Learner · LAN champion</option>
+          <option value="champion">Latest league champion</option>
+          <option value="learner">Legacy match learner</option>
           <option value="protected">Protected · original controls</option>
           <option value="standard">Standard · regular match policy</option>
         </select>
       </label>
-      <p id="lanControlHelp">This sets the controls for every Norm on either team in the next match, including when you play. If the selected model is unavailable, Norm uses Standard.</p>
+      <p id="lanControlHelp">This applies to every Norm on either team from the next match.</p>
     </div>
     <div class="row">
       <div>
@@ -1112,44 +1135,53 @@ footer{margin:20px 3px;max-width:1030px}
   </div>
   <div id="practice" hidden>
     <div id="trainingViews" class="inline" role="group" aria-label="Training phase" hidden>
+      <button id="competitiveView" type="button" aria-controls="competitivePanel" hidden>Autonomous League</button>
       <button id="matchView" type="button" aria-controls="matchPanel">Match training</button>
       <button id="brainView" type="button" aria-controls="brainPanel">Brain</button>
-      <button id="competitiveView" type="button" aria-controls="competitivePanel" hidden>Competitive Academy</button>
       <button id="academyView" type="button" aria-controls="academy">Academy</button>
     </div>
     <div id="competitivePanel" hidden>
-      <section class="block row" id="competitiveActions" aria-label="Competitive Academy controls">
+      <section class="block row" id="competitiveActions" aria-label="Training controls">
         <div>
           <b id="competitiveState" role="status"></b>
           <p id="competitiveHelp"></p>
           <p id="competitiveError" role="alert" class="amber"></p>
         </div>
         <div class="inline">
-          <button id="competitiveStart" aria-describedby="competitiveHelp" type="button" disabled>Start competitive training</button>
+          <button id="competitiveStart" aria-describedby="competitiveHelp" type="button" disabled>Start league training</button>
           <button id="competitiveStop" type="button" disabled>Pause</button>
         </div>
       </section>
-      <div id="competitiveReport" hidden>
-        <section class="block" aria-label="Competitive training progress">
-          <div class="row">
-            <h2 id="competitiveFocus"></h2>
-            <span class="tag mint" id="competitiveCount"></span>
-          </div>
-          <dl class="metrics" id="competitiveMetrics"></dl>
-          <div id="competitiveGPU" hidden>
-            <div class="row"><b id="competitiveGPUState"></b><div class="inline" id="competitiveGPUTotals"></div></div>
-            <p id="competitiveGPUHelp"></p>
-          </div>
-          <div id="competitiveSkills" role="group" aria-label="Choose a skill to inspect"></div>
-          <p id="competitiveNotes"></p>
+      <div id="leagueReport" hidden>
+        <section class="block">
+          <div class="row"><h2>Full matches on the GPU</h2><span id="leagueDevice" class="tag"></span></div>
+          <dl class="metrics" id="leagueMetrics"></dl>
+          <div id="leagueMeta" class="inline leagueMeta"></div>
         </section>
         <section class="block">
           <div class="row">
-            <h2 id="competitiveDetail"></h2>
-            <button type="button" id="competitiveFollow" hidden>Show current skill</button>
+            <h2>Practice results</h2>
+            <div id="leagueModes" role="group" aria-label="Practice results by mode">
+              <button type="button" value="0" aria-pressed="true">All modes</button>
+              <button type="button" value="1" aria-pressed="false">1v1</button>
+              <button type="button" value="2" aria-pressed="false">2v2</button>
+              <button type="button" value="3" aria-pressed="false">3v3</button>
+            </div>
           </div>
-          <p id="competitiveMode" class="blue" hidden></p>
-          <div id="competitiveChecks"></div>
+          <p>Each game lasts five minutes plus overtime if tied. Choose one mode for touches and overtime counts.</p>
+          <div aria-hidden="true" id="leagueMix"></div>
+          <div class="inline" aria-label="Field allocation">
+            <small class="mint">40% self-play</small><small class="blue">30% champion</small>
+            <small class="amber">25% Nexto</small><small>5% earlier Norm</small>
+          </div>
+          <div id="leagueBreakdown"></div>
+          <p id="leaguePracticeNotes"></p>
+        </section>
+        <section class="block">
+          <div class="row"><h2>Champion checks</h2><b id="leagueCheckStatus" class="blue"></b></div>
+          <p id="leagueCheckHelp"></p>
+          <div id="leagueCheck"></div>
+          <ol id="leagueHistory" aria-label="Recent champion decisions"></ol>
         </section>
       </div>
     </div>
@@ -1236,7 +1268,7 @@ footer{margin:20px 3px;max-width:1030px}
               <div id="brainInspect" class="sub"></div>
               <div class="brainEstimates">
                 <div><span>Predicted return</span><b id="brainValue"></b></div>
-                <div id="brainRewardBox"><span>Decision reward</span><b id="brainReward"></b></div>
+                <div id="brainRewardBox"><span id="brainRewardLabel">Decision reward</span><b id="brainReward"></b></div>
               </div>
             </section>
             <section class="brainOutput">
@@ -1250,8 +1282,8 @@ footer{margin:20px 3px;max-width:1030px}
         <details id="brainNotes">
           <summary>How to read the brain</summary>
           <p>Each square shows one neural input or activation. Brighter colors mean a larger magnitude. Purple is negative and mint is positive. The display rounds to hundredths and clips at ±1. Signed values don't measure importance or explain intent.</p>
-          <p>The model predicts a discounted total of future rewards. The decision reward is the credit assigned to that individual action after the simulation checks outcomes. Both can be negative. Neither number is a win probability.</p>
-          <p>The model chooses new commands 15 times a second. White marks show the model's center for each axis before exploration. Button percentages are the model's chances of pressing each button. Assisted predictions include the underlying driver's proposal. Braking pulses can change individual physics ticks after a command.</p>
+          <p>The model predicts a discounted total of future rewards. This estimate can be negative and does not give a win probability. <span id="brainRewardNote"></span></p>
+          <p>The model chooses new commands 15 times a second. White marks show the model's center for each axis before exploration. Button percentages are the model's chances of pressing each button. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
           <p>Norm attacks to the right. The dashed path projects up to three seconds without another touch. The time estimates assume the ball stays on this path. A new hit changes the forecast.</p>
         </details>
       </div>
@@ -1278,6 +1310,7 @@ footer{margin:20px 3px;max-width:1030px}
           <p>Play opens the game in offline RLBot mode if needed. Stopping the watcher prevents future joins. Your game and training stay open.</p>
         </details>
       </section>
+      <div id="matchArchive">
       <section id="matchStage" aria-labelledby="matchStageName">
         <div class="row">
           <div>
@@ -1405,6 +1438,7 @@ footer{margin:20px 3px;max-width:1030px}
           </section>
         </div>
       </details>
+      </div>
     </div>
     <div id="academy" class="block" hidden>
       <section id="academyLesson" aria-labelledby="lessonRequirements">
@@ -4933,10 +4967,11 @@ footer{margin:20px 3px;max-width:1030px}
         state==='stopping'?'Saving match checkpoint…':m.phase==='error'?'Match training interrupted':
         state==='idle'?'Match training idle':'Match training paused';
     }
-    if(c?.running&&!trainingRequest)label=c.stopping?'Saving competitive checkpoint…':'Competitive Academy running';
-    if(trainingRequest?.competitive)label=trainingRequest.target==='running'?'Confirming competitive training…':
-      trainingRequest.state==='starting'?'Starting competitive training…':'Saving competitive checkpoint…';
-    $('aiTrainingScope').textContent=c?.running?'Match training is on hold. Open Competitive Academy for live results.':
+    if(c?.running&&!trainingRequest)label=c.stopping?'Saving checkpoint…':'Autonomous League running';
+    if(trainingRequest?.competitive)label=trainingRequest.target==='running'?'Confirming league training…':
+      trainingRequest.state==='starting'?'Starting league training…':'Saving checkpoint…';
+    $('aiTrainingScope').textContent=c?.running?'Open Autonomous League for live results.':
+      c?.league&&c.paused?'Resume the GPU learner on the Autonomous League tab. The match trainer uses a separate driver.':
       m?'Offline simulations. Stopping saves a checkpoint and leaves LAN play open.':!a?'Start or pause practice, replay learning and local study together.':
       memoryPause?'Free up system memory before starting training again.':
       passed?'The saved model keeps its progress. The previous Norm and replay learning remain paused.':
@@ -4947,7 +4982,7 @@ footer{margin:20px 3px;max-width:1030px}
       number(a.curriculum?.tail)?'Every batch has fresh starts. Successful stops tighten the next batch’s limits only when the batch meets both error targets.':
       a.curriculum?.needed?'Every batch has fresh starts. Each successful stop tightens the next batch’s limits until they match the exam.':
       'This network starts from scratch. The previous Norm and replay learning remain paused.';
-    $('aiStop').textContent=c?.running?'Pause competitive training':m?'Stop match training':'Stop training';
+    $('aiStop').textContent=c?.running?'Pause league training':m?'Stop match training':'Stop training';
     $('aiStart').textContent=m?'Start match training':passed&&!mastered?'Continue training':'Start training';
     if(status.textContent!==label){
       status.textContent=label;
@@ -5029,16 +5064,18 @@ footer{margin:20px 3px;max-width:1030px}
   $('aiStop').onclick=()=>changeTraining('stop');
   $('competitiveStart').onclick=()=>changeTraining('start',true);
   $('competitiveStop').onclick=()=>changeTraining('stop',true);
-  const controlNames={learner:'Learner',protected:'Protected',standard:'Standard'};
+  const controlNames={champion:'Latest league champion',learner:'Legacy match learner',protected:'Protected',standard:'Standard'};
   let playRequest=null,lastPlayPhase;
   function showPlay(m){
     const play=m?.play,state=$('matchPlayState');
     const labels={waiting:'Waiting for Rocket League',connected:'Connected to RLBot',playing:'Playing'};
     const active=!!labels[play?.phase];
+    const champion=play?.controlMode==='champion';
     state.textContent=playRequest?(playRequest==='start'?'Starting offline play…':'Stopping watcher…'):
+      active&&champion?labels[play.phase]+' · League champion'+(number(play.controlUpdates)?' #'+fmt(play.controlUpdates):''):
       play?.phase==='playing'&&play.generation===0?'Bots playing':
-      active?labels[play.phase]+' · G'+fmt(play.generation):'Watcher off';
-    if(!playRequest&&play?.phase==='playing'&&play.generation&&controlNames[play.controlMode]){
+      active?labels[play.phase]+(play.generation?' · G'+fmt(play.generation):''):'Watcher off';
+    if(!playRequest&&!champion&&play?.phase==='playing'&&play.generation&&controlNames[play.controlMode]){
       const activeDriver=play.controlMode==='learner'&&m.freedom?.autonomous?
         (play.autonomous?'Learner (autonomous)':'Learner (assisted)'):controlNames[play.controlMode];
       state.textContent+=' · '+activeDriver;
@@ -5089,6 +5126,7 @@ footer{margin:20px 3px;max-width:1030px}
   const brain=(()=>{
     const panel=$('brainPanel'),scrub=$('brainScrub'),speed=$('brainSpeed');
     let source='training',sample=null,index=0,paused=false,offline=false,missing=false,focus=null;
+    let league=null;
     let open=false,loading=false,session=0,wake,advance,pin=null,lanEndpoint=null;
     const axes=[],buttons=[],layers=[];
     const colors=['#79e9c4','#83c8ff','#ffb471'];
@@ -5100,20 +5138,26 @@ footer{margin:20px 3px;max-width:1030px}
     const current=()=>sample?.frames[index];
     const live=()=>open&&!document.hidden;
     const ageMs=()=>Math.max(0,Date.now()-sample.updated);
-    const stale=()=>sample&&(missing||ageMs()>(source==='lan'?1000:40000)||sample.updated>Date.now()+2000);
+    const leagueTrace=s=>s?.source==='training'&&Number.isSafeInteger(s.leagueUpdate)&&s.leagueUpdate>=0;
+    const stale=()=>sample&&(missing||ageMs()>(source==='lan'?1000:40000)||sample.updated>Date.now()+2000||
+      (source==='training'&&league&&(!league.running||league.stopping)));
     const automatic=()=>$('autoRefresh').checked;
     function status(){
-      const lan=source==='lan',old=stale();
-      const text=paused?'Paused':offline?'Feed offline':!sample?'Waiting for '+(lan?'LAN':'training'):
-        old||!automatic()?'Last sample':lan?'Live LAN':'Following training';
+      const lan=source==='lan',old=stale(),gpu=!lan&&(league||leagueTrace(sample));
+      const text=paused?'Paused':offline?'Feed offline':!sample?
+        (lan?'Waiting for LAN':gpu?league?.paused?'League paused':'Waiting for league training':'Waiting for training'):
+        old||!automatic()?'Last sample':lan?'Live LAN':gpu?'Following league training':'Following training';
       show('brainStatus',text);
       $('brainStatus').className=offline||old?'amber':paused||!sample||!automatic()?'':'mint';
       const ms=sample&&ageMs();
       show('brainAge',!sample?'':lan&&ms<1000?ms+' ms ago':ms<60000?Math.floor(ms/1000)+'s ago':date(sample.updated));
       show('brainHelp',offline?'The study watcher is unavailable. Reopen the dashboard from the practice launcher.':
-        !sample||old?(lan?'Waiting for a learner in a balanced, bot-only LAN match. A running driver needs the new code at launch.':
-          'Waiting for the next Autonomous update. The first sample can take a full training cycle.'):
-        lan?'One learner in a bot-only match. Up to 15 decisions per second. Pause to review the latest six.':
+        lan?(!sample||old?'Waiting for Norm in a balanced, bot-only LAN match.':
+          'One Norm in a bot-only match. Up to 15 decisions per second. Pause to review recent inputs.'):
+        gpu?(league&&(!league.running||league.stopping)?'Start or resume the Autonomous League for new decisions against Nexto.':
+          !sample||old?'Waiting for a new sample from a GPU league game against Nexto.':
+          'Follow one car against Nexto in a GPU league game. Pause to inspect a decision and its immediate team reward.'):
+        !sample||old?'Waiting for the next Autonomous update. The first sample can take a full training cycle.':
           'One Autonomous car in a full simulation. Each new update brings the latest decisions and their rewards.');
       $('brainPause').textContent=paused?'Resume':'Pause';
       $('brainSpeed').hidden=lan;
@@ -5253,7 +5297,7 @@ footer{margin:20px 3px;max-width:1030px}
       const [fuel,velocity,eta,rival,danger,kickoff,role]=r.read;
       const opponent=({Nexto:'Nexto',self:'Frozen self',protected:'Protected',standard:'Standard',LAN:'LAN'})[s.rival];
       show('brainDriver',s.driver==='autonomous'?'Autonomous Norm':'Assisted Norm');
-      show('brainGeneration','G'+fmt(s.generation));
+      show('brainGeneration',leagueTrace(s)?'League update '+fmt(s.leagueUpdate):'G'+fmt(s.generation));
       show('brainRival',format(s.mode)+(s.rival==='LAN'?' on LAN':' vs '+opponent)+' · '+(s.side?'Orange':'Blue')+' attacks →');
       show('brainUs',r.score[s.side]);show('brainThem',r.score[1-s.side]);
       $('brainUs').className=$('brainTeam').className=s.side?'amber':'blue';
@@ -5291,6 +5335,11 @@ footer{margin:20px 3px;max-width:1030px}
         value.textContent=(on?'On':'Off')+' · '+fmt(100*r.policy[i+5])+'%';
       }
       show('brainCommandHint','Button percentages show press probability. Negative throttle brakes or reverses.');
+      $('brainAssistedNote').hidden=s.driver!=='assisted';
+      show('brainRewardLabel',leagueTrace(s)?'Team reward':'Decision reward');
+      show('brainRewardNote',leagueTrace(s)?
+        'Team reward is the immediate change credited to Norm’s team at this decision. It can reflect a change in danger even when the score stays the same.':
+        r.reward==null?'':'The decision reward is the credit assigned to that individual action after the simulation checks outcomes.');
       show('brainValue',signed(r.value,3));$('brainRewardBox').hidden=r.reward==null;
       if(r.reward!=null){
         show('brainReward',signed(r.reward,4));
@@ -5331,7 +5380,8 @@ footer{margin:20px 3px;max-width:1030px}
         const next=(await response.json()).sample;
         if(id!==session||paused||!live())return;
         offline=false;
-        missing=next?.source!==source||!next.frames?.length;
+        missing=next?.source!==source||!next.frames?.length||
+          (source==='training'&&league&&!leagueTrace(next));
         if(!missing&&next.updated!==sample?.updated){
           sample=next;
           index=source==='lan'?sample.frames.length-1:0;
@@ -5383,9 +5433,20 @@ footer{margin:20px 3px;max-width:1030px}
     scrub.oninput=()=>seek(Number(scrub.value));
     document.addEventListener('visibilitychange',visibility);
     return {
-      show(on){
+      show(on,training){
+        const changed=source==='training'&&!!training!==!!league;
+        league=training;
+        show('brainTraining',league?'League training':'Training');
+        if(changed){
+          sample=focus=pin=null;
+          paused=offline=missing=false;
+          $('brainScene').hidden=$('brainPlayback').hidden=true;
+        }
         panel.hidden=!on;
-        if(open===on)return;
+        if(open===on&&!changed){
+          if(open&&league)status();
+          return;
+        }
         if(on&&!axes.length)setup();
         open=on;visibility();
       },
@@ -5393,9 +5454,13 @@ footer{margin:20px 3px;max-width:1030px}
       preference(){if(open){status();schedulePoll();}}
     };
   })();
-  let archiveSelected=false,brainSelected=new URLSearchParams(location.search).get('view')==='brain';
-  let competitiveSelected=new URLSearchParams(location.search).get('view')==='competitive';
+  const initialTrainingView=new URLSearchParams(location.search).get('view');
+  let archiveSelected=false,brainSelected=initialTrainingView==='brain';
+  let competitiveSelected=initialTrainingView==='competitive',chooseLeague=initialTrainingView===null;
+  const leagueHome=ai=>!!ai?.competitive&&!ai.watching&&!ai.stopping&&
+    (ai.competitive.league||ai.match?.stage===7||!!ai.competitive.parentGeneration);
   function trainingView(archive,inspect=false,competitive=false){
+    chooseLeague=false;
     archiveSelected=archive;brainSelected=inspect;competitiveSelected=competitive;
     switchView();
     showPractice();
@@ -5405,141 +5470,142 @@ footer{margin:20px 3px;max-width:1030px}
   $('brainView').onclick=()=>trainingView(false,true);
   $('competitiveView').onclick=()=>trainingView(false,false,true);
 
-  let competitiveArea=null,competitiveExpiry;
-  const competitivePhase={starting:'Starting',learning:'Practicing',placement:'Testing this tier',
-    exam:'Full-speed exam',retention:'Retesting an earlier skill',complete:'Course complete',review:'Precision review needed'};
+  let competitiveExpiry;
   function showCompetitiveControls(ai){
     const c=ai.competitive,state=$('competitiveState'),start=$('competitiveStart'),stop=$('competitiveStop');
     const busy=ai.watching||ai.stopping,ready=!!c.parentGeneration||ai.match?.stage===7;
     const pending=trainingRequest?.competitive;
     const stale=c.running&&Date.now()-Date.parse(c.updatedAt)>=120000;
-    const finished=c.phase==='complete'||c.phase==='review';
-    state.textContent=pending?$('aiTrainingState').textContent:c.stopping?'Saving competitive checkpoint…':
-      stale?'Training status out of date':c.running||finished?competitivePhase[c.phase]:
-      c.phase==='error'?'Training interrupted':c.paused?'Paused':c.updatedAt?'Offline':'Ready to start';
-    state.className=['error','review'].includes(c.phase)||c.stopping||stale?'amber':c.running||finished?'mint':'';
-    $('competitiveHelp').textContent=c.phase==='error'?'Check the local competitive training log before restarting.':
-      c.phase==='review'?'The competitive tests passed. Review the original Academy rechecks below before using these results.':
-      c.running?'Norm practices against Nexto. Pausing saves progress and leaves LAN play open.':
-      finished?'The results below are saved separately from the original Academy and LAN driver.':
-      busy?'Stop match training on the Match training tab before starting competitive practice.':
-      !ready?'Competitive training unlocks with the stage 7 autonomous driver.':
-      'Practice starts against a delayed Nexto. Each tier shortens the delay until Nexto plays at full speed. The original Academy stays intact.';
-    start.disabled=!!trainingRequest||c.running||busy||!ready||finished;
-    start.textContent=c.updatedAt?'Resume competitive training':'Start competitive training';
+    state.textContent=pending?$('aiTrainingState').textContent:c.stopping?'Saving checkpoint…':
+      stale?'Training status out of date':c.running&&!c.league?'Previous trainer still running':
+      c.running?c.phase==='starting'?'Starting league…':'Playing full matches':
+      c.phase==='error'?'Training interrupted':!c.league?'Ready to start':c.paused?'Paused':'Offline';
+    state.className=c.phase==='error'||c.stopping||stale?'amber':c.running?'mint':'';
+    $('competitiveHelp').textContent=c.phase==='error'?'Check the local training log before restarting.':
+      stale?'Waiting for a fresh report.':
+      c.running?c.league?'Pause to save progress. Training and LAN play run independently.':
+        'Pause the previous trainer to start the league.':
+      busy?'Stop match training on the Match training tab before starting the league.':
+      !ready?'League training unlocks with the stage 7 autonomous driver.':
+      c.league?'Resume from the last saved update. New matches start with the saved learner and champion.':
+      'Start full GPU matches against Norm and Nexto. Existing Academy progress and the LAN driver stay protected.';
+    start.disabled=!!trainingRequest||c.running||busy||!ready;
+    start.textContent=c.league&&c.updatedAt?'Resume league training':'Start league training';
+    start.hidden=c.running;
+    stop.hidden=!c.running;
     stop.disabled=!!trainingRequest||!c.running||c.stopping;
     clearTimeout(competitiveExpiry);
     if(stale){
-      $('competitiveView').textContent='Competitive Academy';
-      if(!trainingRequest)$('aiTrainingState').textContent='Competitive status out of date';
+      $('competitiveView').textContent='Autonomous League';
+      if(!trainingRequest)$('aiTrainingState').textContent='League status out of date';
     }
     if(c.running&&!stale)competitiveExpiry=setTimeout(()=>{
       if(practiceSnapshot?.practice?.competitive)showCompetitiveControls(practiceSnapshot.practice);
     },Math.max(1,120001+Date.parse(c.updatedAt)-Date.now()));
   }
-  function competitiveResult(name,sample,target,needed){
-    const box=el('article'),title=el('div',null,'row');
-    title.append(el('h3',name));
-    box.append(title);
-    const result=sample?.qualified;
-    if(result===true||result===false)title.append(el('b',result?'Passed':'Retry',result?'mint':'amber'));
-    if(!sample){box.append(el('p','No test yet.'));return box;}
-    const {total,passed,tier}=sample;
-    target=sample.requiredRate??target;
-    const requirement=pc(target,1);
-    box.append(el('p',(tier?'Tier '+tier+' · ':'')+fmt(total)+' / '+fmt(sample.needed??needed)+' starts · '+requirement+' required'));
-    if(!total)return box;
-    const line=(name,n,d)=>{
-      const value=pc(n,d)+' · '+fmt(n)+'/'+fmt(d);
-      box.append(aiRow(name,value,d&&n<target*d?'amber':''));
-    };
-    line('All criteria',passed,total);
-    for(const [size,mode] of Object.entries(sample.modes))line(format(size),mode.passed,mode.total);
-    box.append(el('div','Criteria · lowest first','label'));
-    for(const [criterion,n] of Object.entries(sample.checks).sort((a,b)=>a[1]-b[1]))line(criterion,n,total);
-    return box;
-  }
-  function showCompetitive(c){
-    const skills=c.skills;
-    $('competitiveReport').hidden=!skills?.length;
-    if(!skills?.length)return;
-    const gpu=c.gpuPractice,continuous=gpu?.continuous;
-    const current=skills.find(s=>s.area===((continuous?c.active:c.assessing)||c.active));
-    const selected=skills.find(s=>s.area===competitiveArea)??current??skills[0];
-    const tier=s=>'Tier '+fmt(s.tier)+'/7';
-    const delay=s=>s.delayMs?fmt(s.delayMs)+' ms delay':'Full speed';
-    $('competitiveFocus').textContent=current?current.name+' · '+tier(current)+' · '+delay(current):
-      c.phase==='retention'?'Checking original Academy precision':'Course results';
-    $('competitiveCount').textContent=fmt(skills.filter(s=>s.qualified).length)+' of '+fmt(skills.length)+' qualified';
-    list('competitiveMetrics').append(
-      continuous?desc('GPU practice',fmt(gpu.starts),c.running&&number(gpu.startsPerSecond)?num(gpu.startsPerSecond,' starts/s',1):'Total simulated starts'):
-        desc('RocketSim starts',fmt(c.attempts),number(c.decisions)?fmt(c.decisions)+' decisions':'Excludes assessments'),
-      desc('Network updates',fmt(c.updates),'From generation '+fmt(c.parentGeneration)),
-      continuous?desc('RocketSim checks',number(c.testingUpdate)?'Update '+fmt(c.testingUpdate):'Between tests',fmt(c.workers)+' CPU workers'):
-        desc('Simulation workers',fmt(c.workers),[c.device,c.lastBatchSeconds?num(c.lastBatchSeconds,' s last batch',2):''].filter(Boolean).join(' · ')),
-      desc('Academy certificates',fmt(c.certificates),'Original precision training'));
-    $('competitiveGPU').hidden=!gpu;
-    if(gpu){
-      const label=$('competitiveGPUState');
-      const active=gpu.enabled&&c.running&&!c.stopping&&!!c.active;
-      label.textContent=(continuous?'Continuous GPU practice':'GPU practice')+' · '+
-        (!gpu.enabled?'Off':active?'Running':'Stopped')+(gpu.mode?' · '+format(gpu.mode):'');
-      label.className=active?'mint':'sub';
-      const totals=continuous?[fmt(gpu.fields)+' fields',fmt(gpu.decisions)+' decisions',
-        fmt(gpu.moveUpdates??0)+' movement updates',fmt(gpu.duringTests??0)+' updates during tests']:
-        [fmt(gpu.fields)+' fields',fmt(gpu.starts)+' starts',fmt(gpu.decisions)+' decisions',
-        fmt(gpu.updates)+' updates',num(gpu.seconds,' s',1)];
-      list('competitiveGPUTotals').append(...totals.map(value=>el('small',value)));
-      const tested=skills.find(s=>s.area===c.assessing);
-      $('competitiveGPUHelp').textContent=continuous?
-        (tested&&number(c.testingUpdate)?(active?'RocketSim is checking ':'Saved test for ')+tested.name+
-          ' at update '+fmt(c.testingUpdate)+'. '+(active?'The learner continues at update '+fmt(c.updates)+'. ':''):'')+
-          'Only frozen RocketSim tests can advance Norm.'+
-          (number(c.qualifiedUpdate)?' Last qualified copy at update '+fmt(c.qualifiedUpdate)+'.':''):
-        'GPU starts are separate from RocketSim practice. Only RocketSim tests count toward tier advancement and graduation.';
+  const leagueOpponents={self:'Self-play',champion:'Champion',nexto:'Nexto',history:'Earlier Norm'};
+  const leaguePairings={headToHead:'Candidate vs champion',candidateNexto:'Candidate vs Nexto',championNexto:'Champion vs Nexto'};
+  let leagueMode=0;
+  for(const button of $('leagueModes').children)button.onclick=()=>{
+    leagueMode=+button.value;
+    showLeague(practiceSnapshot.practice.competitive);
+  };
+  function leagueTable(items,scores,caption,expanded=false){
+    const table=el('table'),head=table.createTHead().insertRow(),body=table.createTBody();
+    table.setAttribute('aria-label',caption);
+    const columns=[items===leagueOpponents?'Opponent':'Pairing','Games','W–D–L','Won','Goals'];
+    if(expanded)columns.push('Touches','Overtime');
+    for(const label of columns){
+      const th=el('th',label);
+      th.scope='col';
+      head.append(th);
     }
-    const grid=$('competitiveSkills');
-    for(const [i,s] of skills.entries()){
-      let button=grid.children[i];
-      if(!button){button=el('button');button.type='button';grid.append(button);}
-      button.onclick=()=>{competitiveArea=s.area;showCompetitive(c);};
-      button.setAttribute('aria-pressed',String(s===selected));
-      const title=el('span',null,'row'),line=el('span',null,'row');
-      const paper=s.placement?.qualified==null?s.lastPlacement:s.placement;
-      const {passed,total}=(continuous?paper:s.recent)??{passed:0,total:0};
-      const badge=c.assessing===s.area&&continuous?'Testing':s.qualified?'Qualified':s.focusMode?format(s.focusMode)+' focus':s===current?'Current':s.attempts||s.gpuStarts?'Practiced':'Upcoming';
-      title.append(el('b',s.name),el('small',badge,s.qualified?'mint':s===current?'blue':''));
-      const track=el('span',null,'ticks'),fill=el('i');
-      fill.style.width=(total?100*passed/total:0)+'%';
-      fill.className=(continuous?paper?.qualified===false:total&&passed<s.requiredRate*total)?'amber':'mint';
-      track.append(fill);
-      line.append(el('small',tier(s)+' · '+delay(s)),el('b',total?pc(passed,total):'—'));
-      const outcome=continuous?(total?fmt(passed)+'/'+fmt(total)+' on tier '+fmt(paper.tier)+' test':'No completed test'):
-        fmt(passed)+'/'+fmt(total)+' in practice';
-      button.replaceChildren(title,line,track,el('small',outcome+' · '+pc(s.requiredRate,1)+' target'));
+    for(const [key,label] of Object.entries(items)){
+      const s=scores[key],self=key==='self',row=body.insertRow();
+      const record=[s.wins,s.draws,s.losses].map(n=>fmt(n)).join('–');
+      const stat=(total,ours,theirs)=>self?fmt(total):fmt(ours)+'–'+fmt(theirs);
+      const cells=[label,fmt(s.games),self||!s.games?'—':record,self?'—':pc(s.wins,s.games),
+        stat(s.goals,s.goalsFor,s.goalsAgainst)];
+      if(expanded)cells.push(stat(s.touches,s.touchesFor,s.touchesAgainst),fmt(s.overtimes));
+      for(const value of cells)row.insertCell().textContent=value;
     }
-    const audit=c.mechanical;
-    const skillName=id=>practiceSnapshot?.practice?.academy?.suite?.lessons?.find(s=>s.id===id)?.name||id.replaceAll('_',' ');
-    $('competitiveNotes').textContent='Each mode and criterion must clear the target. Only a test with frozen controls can advance a tier. The final exam requires 98% against full-speed Nexto.'+
-      (audit?' Original Academy rechecks · '+fmt(audit.checked)+'/'+fmt(audit.total)+' checked'+
-        (audit.lastSkill?' · '+skillName(audit.lastSkill)+' test '+fmt(audit.lastTest)+'/3 · '+
-          fmt(audit.lastPassed)+'/'+fmt(audit.lastTotal)+(audit.lastQualified?' passed':' needs review'):'')+
-        (audit.failed.length?' · Review needed for '+audit.failed.map(skillName).join(', '):'')+'.':'');
-    $('competitiveDetail').textContent=selected.name+' · '+tier(selected)+' · '+
-      (continuous?fmt(selected.gpuStarts??0)+' GPU starts since switch':fmt(selected.attempts)+' practice starts');
-    $('competitiveMode').hidden=!selected.focusMode;
-    $('competitiveMode').textContent=selected.focusMode?'Half of practice is reserved for '+format(selected.focusMode)+
-      ', the weakest mode. The rest rotates through all modes. Tests stay balanced.':'';
-    $('competitiveFollow').hidden=!competitiveArea||!current;
-    const checks=list('competitiveChecks');
-    if(!continuous)checks.append(competitiveResult('Practice',selected.recent,selected.requiredRate,selected.windowSize));
-    if(continuous&&selected.placement?.qualified==null&&selected.lastPlacement)
-      checks.append(competitiveResult('Last completed test',selected.lastPlacement));
-    checks.append(competitiveResult('Tier test',selected.placement),competitiveResult('Full-speed exam',selected.exam));
-    if(selected.retention)checks.append(competitiveResult('Retention test',selected.retention));
+    const scroll=el('div',null,'leagueTable');
+    scroll.append(table);
+    return scroll;
   }
-  $('competitiveFollow').onclick=()=>{competitiveArea=null;showCompetitive(practiceSnapshot.practice.competitive);};
-
+  function leagueChecks(c){
+    const exam=c.exam,latest=c.lastExam,check=list('leagueCheck'),history=list('leagueHistory');
+    const running=c.running&&!c.stopping;
+    $('leagueCheckStatus').textContent=exam?(running?'Testing update ':'Saved test for update ')+fmt(exam.candidateUpdate):
+      latest?(latest.promote===true?'Champion promoted':'Champion retained'):'Awaiting first check';
+    $('leagueCheckHelp').textContent=exam?
+      'A frozen copy faces champion '+fmt(exam.championUpdate)+'. Both copies also face Nexto.'+
+        (running?' The learner keeps playing.':''):
+      'Frozen copies play complete games from mirrored starts.'+
+      (number(c.nextExam)?' The next check requires update '+fmt(c.nextExam)+' and a finished match in each mode.':'');
+    if(exam){
+      const bar=el('div',null,'track'),fill=el('i');
+      fill.style.width=(100*exam.completed/exam.total)+'%';
+      bar.append(fill);
+      check.append(el('small',fmt(exam.completed)+' / '+fmt(exam.total)+' games complete · '+pc(exam.completed,exam.total)),bar);
+    }
+    const result=exam??latest;
+    if(result?.headToHead){
+      const scores=leagueMode&&result.modes?result.modes[leagueMode]:result;
+      const name=scores===result?'All modes':format(leagueMode);
+      const title=(exam?'Current check':'Last check')+' · '+name+' · Update '+fmt(result.candidateUpdate)+
+        ' against champion '+fmt(result.championUpdate);
+      check.append(el('h3',title),leagueTable(leaguePairings,scores,title));
+    }
+    const recent=(c.examHistory??[]).slice().reverse();
+    if(latest&&recent[0]?.candidateUpdate!==latest.candidateUpdate)recent.unshift(latest);
+    for(const row of recent.slice(0,5)){
+      if(typeof row.promote!=='boolean')continue;
+      const li=el('li');
+      li.append(el('strong','Update '+fmt(row.candidateUpdate)),
+        el('small',row.promote?'Promoted':'Retained '+fmt(row.championUpdate),row.promote?'mint':'sub'));
+      if(row.reason)li.append(el('p',row.reason));
+      history.append(li);
+    }
+    history.hidden=!history.children.length;
+  }
+  function showLeague(c){
+    const metrics=list('leagueMetrics'),meta=list('leagueMeta'),breakdown=list('leagueBreakdown');
+    const running=c.running&&!c.stopping;
+    const sizeKeys=leagueMode?[String(leagueMode)]:['1','2','3'];
+    const games=scores=>sum(Object.values(scores),s=>s.games);
+    const total=c.modes?sum(Object.values(c.modes),games):null;
+    for(const button of $('leagueModes').children)button.setAttribute('aria-pressed',String(+button.value===leagueMode));
+    $('leagueDevice').textContent=c.device??'GPU';
+    metrics.append(
+      desc('Learner update',fmt(c.updates),'Autonomous driver'),
+      desc('Champion update',fmt(c.championUpdate),c.championUpdate===0?'Starting driver':
+        number(c.promotions)?fmt(c.promotions)+(c.promotions===1?' promotion':' promotions'):'Frozen copy'),
+      desc('Completed games',fmt(total),'All modes · practice'),
+      desc('Simulated hours',number(c.fieldSeconds)?fmt(c.fieldSeconds/3600,1):'—',
+        running&&number(c.fieldSecondsPerSecond)?num(c.fieldSecondsPerSecond/60,' simulated min/s',1):'Across all fields'));
+    const notes=[];
+    if(c.fields)notes.push(fmt(c.fields)+' fields per mode');
+    if(c.mode)notes.push((running?'Latest batch · ':'Last batch · ')+format(c.mode));
+    if(number(c.decisions))notes.push(fmt(c.decisions)+' decisions');
+    if(number(c.moveUpdates))notes.push(fmt(c.moveUpdates)+' movement updates');
+    if(number(c.parentGeneration))notes.push('Starting generation '+fmt(c.parentGeneration));
+    for(const text of notes)meta.append(el('small',text));
+    if(c.modes){
+      for(const size of sizeKeys){
+        const mode=c.modes[size],card=el('article'),title=el('div',null,'row');
+        title.append(el('h3',format(size)),el('small',fmt(games(mode))+' finished'));
+        card.append(title,leagueTable(leagueOpponents,mode,format(size)+' practice',leagueMode!==0));
+        breakdown.append(card);
+      }
+    }else empty(breakdown,'Waiting for the first match report.');
+    const earlier=number(c.historyUpdate)?'New games against earlier Norm use league update '+fmt(c.historyUpdate)+'.':
+      number(c.historyAcademyUpdate)?'New games against earlier Norm use Academy update '+fmt(c.historyAcademyUpdate)+'.':'';
+    $('leaguePracticeNotes').textContent='W–D–L counts finished wins, draws and losses. '+
+      'Goals'+(leagueMode?', touches and overtime':'')+' include ongoing games. Self-play combines both teams.'+
+      (earlier?' '+earlier:'');
+    leagueChecks(c);
+  }
   function matchRecord(container,row){
     const labels=el('div',null,'row'),bar=el('div',null,'formBar');
     bar.setAttribute('aria-hidden','true');
@@ -6509,24 +6575,38 @@ footer{margin:20px 3px;max-width:1030px}
     matchOverview(m);
     performanceTrends(m);
   }
+  let leagueLan=false;
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(!ai?.match)archiveSelected=brainSelected=false;
     if(!ai?.match||!ai.competitive)competitiveSelected=false;
-    if(previous&&(!!ai?.academy!==!!previous.academy||!!ai?.match!==!!previous.match))switchView(ai);
+    const league=leagueHome(ai);
+    if(chooseLeague&&ai?.match&&league){
+      competitiveSelected=true;
+      chooseLeague=false;
+      switchView(ai);
+    }else if(previous&&(!!ai?.academy!==!!previous.academy||!!ai?.match!==!!previous.match||
+      league!==leagueHome(previous)))switchView(ai);
     const match=!!ai?.match&&!archiveSelected;
     $('trainingViews').hidden=!ai?.match;
     $('matchPanel').hidden=!match||brainSelected||competitiveSelected;
-    $('aiControls').hidden=brainSelected||competitiveSelected;
+    const playing=league&&!$('matchPanel').hidden;
+    if(playing!==leagueLan){
+      leagueLan=playing;
+      $('matchTeams').open=playing;
+    }
+    $('aiControls').hidden=league||brainSelected||competitiveSelected;
+    $('matchArchive').hidden=league;
     $('competitivePanel').hidden=!competitiveSelected;
     $('competitiveView').hidden=!ai?.competitive;
-    brain.show(match&&brainSelected);
+    $('matchView').textContent=league?'Play on LAN':'Match training';
+    brain.show(match&&brainSelected,league?ai.competitive:null);
     $('academy').hidden=!ai?.academy||match;
     if(!ai?.academy||match)$('lessonPath').hidden=$('roadmap').hidden=true;
     if(ai?.match){
       $('academyView').textContent='Academy · '+fmt(ai.academy.suite.completed.length)+'/'+fmt(ai.academy.suite.lessons.length);
       $('matchView').setAttribute('aria-pressed',String(match&&!brainSelected&&!competitiveSelected));
       $('competitiveView').setAttribute('aria-pressed',String(competitiveSelected));
-      $('competitiveView').textContent='Competitive Academy'+(ai.competitive?.running?' · Live':'');
+      $('competitiveView').textContent='Autonomous League'+(ai.competitive?.league&&ai.competitive.running?' · Live':'');
       $('brainView').setAttribute('aria-pressed',String(brainSelected));
       $('academyView').setAttribute('aria-pressed',String(!match));
     }
@@ -6534,10 +6614,15 @@ footer{margin:20px 3px;max-width:1030px}
     if(brainSelected)return;
     showTrainingControls(ai);
     if(competitiveSelected){
-      showCompetitive(ai.competitive);
+      $('leagueReport').hidden=!ai.competitive.league;
+      if(ai.competitive.league)showLeague(ai.competitive);
       return;
     }
     if(match){
+      if(league){
+        showPlay(ai.match);
+        return;
+      }
       showMatch(ai.match,ai.academy.suite.lessons);
       return;
     }
@@ -6943,6 +7028,7 @@ footer{margin:20px 3px;max-width:1030px}
   function configureLan(){
     const panel=$('lan'),picker=$('matchTeams');
     const driver=$('lanDriver'),modeSelect=$('lanControlMode');
+    const championOption=modeSelect.querySelector('[value="champion"]');
     const sides=['Blue','Orange'].map(side=>({
       bot:$('lan'+side+'Bot'),model:$('lan'+side+'Model'),info:$('lan'+side+'Info')
     }));
@@ -6963,11 +7049,16 @@ footer{margin:20px 3px;max-width:1030px}
       const [blue,orange]=read().map(id=>options.get(id));
       const shared=blue&&orange?blue.sizes.filter(n=>orange.sizes.includes(n)):[];
       const locked=busy||!available;
+      const champion=savedMode&&modeSelect.value==='champion';
+      const missing=champion&&championOption.disabled&&read().includes('norm');
+      $('lanControlHelp').textContent=champion?
+        'Every Norm loads the latest league champion when the next match begins.':
+        'This applies to every Norm on either team from the next match.';
       scan.disabled=busy;
       modeSelect.disabled=locked||!savedMode;
       $('lanReset').disabled=nexto.disabled=locked;
       $('lanSwap').disabled=locked||!blue||!orange||blue.id===orange.id;
-      save.disabled=locked||!shared.length||(!changed()&&!warning);
+      save.disabled=locked||!shared.length||missing||(!changed()&&!warning);
       for(const s of sides){
         s.bot.disabled=s.model.disabled=locked;
         s.model.parentElement.hidden=phase2||s.bot.value!=='norm';
@@ -6977,6 +7068,7 @@ footer{margin:20px 3px;max-width:1030px}
       }
       if(!locked){
         if(!blue||!orange)status('One or more selections are unavailable.','amber');
+        else if(missing)status('Waiting for a league champion. Refresh bots or choose another driver.','amber');
         else if(!shared.length)status('These teams have no match size in common.','amber');
         else status((changed()?'Unsaved changes':warning?'Review lineup':'Saved for next match')+' · '+names(shared),
           changed()||warning?'amber':'mint');
@@ -6998,7 +7090,9 @@ footer{margin:20px 3px;max-width:1030px}
     }
     function load(result,draft){
       const {bots,generations,blue,orange,active,host}=result;
-      const mode=phase2&&typeof result.controlMode==='string'&&Object.hasOwn(controlNames,result.controlMode)?result.controlMode:null;
+      const ready=phase2&&Number.isSafeInteger(result.championUpdate)&&result.championUpdate>=0;
+      const mode=phase2&&typeof result.controlMode==='string'&&Object.hasOwn(controlNames,result.controlMode)?
+        result.controlMode:ready?'champion':null;
       const automatic=!phase2?legacy:result.normAvailable===false?
         {...latest,detail:'Waiting for a Phase 2 model. A lineup with Norm needs a saved model to play.'}:
         mode?{...latest,name:'Norm',detail:'Uses the Norm controls selected below.'}:latest;
@@ -7016,11 +7110,14 @@ footer{margin:20px 3px;max-width:1030px}
       saved=[blue,orange];
       savedMode=mode;
       driver.hidden=!mode;
+      championOption.disabled=!ready;
+      championOption.hidden=!ready&&mode!=='champion'&&draft?.mode!=='champion';
+      championOption.textContent=controlNames.champion+(ready?' #'+fmt(result.championUpdate):' · unavailable');
       modeSelect.value=mode&&draft?.mode||mode||'learner';
-      $('lanReset').textContent=mode?'All Norm':'All Norm · latest';
+      $('lanReset').textContent=ready?'All Norm · latest champion':mode?'All Norm':'All Norm · latest';
       const title=id=>id==='norm'?(mode?'Norm':'Norm (latest)'):options.get(id)?.name??'Unavailable';
       $('lanSaved').textContent='Saved lineup · Blue '+title(blue)+' / Orange '+title(orange)+
-        (mode?' · Norm controls · '+controlNames[mode]:'');
+        (mode?' · Norm controls · '+(mode==='champion'?championOption.textContent:controlNames[mode]):'');
       $('lanHost').hidden=false;
       $('lanHost').className='tag '+(host?'mint':'amber');
       $('lanHost').textContent=host?'LAN watcher running · Checked '+new Date().toLocaleTimeString():
@@ -7077,7 +7174,10 @@ footer{margin:20px 3px;max-width:1030px}
     }
     modeSelect.onchange=controls;
     $('lanSwap').onclick=()=>choose(read().reverse());
-    $('lanReset').onclick=()=>choose(['norm','norm']);
+    $('lanReset').onclick=()=>{
+      if(savedMode&&!championOption.disabled)modeSelect.value='champion';
+      choose(['norm','norm']);
+    };
     nexto.onclick=()=>choose(['norm',opponent.id]);
     save.onclick=()=>request(true);
     scan.onclick=()=>request();
@@ -7111,7 +7211,11 @@ footer{margin:20px 3px;max-width:1030px}
     const ai=location.hash==='#practice'&&practiceSnapshot;
     if(competitiveSelected&&ai?.practice?.competitive){
       const at=ai.practice.competitive.updatedAt;
-      $('updated').textContent=at?'Competitive report '+date(at):'Waiting for competitive training';
+      $('updated').textContent=at&&ai.practice.competitive.league?'League report '+date(at):'Waiting for league training';
+      return;
+    }
+    if(leagueHome(ai?.practice)&&!archiveSelected){
+      $('updated').textContent='';
       return;
     }
     $('updated').textContent=ai?.practice?.match&&!archiveSelected?(ai.practice.match.updatedAt?'Match report '+date(ai.practice.match.updatedAt):'Waiting for first match report'):ai?'Practice saved '+date(ai.updated):'Data saved '+date(data?.updated);
@@ -7124,9 +7228,10 @@ footer{margin:20px 3px;max-width:1030px}
     $('studyTabs').hidden=$('studyFooter').hidden=academy;
     $('brand').textContent=academy?'Norm  /  Training':'Norm  /  Match lab';
     const match=!!ai?.match&&!archiveSelected;
-    $('matchPageTitle').textContent=competitiveSelected?'Competitive Academy':brainSelected?'Norm’s brain':'Match training';
-    $('matchIntro').hidden=brainSelected||competitiveSelected;
-    document.title=competitiveSelected?'Competitive Academy · Norm':brainSelected?'Brain · Norm':match?'Match training · Norm':academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
+    const name=competitiveSelected?'Autonomous League':brainSelected?'Norm’s brain':leagueHome(ai)?'Play on LAN':'Match training';
+    $('matchPageTitle').textContent=name;
+    $('matchIntro').hidden=brainSelected||competitiveSelected||leagueHome(ai);
+    document.title=match?(brainSelected?'Brain':name)+' · Norm':academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
     if(academy)$('notice').hidden=true;
     $('matchHeading').hidden=!match;
     $('academyHeading').hidden=match||!(practice&&academy);
@@ -7154,7 +7259,7 @@ footer{margin:20px 3px;max-width:1030px}
       switchView();
       showPractice();
       $('report').hidden=false;
-      for(const id of open)if($(id))$(id).open=true;
+      for(const id of open)if(id!=='matchTeams'&&$(id))$(id).open=true;
       return;
     }
     const x=scrollX,y=scrollY;
@@ -7223,7 +7328,7 @@ footer{margin:20px 3px;max-width:1030px}
       try{showPractice(ai,previous);}
       catch(error){aiMode=filter;showPractice();throw error;}
       finally{
-        for(const id of open)if($(id))$(id).open=true;
+        for(const id of open)if(id!=='matchTeams'&&$(id))$(id).open=true;
         if(focus&&!focus.isConnected){
           const target=summary?$(summary)?.querySelector('summary'):[...$('aiModes').children].find(b=>b.value===modeButton);
           target?.focus({preventScroll:true});

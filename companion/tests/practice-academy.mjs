@@ -1521,6 +1521,32 @@ test("completed Academy unlocks match control without changing the Academy or re
   for (const file of ["training.paused", "replays.stop"]) assert.ok(fs.existsSync(path.join(folder, file)));
 });
 
+test("the file reader tracks live league reports independently of the paused match trainer", t => {
+  const { folder, read, save, live } = setup(t);
+  const suite = roadmap(watchSkills.length, true);
+  save({ phase:"mastered", curriculum:course(drivingLevels), suite, skill:suite.lessons.at(-1).name });
+  for (const name of ["match", "competitive"]) {
+    fs.mkdirSync(path.join(folder, name));
+    fs.writeFileSync(path.join(folder, name, "enabled"), "");
+  }
+  fs.writeFileSync(path.join(folder, "match", "paused"), "");
+  const file = path.join(folder, "competitive", "status.json");
+  const report = { version:2, league:true, pid:99, phase:"learning", updatedAt:new Date().toISOString(),
+    updates:102, championUpdate:0, private:"secret" };
+  live.add(99);
+  fs.writeFileSync(file, JSON.stringify(report));
+  const ai = read();
+  assert.equal(ai.paused, true);
+  assert.equal(ai.competitive.running, true);
+  assert.equal(ai.competitive.championUpdate, 0);
+  assert.equal(ai.competitive.updates, 102);
+  assert.equal(ai.competitive.private, undefined);
+  fs.writeFileSync(file, JSON.stringify({...report, updates:1234}));
+  assert.equal(read().competitive.updates, 1234);
+  fs.writeFileSync(file, JSON.stringify({...report, league:false}));
+  assert.equal(read().competitive.running, false);
+});
+
 test("Phase 2 reports only fresh LAN watcher status and keeps paused training separate", t => {
   const { folder, read, save, live } = setup(t);
   const match = path.join(folder, "match");
@@ -1571,6 +1597,13 @@ test("Phase 2 reports only fresh LAN watcher status and keeps paused training se
   }
   write({ phase: "playing", controlMode: "standard" });
   assert.deepEqual(read().match.play, { phase: "playing", generation: 42, controlMode: "standard" });
+  for (const controlUpdates of [0, 12]) {
+    const champion = { controlMode:"champion", controlUpdates, foundationGeneration:42-controlUpdates, autonomous:true };
+    write({ phase:"playing", ...champion });
+    assert.deepEqual(read().match.play, { phase:"playing", generation:42, ...champion });
+    write({ phase:"playing", ...champion, foundationGeneration:29 });
+    assert.deepEqual(read().match.play, { phase:"playing", generation:42 });
+  }
   for (const changes of [{ phase: "connected" }, { generation: 0 }, { controlMode: "secret" },
     { controlUpdates: 1.2 }, { controlUpdates: -1 }, { controlUpdates: 13 }, { foundationGeneration: 43 },
     { foundationGeneration: undefined }]) {

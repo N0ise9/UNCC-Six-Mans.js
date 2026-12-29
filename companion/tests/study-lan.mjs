@@ -8,7 +8,7 @@ const save = "/lan/save/norm-230012/" + bot;
 
 test("LAN routes accept only two exact bot or generation identifiers", () => {
   assert.deepEqual(parseLanRoute("/lan/list"), ["list"]);
-  for (const mode of ["learner", "standard", "protected"]) {
+  for (const mode of ["champion", "learner", "standard", "protected"]) {
     assert.deepEqual(parseLanRoute("/lan/save/norm/norm/" + mode), ["save", "norm", "norm", mode]);
   }
   assert.equal(parseLanRoute("/lan/save/norm/norm/learner/standard"), null);

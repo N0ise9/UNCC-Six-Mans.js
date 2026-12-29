@@ -85,6 +85,26 @@ class PhaseTwoTeamsTests(TestCase):
             match_info=flat.MatchInfo(match_phase=flat.MatchPhase.Active))
         return teams, cfg, packet
 
+    def test_champion_follows_promotions_and_reports_the_driver_actually_playing(self):
+        lineup = ("norm", self.codes["Example"])
+        with patch("league_live.available", return_value=(123, 0)) as champion:
+            saved = dashboard(lineup, home=self.home, pack=self.pack, control_mode="champion")
+            self.assertEqual((saved["controlMode"], saved["championUpdate"]), ("champion", 0))
+            teams, cfg, packet = self.dispatch(lineup)
+            teams.observe(cfg, packet, True, 101)
+            (self.folder / "playing.json").write_text(json.dumps(dict(
+                version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(),
+                generation=123, controlMode="champion", autonomous=True,
+                controlUpdates=0, foundationGeneration=123)))
+            champion.return_value = (123, 150)
+            state = self.request()
+            self.assertEqual(state["active"]["blue"], "Norm · Champion 0")
+            self.assertEqual((state["controlMode"], state["championUpdate"]), ("champion", 150))
+            champion.return_value = None
+            with self.assertRaisesRegex(LineupError, "unavailable"):
+                dashboard(lineup[::-1], home=self.home, pack=self.pack, control_mode="champion")
+            self.assertEqual(selection(self.home), lineup)
+
     def report_driver(self):
         (self.folder / "playing.json").write_text(json.dumps(
             dict(version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(), generation=77)))

@@ -90,6 +90,13 @@ def status():
             path = HOME / "competitive/status.json"
             if path.is_file():
                 c = json.loads(path.read_bytes())
+                if c.get("league") is True:
+                    print(f"Autonomous League | {c.get('phase')} | update {c.get('updates', 0):,} | "
+                          f"champion {c.get('championUpdate', 0):,}")
+                    for size, rivals in c.get("modes", {}).items():
+                        print(f"{size}v{size} | " + " | ".join(
+                            f"{key} {row['games']:,} games" for key, row in rivals.items()))
+                    return
                 print(f"Competitive Academy | {c.get('phase')} | {c.get('active') or 'review'} | "
                       f"{c.get('updates', 0):,} updates | {c.get('attempts', 0):,} practice starts")
         return
@@ -151,6 +158,10 @@ def main():
             name = "competitive" if (HOME / "competitive/enabled").is_file() else "match"
             if (HOME / name / "paused").exists():
                 parser.error("Match training is paused. Use Start Norm Practice to resume.")
+            if name == "competitive":
+                if args.cpu:
+                    parser.error("Autonomous League requires the CUDA simulator.")
+                name = "league"
             command = [python, "-u", "-B", root / f"{name}_train.py"]
         elif academy:
             if args.episodes or args.workers or args.cpu:

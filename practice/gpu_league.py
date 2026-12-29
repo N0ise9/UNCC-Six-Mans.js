@@ -1,0 +1,429 @@
+"""Autonomous regulation matches. Match state outlives the PPO buffer."""
+from copy import deepcopy
+from time import perf_counter
+from types import SimpleNamespace
+from typing import NamedTuple
+
+import torch
+
+import gpu_observations as inputs
+from competitive_memory import remember
+from gpu_actor import Actor
+from gpu_contested_rewards import _lane
+from gpu_fields import Fields
+from gpu_match import Clock, HZ, Sparring
+from gpu_moves import Library, approach, restore
+from match_freedom import DirectLearner, _parameters
+from match_moves import SPAWNS, STATE
+from match_priorities import CONCEDE, GOAL, OPPONENT, RESULT
+from match_regulation import SECONDS
+from match_retention import LENGTH, LIMIT
+
+
+OPPONENTS = ("self", "champion", "nexto", "history")
+STATS = ("games", "wins", "losses", "draws", "goalsFor", "goalsAgainst",
+         "touchesFor", "touchesAgainst", "overtimes")
+
+
+def roster(fields, size, seed):
+    """Static field categories. Alternate colors within each category."""
+    if fields < 40 or fields % 40 or size not in (1, 2, 3):
+        raise ValueError("League play requires multiples of 40 fields and 1-3 cars per team")
+    per = fields // 20
+    category = torch.arange(4).repeat_interleave(torch.tensor([8, 6, 5, 1])*per)
+    learner = (torch.arange(fields) + seed) % 2
+    team = torch.arange(2)[None] == learner[:, None]
+    seats = (team | (category == 0)[:, None]).repeat_interleave(size, -1)
+    frozen = (~seats) & (category != 2)[:, None]
+    nexto = (~seats) & ~frozen
+    return category, team, seats, frozen, nexto
+
+
+def _pad(memory):
+    """Fixed addresses and shapes even when an empty memory starts growing."""
+    starts, actions = memory
+    count = len(starts)
+    if count >= LIMIT:
+        return starts, actions
+    # Exclude placeholders from the nearest-neighbor search.
+    return (torch.cat((starts, starts.new_full((LIMIT-count, starts.shape[1]), 1.e3))),
+            torch.cat((actions, actions.new_zeros((LIMIT-count, LENGTH, 8)))))
+
+
+def _snapshot(packet):
+    """Validate and isolate both the direct actor and its own proposal network."""
+    model = DirectLearner("cpu")
+    model.model.load_state_dict(packet["model"])
+    model.export()
+    restore(packet["moves"])
+    return tuple(model.model.parameters()), packet["moves"]
+
+
+class Rivals(Library):
+    """Two generations per opponent allow every ongoing game to finish normally.
+
+    A field picks a bank on its first kickoff. Promotions write only to an
+    unused bank, then the next match on each field starts with the new copy.
+    """
+    def __init__(self, f, seats, historical, packets, bias):
+        self.seats = seats.flatten().nonzero().flatten().to(f.device)
+        self.fields = (self.seats // f.c)[::f.c//2]
+        shape = SimpleNamespace(n=len(self.fields), c=f.c//2, device=f.device, cars=f.cars, ball=f.ball)
+        super().__init__(packets[0]["moves"], shape)
+        self.bias = bias
+        self.active = 2 * historical.long().to(f.device)
+        self.target = self.active.clone()
+        self.indices = torch.arange(len(self.active), device=f.device)
+        def bank(x):
+            return f.ball.new_empty((4, *x.shape))
+        self.launches = bank(self.launches)
+        self.starts, self.actions = map(bank, _pad((self.starts, self.actions)))
+        self.network = tuple(map(bank, self.network))
+        direct, _ = _snapshot(packets[0])
+        self.net = tuple(map(bank, direct))
+        self.version = None
+        self.current = 0
+        self.load(packets, 0, 0)
+        # No uninitialized values during speculative, vectorized inference.
+        for x in (*self.net, self.starts, self.actions, self.launches, *self.network):
+            x[1::2].copy_(x[0::2])
+
+    @torch.no_grad()
+    def load(self, packets, version, bank=None):
+        if self.version == version:
+            return
+        if bank is None:
+            # Only checked once per window after a new promotion or rotation.
+            if (self.active != self.target).any().item():
+                return
+            bank = 1-self.current
+        for slot, packet in zip((bank, bank+2), packets, strict=True):
+            direct, (launches, starts, actions, *network) = _snapshot(packet)
+            for buf, src in zip((*self.net, *self.network), (*direct, *network), strict=True):
+                buf[slot].copy_(src)
+            starts, actions = _pad((approach(starts.to(self.starts.device)), actions))
+            self.starts[slot].copy_(starts)
+            self.actions[slot].copy_(actions)
+            self.launches[slot].copy_(launches)
+        self.target.copy_((self.active//2)*2+bank)
+        self.current, self.version = bank, version
+
+    def advance(self, restart, done):
+        self.reset(restart.index_select(0, self.fields))
+        self.active.copy_(torch.where(done.index_select(0, self.fields), self.target, self.active))
+
+    def _nearest(self, q):
+        table = self.starts.index_select(0, self.active)
+        dist = (q.square().sum(-1, keepdim=True) + table.square().sum(-1)[:, None]
+                - 2.*torch.bmm(q, table.transpose(1, 2)))
+        return dist.min(-1)
+
+    def _propose(self, row, index, launch):
+        bank = self.active[:, None]
+        run = self.launches[bank, row.clamp(0, len(SPAWNS)-1), index]
+        other = self.actions[bank, row.clamp(0, LIMIT-1), index.clamp_max(LENGTH-1)]
+        return torch.where(launch[..., None], run, other)
+
+    def _output(self, features):
+        w, b, v, c = (p.index_select(0, self.active) for p in self.network)
+        hidden = torch.baddbmm(b[:, None], features, w.transpose(1, 2)).tanh()
+        return torch.baddbmm(c[:, None], hidden, v.transpose(1, 2))
+
+    def drive(self, x, demo, commands):
+        obs = x.flatten(0, 1).index_select(0, self.seats)
+        # Batched model evaluation avoids duplicating a 95k-parameter actor
+        # per opponent seat. Select only the assigned network's result.
+        out = obs.expand(4, -1, -1)
+        for i in range(0, len(self.net), 2):
+            w, b = self.net[i:i+2]
+            out = torch.baddbmm(b[:, None], out, w.transpose(1, 2))
+            if i+2 < len(self.net):
+                out = out.tanh()
+        n, size = self.row.shape
+        out = out.view(4, n, size, -1)[self.active, self.indices]
+        axes, _, logits = _parameters(out, torch.tanh)
+        raw = torch.cat((axes.clamp(-1., 1.), logits+self.bias >= 0.), -1)
+        dead = demo.flatten().index_select(0, self.seats).view(n, size)
+        controls, _ = self.select(obs.view(n, size, -1), raw, dead)
+        commands.view(-1, 8).index_copy_(0, self.seats, controls.view(-1, 8))
+
+
+class Reward:
+    """A team defends, wins possession and scores. No designated shooter."""
+    def __init__(self, f):
+        self.progress = torch.zeros_like(f.scores)
+        self.streak = torch.zeros_like(f.scores, dtype=torch.int32)
+        self.owner = torch.zeros_like(f.scores, dtype=torch.bool)
+        self.direction = f.ball.new_tensor([1., -1.])
+
+    def step(self, f, delta, winner, restart, kickoff):
+        stopped = restart | kickoff
+        cars = f.cars.view(f.n, 2, -1, 19)
+        gap = (cars[..., :3]-f.ball[:, None, None, :3]).norm(dim=-1)
+        speed = (cars[..., 3:6]-f.ball[:, None, None, 3:6]).norm(dim=-1)
+        control = ((gap <= 290.) & (speed <= 750.) & ~cars[..., 18].bool()).any(-1)
+        exclusive = control & ~control.flip(-1) & ~stopped[:, None]
+        self.streak.add_(1).mul_(exclusive)
+        # One charge per sustained takeover. An isolated touch, a harmless
+        # clearance or a shared 50/50 earns no possession reward.
+        takeover = (self.streak == 3) & ~self.owner
+        self.owner.logical_or_(takeover).logical_and_(~(takeover.flip(-1) | restart[:, None]))
+        threat = _lane(f.ball, self.direction).float()
+        depth = (f.ball[:, 1:2]/5200.).clamp(-1., 1.) * self.direction
+        held = (self.streak >= 3).float()
+        progress = (.14*depth + .18*(held-held.flip(-1)) + .32*(threat-threat.flip(-1)))
+        progress.masked_fill_(stopped[:, None], 0.)
+        shared = (GOAL*delta - CONCEDE*delta.flip(-1) + RESULT*winner
+                  - OPPONENT*takeover.flip(-1) + progress-self.progress)
+        self.progress.copy_(progress)
+        return shared.repeat_interleave(f.c//2, -1)
+
+
+class Turn(NamedTuple):
+    x: torch.Tensor
+    action: torch.Tensor
+    log_prob: torch.Tensor
+    value: torch.Tensor
+    reward: torch.Tensor
+    done: torch.Tensor
+    policy: torch.Tensor
+    movements: torch.Tensor
+    executed: torch.Tensor
+    touched: torch.Tensor
+    contested: torch.Tensor
+    goals: torch.Tensor
+    conceded: torch.Tensor
+    terminal: torch.Tensor
+    events: torch.Tensor
+
+
+def summary(events):
+    totals = {}
+    for name, values in zip(OPPONENTS, events, strict=True):
+        row = dict(zip(STATS, map(int, values), strict=True))
+        if name == "self":
+            # Both sides learn. A self-play 'win rate' would be meaningless.
+            row = dict(games=row["games"], draws=row["draws"], overtimes=row["overtimes"],
+                       goals=row["goalsFor"]+row["goalsAgainst"],
+                       touches=row["touchesFor"]+row["touchesAgainst"])
+        totals[name] = row
+    return totals
+
+
+def _moves(model):
+    return tuple(torch.from_numpy(x.copy()) for x in model.export().moves.arrays())
+
+
+class Games:
+    """One homogeneous simulation batch. Each seat retains its own history."""
+    def __init__(self, f, actor, model, mode, seed, packets):
+        self.f, self.actor, self.size = f, actor, mode
+        self.seed = seed
+        category, team, seats, frozen, external = roster(f.n, mode, seed)
+        # Identify a real learner seat against Nexto before transferring the roster.
+        field = int((category == 2).nonzero()[0, 0])
+        self.viewer = (field, int(team[field, 1]), int(seats[:field].sum()))
+        self.learners = seats.flatten().nonzero().flatten().to(f.device)
+        self.side = team.to(f.device)
+        self.categories = (category[None] == torch.arange(4)[:, None]).float().to(f.device)
+        self.fixed = Rivals(f, frozen, (category[frozen.any(-1)] == 3), packets, actor.driver.bias)
+        self.sparring = Sparring(f, external.flatten().nonzero().flatten())
+        self.library = Library(_moves(model), f)
+        self.library.starts, self.library.actions = _pad((self.library.starts, self.library.actions))
+        self.memory_version = model.memory.accepted
+        self.clock = Clock(f)
+        self.history = inputs.History(f.cars)
+        self.reward = Reward(f)
+        self.opening = inputs.spawn_role(f.cars)
+        self.previous = f.ball.new_zeros((f.n, f.c, 8))
+        self.steps = self.clock.left.new_zeros(1)
+        self.x = self.observe()
+
+    @torch.no_grad()
+    def start(self):
+        """Discard kernel warm-up samples and start all clocks at five minutes."""
+        f, c = self.f, self.clock
+        all_fields = torch.ones(f.n, dtype=torch.bool, device=f.device)
+        c.seeds.copy_(torch.arange(f.n, device=f.device)+self.seed)
+        f.reset(all_fields.byte()*2, c.seeds)
+        self.history.reset(all_fields)
+        self.library.reset(all_fields)
+        self.fixed.reset(all_fields.index_select(0, self.fixed.fields))
+        self.sparring.reset(all_fields)
+        c.left.fill_(SECONDS*HZ)
+        c.kickoff.fill_(True)
+        c.last_ball.copy_(f.ball)
+        for buf in (c.scores, c.overtime, c.paused, c.wait, c.extra, c.air, self.previous,
+                    self.reward.progress, self.reward.streak, self.reward.owner,
+                    self.library.velocity, self.library.context, self.fixed.context, self.fixed.velocity):
+            buf.zero_()
+        self.opening.copy_(inputs.spawn_role(f.cars))
+        self.x.copy_(self.observe())
+
+    @torch.no_grad()
+    def refresh(self, model, packets, version):
+        self.fixed.load(packets, version)
+        for target, src in zip(self.library.network, model.strategy.model.parameters(), strict=True):
+            target.copy_(src)
+        if self.memory_version != model.memory.accepted:
+            # Eviction changes row indices. Drop stale saved runs, preserving
+            # active kickoffs and the actual car/ball histories.
+            starts, actions = model.memory.export()
+            keys = approach(torch.from_numpy(starts[:, :STATE]).to(self.f.device))
+            keys, controls = _pad((keys, torch.from_numpy(actions)))
+            lib = self.library
+            lib.starts.copy_(keys)
+            lib.actions.copy_(controls)
+            lib.row.masked_fill_(~lib.attempted, -1)
+            self.memory_version = model.memory.accepted
+
+    def observe(self):
+        f = self.f
+        return inputs.observe(f.cars, f.ball, f.pads, self.previous, scores=f.scores,
+                              remaining=self.clock.left/HZ, touched=f.touched,
+                              kickoff=self.clock.kickoff, opening=self.opening, history=self.history)
+
+    def own(self, tensor):
+        return tensor.flatten(0, 1).index_select(0, self.learners)
+
+    @torch.no_grad()
+    def step(self):
+        f = self.f
+        before = self.own(self.x)
+        sample = self.actor.sample(self.x)
+        controls, chosen, moves = self.library.select(self.x, sample.controls,
+                                                       f.cars[..., 18], training=True)
+        self.fixed.drive(self.x, f.cars[..., 18], controls)
+        self.sparring.drive(f, controls)
+        f.step(controls)
+        delta, winner, restart, done, events = self.clock.advance(f)
+        rewards = self.reward.step(f, delta, winner, restart, self.clock.kickoff)
+        contacts = f.touched.view(f.n, 2, self.size).sum(-1)
+        # Aggregate all fields' scores from the learner's perspective. Both
+        # teams train on self-play fields, but each match is counted once.
+        def team(x):
+            return (x*self.side).sum(-1)
+        scores = torch.stack((done, team(winner > 0), team(winner < 0), events[:, 6],
+                              team(delta), team(delta.flip(-1)), team(contacts),
+                              team(contacts.flip(-1)), events[:, 4]), -1)
+        # Only actual end-of-game ends PPO credit. A goal ends a potential
+        # demonstration and restarts the physical play, preserving the score.
+        turn = Turn(before, *(self.own(t) for t in (
+            sample.action, sample.log_prob, sample.value, rewards, done[:, None].expand(-1, f.c),
+            ~chosen, moves, controls, f.touched.bool(),
+            *(x.repeat_interleave(self.size, -1) for x in
+              (contacts.flip(-1).bool(), delta.bool(), delta.flip(-1).bool())),
+            restart[:, None].expand(-1, f.c))), self.categories @ scores.float())
+        f.reset(restart.byte()+done.byte(), self.clock.seeds)
+        self.history.reset(restart)
+        self.library.reset(restart)
+        self.fixed.advance(restart, done)
+        self.sparring.reset(restart)
+        self.opening.copy_(torch.where(restart[:, None], inputs.spawn_role(f.cars), self.opening))
+        self.previous.copy_(controls).masked_fill_(restart[:, None, None], 0.)
+        self.previous[..., 0].copy_(f.pedal)
+        self.x.copy_(self.observe())
+        self.steps.add_(1)
+        return turn
+
+
+class Graph:
+    """Persistent games on one CUDA stream. No early resets between windows."""
+    def __init__(self, actor, model, mode, fields, seed, packets, window):
+        self.fields = Fields(fields, mode, seed)
+        self.window = window
+        try:
+            self.game = Games(self.fields, actor, model, mode, seed, packets)
+            for _ in range(3):
+                sample = self.game.step()
+            self.batch = Turn(*(t.new_empty((window, *t.shape)) for t in sample))
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph, stream=torch.cuda.current_stream()):
+                slot = self.game.steps.long()
+                for dst, sample in zip(self.batch, self.game.step(), strict=True):
+                    dst.index_copy_(0, slot, sample.unsqueeze(0))
+            self.game.start()
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        self.graph = self.batch = None
+        self.fields.__exit__(None, None, None)
+
+    def train(self, model, packets, version, viewer=None):
+        game, b = self.game, self.batch
+        game.refresh(model, packets, version)
+        game.steps.zero_()
+        for tick in range(self.window):
+            if viewer is not None and tick % 2 == 0:
+                viewer.capture(game)
+            self.graph.replay()
+        if viewer is not None:
+            viewer.publish(game, b)
+        metrics = game.actor.update(*b[:6], game.own(game.x), policy_mask=b.policy,
+                                    movements=b.movements, epochs=1)
+        accepted = remember(model.memory, b, game.size) if metrics["epochs"] else 0
+        return dict(metrics, acceptedSequences=accepted, updates=int(metrics["epochs"] > 0),
+                    opponents=summary(b.events.sum(0).tolist()))
+
+
+class League:
+    """Train one policy across rotating 1v1, 2v2 and 3v3 full games."""
+    def __init__(self, model, champion, history, state=None, *, fields=120, window=128, seed=42):
+        if (type(fields) is not int or fields < 40 or fields % 40 or type(window) is not int
+                or not 16 <= window <= 512 or fields*3*7//5*window > Actor.max_rows
+                or type(seed) is not int or not 0 <= seed < 2**63-300010):
+            raise ValueError("Invalid league rollout size or seed")
+        self.fields, self.window, self.seed = fields, window, seed
+        self.graphs = {}
+        self.viewer = None
+        device = model.bias.device
+        self.stream = torch.cuda.Stream(device)
+        self.stream.wait_stream(torch.cuda.current_stream(device))
+        self.version, self.packets = 0, (champion, history)
+        with torch.cuda.stream(self.stream):
+            self.actor = Actor(0, device, None)
+            self.actor.driver.model = model.model
+            self.actor.driver.strategy = model.strategy
+            self.actor.driver.optimizer = torch.optim.Adam(model.model.parameters(), lr=1.e-5)
+            if state is not None:
+                self.actor.optimizer.load_state_dict(deepcopy(state))
+            self.actor.anchor(champion["model"])
+            _snapshot(history)
+            _snapshot(champion)
+
+    def set_opponents(self, champion, history):
+        with torch.cuda.stream(self.stream):
+            _snapshot(champion)
+            _snapshot(history)
+            self.actor.parent.load_state_dict(champion["model"])
+            self.version += 1
+            self.packets = (champion, history)
+
+    def train(self, model, mode, update):
+        if (self.actor.model is not model.model or self.actor.driver.strategy is not model.strategy
+                or mode not in (1, 2, 3)):
+            raise ValueError("Use the current league learner and a legal team size")
+        start = perf_counter()
+        device = model.bias.device
+        self.stream.wait_stream(torch.cuda.current_stream(device))
+        with torch.cuda.stream(self.stream):
+            if mode not in self.graphs:
+                if torch.cuda.mem_get_info()[0] < 3 * 2**30:
+                    raise MemoryError("Insufficient GPU memory for another league mode")
+                self.graphs[mode] = Graph(self.actor, model, mode, self.fields,
+                                          self.seed+mode*100003, self.packets, self.window)
+            self.actor.schedule_exploration(update)
+            viewer = self.viewer(update) if self.viewer else None
+            result = self.graphs[mode].train(model, self.packets, self.version, viewer)
+            self.stream.synchronize()
+        return dict(result, mode=mode, seconds=perf_counter()-start,
+                    fieldSeconds=self.fields*self.window/HZ)
+
+    def close(self):
+        with torch.cuda.stream(self.stream):
+            self.stream.synchronize()
+            for graph in self.graphs.values():
+                graph.close()
+            self.graphs.clear()

@@ -1,0 +1,332 @@
+"""Autonomous full matches with an independent, frozen RocketSim promotion test."""
+import os
+for _key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ[_key] = "1"
+
+import argparse
+from collections import deque
+from datetime import datetime, timezone
+import json
+from secrets import randbits
+from time import monotonic
+
+from competitive_checks import driver, freeze
+from competitive_train import _restore, _state
+from policy import HOME, save_snapshot
+from run import academy_complete, exclusive
+
+
+MODES = (1, 2, 3)
+RIVALS = ("self", "champion", "nexto", "history")
+SHARED = ("games", "draws", "overtimes")
+DUEL = ("wins", "losses", "goalsFor", "goalsAgainst", "touchesFor", "touchesAgainst")
+COUNTERS = ("decisions", "rawDecisions", "moveOffered", "moveChosen", "launchChosen", "moveUpdates",
+            "seconds", "fieldSeconds")
+WINDOW = 128
+FIRST_EXAM = 120
+EXAM_GAP = 240
+SAVE_EVERY = 12
+
+
+def empty_modes():
+    return {str(m): {k: dict.fromkeys(SHARED + (("goals", "touches") if k == "self" else DUEL), 0)
+                     for k in RIVALS} for m in MODES}
+
+
+def new_report(generation, steps, academy):
+    return dict(version=2, league=True, parentGeneration=generation, parentSteps=steps, academy=academy,
+                updates=0, waves=0, sessions=0, championUpdate=0, historyUpdate=None,
+                promotions=0, comparisons=0, exam=None, lastExam=None, examHistory=[], modes=empty_modes(),
+                mode=1, window=WINDOW, nextExam=FIRST_EXAM, rejected=0, **dict.fromkeys(COUNTERS, 0))
+
+
+def record(r, result):
+    """Each game contributes one result. Self-play has no distinct opposing driver."""
+    mode = result["mode"]
+    if mode != 1+r["waves"] % 3 or set(result["opponents"]) != set(RIVALS):
+        raise ValueError("Unexpected league field assignment")
+    if result["updates"] not in (0, 1) or not 0 < result["decisions"] or result["seconds"] <= 0:
+        raise ValueError("Invalid league update")
+    for name, bucket in r["modes"][str(mode)].items():
+        row = result["opponents"][name]
+        if any(type(row[k]) is not int or row[k] < 0 for k in bucket):
+            raise ValueError("Invalid match count")
+        if row["draws"] > row["games"] or (name != "self" and
+                row["wins"]+row["draws"]+row["losses"] != row["games"]):
+            raise ValueError("Invalid league score")
+    for name, bucket in r["modes"][str(mode)].items():
+        row = result["opponents"][name]
+        for k in bucket:
+            bucket[k] += row[k]
+    for k in COUNTERS:
+        r[k] += result[k]
+    r["mode"] = mode
+    r["waves"] += 1
+    r["updates"] += result["updates"]
+    r["rejected"] += 1-result["updates"]
+    r["lastBatchSeconds"] = result["seconds"]
+    r["kl"], r["moveKl"] = result["kl"], result["moveKl"]
+
+
+def exam_due(r):
+    # Short optimizer windows never count as completed games.
+    return (r["updates"] >= r["nextExam"] and
+            all(sum(row["games"] for row in group.values()) > 0 for group in r["modes"].values()))
+
+
+def available_workers(pool, playing):
+    """CUDA graphs and arenas consume memory between startup and the first exam."""
+    from academy_workers import MemoryPressure, require_capacity
+    from match_train import LAN_WORKERS
+    target = min(LAN_WORKERS, pool.workers) if playing else pool.workers
+    for n in range(target, 0, -1):
+        if n <= len(pool.lanes):
+            return n
+        try:
+            require_capacity(n-len(pool.lanes))
+            return n
+        except MemoryPressure:
+            if n == 1:
+                raise
+
+
+def load(path):
+    import torch
+    return torch.load(path, map_location="cpu", weights_only=True)
+
+
+class Training:
+    def __init__(self, home, workers=12):
+        self.home = home
+        self.root = home / "competitive"
+        self.folder = self.root / "league"
+        self.path = self.folder / "training.pt"
+        self.workers = workers
+        self.pool = self.gpu = self.examiner = self.test = None
+        self.history = []
+        self.roll = deque(maxlen=32)
+        self.report = dict(version=2, league=True)
+
+    def stopped(self):
+        return ((self.root / "paused").exists() or any(not (self.home / task / "enabled").is_file()
+                for task in ("academy", "match", "competitive")))
+
+    def initialise(self, device, academy):
+        """Seed both sides from the pre-drill autonomous generation, never the protected motor."""
+        data = load(self.home / "match/training.pt")
+        base = data["report"]
+        source = data["independent"]["autonomous"]
+        info = base["freedom"]["autonomous"]
+        if (base["stage"] != 7 or base["academy"] != academy or info["ready"] is not True
+                or not 0 <= info["updates"] == source["steps"] <= base["generation"]):
+            raise ValueError("Expected a ready autonomous match checkpoint for this Academy")
+        self.report = new_report(base["generation"], source["steps"], academy)
+        self.model = _restore(device, source)
+        self.champion = freeze(self.model, 0)
+        self.foundation = data["independent"]["foundation"]
+        former = self.root / "candidate.pt"
+        if former.is_file():
+            old = load(former)
+            if old["generation"] == base["generation"] and old["academy"] == academy:
+                snapshot = dict(update=-1, model=old["model"], moves=old["moves"],
+                                academyUpdate=old["competitiveUpdates"])
+                driver(snapshot)
+                self.history.append(snapshot)
+        # On a fresh installation the original is also the only historical
+        # policy until at least one new candidate has completed a comparison.
+        if not self.history:
+            self.history.append(self.champion)
+        self.pick_history(0)
+
+    def pick_history(self, index):
+        self.index = index % len(self.history)
+        previous = self.history[self.index]
+        self.report["historyUpdate"] = previous["update"] if previous["update"] >= 0 else None
+        self.report["historyAcademyUpdate"] = previous.get("academyUpdate")
+
+    def resume(self, device, academy):
+        saved = load(self.path)
+        r = saved["report"]
+        if (saved["format"] != 2 or r["version"] != 2 or r["league"] is not True or
+                r["academy"] != academy or r["parentSteps"]+r["updates"] != saved["learner"]["steps"]
+                or r["waves"] != r["updates"]+r["rejected"] or
+                not 0 <= r["championUpdate"] == saved["champion"]["update"] <= r["updates"]
+                or not 1 <= len(saved["history"]) <= 8 or not 0 <= saved["index"] < len(saved["history"])):
+            raise ValueError("Inconsistent autonomous league checkpoint")
+        self.model = _restore(device, saved["learner"])
+        self.report, self.foundation = r, saved["foundation"]
+        self.champion, self.history, self.test = saved["champion"], saved["history"], saved["test"]
+        for snapshot in (self.champion, *self.history):
+            driver(snapshot)
+        self.pick_history(saved["index"])
+        if self.test is not None:
+            import league_exam
+            result = league_exam.summary(self.test)
+            if (result["championUpdate"] != r["championUpdate"] or
+                    not r["championUpdate"] < result["candidateUpdate"] <= r["updates"]):
+                raise ValueError("League assessment belongs to a different update")
+            driver(self.test["candidate"])
+
+    def open(self):
+        import torch
+        from academy_workers import SimulationPool
+        from gpu_fields import LIBRARY, _load
+        from gpu_league import League
+        from league_brain import watch
+        from league_exam import Examiner
+        from match_skills import Skills
+        from match_train import _pool_capacity
+        from neural_sparring import available
+
+        torch.set_num_threads(1)
+        if not (torch.cuda.is_available() and LIBRARY.is_file() and hasattr(_load(), "norm_load_device")):
+            raise RuntimeError("The league requires CUDA and the current GPU simulator")
+        if (not academy_complete(json.loads((self.home / "academy/status.json").read_bytes())) or
+                not available(self.home / "sparring/nexto")):
+            raise RuntimeError("The completed Academy and verified Nexto are required")
+        academy = Skills.validate(self.home / "academy", export=self.home / "match/skills")
+        if self.path.is_file():
+            self.resume("cuda", academy)
+        else:
+            if (self.folder / "champion.pt").exists():
+                raise RuntimeError("Missing resumable league checkpoint")
+            self.initialise("cuda", academy)
+        r = self.report
+        free = torch.cuda.mem_get_info()[0]
+        if free < 5 * 2**30:
+            raise MemoryError("Insufficient free GPU memory for three simultaneous leagues")
+        fields = 120 if free >= 10 * 2**30 else 80 if free >= 8 * 2**30 else 40
+        self.pool = SimulationPool(_pool_capacity(self.workers))
+        self.examiner = Examiner(self.home, self.pool)
+        r.update(device=torch.cuda.get_device_name(0), workers=self.pool.workers, fields=fields,
+                 sessions=r["sessions"]+1, fieldSecondsPerSecond=0.)
+        moments = self.model.optimizer.state_dict() if r["updates"] else None
+        self.gpu = League(self.model, self.champion, self.history[self.index], moments,
+                          fields=fields, window=WINDOW, seed=randbits(31))
+        self.gpu.viewer = lambda update: watch(self.home, r["parentGeneration"], update)
+        self.checkpoint()
+        self.export_champion()
+        self.roll.append((monotonic(), r["fieldSeconds"]))
+
+    def publish(self, phase, **extra):
+        save_snapshot(self.root / "status.json", dict(self.report, pid=os.getpid(), phase=phase,
+                      updatedAt=datetime.now(timezone.utc).isoformat(), **extra))
+
+    def export(self, path, snapshot):
+        from academy_train import save
+        save(path, dict(generation=self.report["parentGeneration"], academy=self.report["academy"],
+                        leagueUpdate=snapshot["update"], foundation=self.foundation,
+                        model=snapshot["model"], moves=snapshot["moves"]))
+
+    def export_champion(self):
+        from league_live import publish
+        self.export(self.folder / "champion.pt", self.champion)
+        publish(self.folder, self.champion, self.report["parentGeneration"], self.report["academy"])
+        archive = self.folder / "champions"
+        archive.mkdir(exist_ok=True)
+        path = archive / f"{self.champion['update']}.pt"
+        if not path.exists():
+            self.export(path, self.champion)
+
+    def checkpoint(self):
+        from academy_train import save
+        save(self.path, dict(format=2, report=self.report, learner=_state(self.model),
+                             foundation=self.foundation, champion=self.champion, history=self.history,
+                             index=self.index, test=self.test))
+        self.export(self.folder / "candidate.pt", freeze(self.model, self.report["updates"]))
+
+    def finish_exam(self, result):
+        r = self.report
+        tested = self.test["candidate"]
+        if (result["candidateUpdate"] != tested["update"] or result["championUpdate"] != self.champion["update"]
+                or result["completed"] != result["total"] or not result["total"]
+                or type(result["promote"]) is not bool):
+            raise ValueError("Unfinished or mismatched league promotion")
+        if result["promote"]:
+            self.history.append(self.champion)
+            self.champion = tested
+            r["championUpdate"] = tested["update"]
+            r["promotions"] += 1
+        else:
+            self.history.append(tested)
+        # Keep a diverse, bounded pool on disk. Every champion is archived.
+        self.history = self.history[-8:]
+        self.pick_history(r["comparisons"] % len(self.history))
+        self.gpu.set_opponents(self.champion, self.history[self.index])
+        r["lastExam"] = result
+        r["examHistory"] = (r["examHistory"]+[result])[-12:]
+        r["nextExam"] = max(r["updates"]+12, tested["update"]+EXAM_GAP)
+        self.test = r["exam"] = None
+        self.checkpoint()
+        if result["promote"]:
+            self.export_champion()
+
+    def poll(self, wait=False):
+        import league_exam
+        if self.test is not None and self.examiner.poll(self.test, wait=wait):
+            result = league_exam.summary(self.test)
+            if self.test["done"]:
+                self.finish_exam(result)
+            else:
+                self.report["exam"] = result
+
+    def advance(self):
+        import league_exam
+        from match_train import _lan_playing
+        r = self.report
+        self.poll()
+        if self.test is None and exam_due(r):
+            candidate = freeze(self.model, r["updates"])
+            self.test = league_exam.begin(candidate, self.champion, seed=randbits(62))
+            r["comparisons"] = r.get("comparisons", 0)+1
+            r["exam"] = league_exam.summary(self.test)
+            self.checkpoint()
+        if self.test is not None and self.examiner.future is None:
+            r["workers"] = available_workers(self.pool, _lan_playing(self.home))
+            self.examiner.schedule(self.test, r["workers"])
+        mode = 1+r["waves"] % 3
+        result = self.gpu.train(self.model, mode, r["updates"])
+        record(r, result)
+        if result["updates"]:
+            self.model.steps += 1
+            self.model.optimizer = self.gpu.actor.optimizer
+        self.roll.append((monotonic(), r["fieldSeconds"]))
+        elapsed = self.roll[-1][0]-self.roll[0][0]
+        if elapsed > 0:
+            r["fieldSecondsPerSecond"] = round((r["fieldSeconds"]-self.roll[0][1])/elapsed, 1)
+
+    def run(self, watch):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            self.open()
+            self.publish("starting")
+            while not self.stopped():
+                self.advance()
+                if self.report["waves"] % SAVE_EVERY == 0:
+                    self.checkpoint()
+                self.publish("learning")
+                if not watch:
+                    break
+            self.poll(wait=True)
+            self.checkpoint()
+            self.publish("paused")
+        except Exception as exc:
+            (self.root / "paused").touch()
+            self.publish("error", error=f"{type(exc).__name__}: {exc}"[:240])
+            raise
+        finally:
+            if self.examiner is not None:
+                self.examiner.close()
+            if self.pool is not None:
+                self.pool.close()
+            if self.gpu is not None:
+                self.gpu.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workers", type=int, default=12, choices=range(1, 13))
+    parser.add_argument("--watch", action="store_true")
+    args = parser.parse_args()
+    with exclusive("match-learning"), exclusive("competitive"):
+        Training(HOME, args.workers).run(args.watch)

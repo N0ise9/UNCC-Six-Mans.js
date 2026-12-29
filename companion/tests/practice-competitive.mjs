@@ -7,82 +7,63 @@ import { drivingLevels } from "../../scripts/practice-academy.mjs";
 import { competitiveSnapshot, competitiveTraining } from "../../scripts/practice-competitive.mjs";
 import { competitiveCommands, listenForTraining, trainingCommands } from "../../scripts/study-controls.mjs";
 
-function report() {
-  const recent = { passed: 1, total: 2, modes: { "2": { passed: 1, total: 2, private: 14 } },
-    checks: { "Gain an advantage 1.2 s after contact or score earlier": 1 } };
-  return { version: 1, pid: 71, updatedAt: new Date().toISOString(), phase: "placement", device: "RTX 5070 Ti",
-    workers: 12, parentGeneration: 16257, updates: 21, attempts: 252, active: "kickoff", assessing: "kickoff",
-    certificates: 84, error: "private log", academy: "private directory",
-    mechanical: { total: 84, checked: 0, failed: ["driving"], lastSkill: "driving",
-      lastPassed: 580, lastTotal: 600, lastTest: 1, lastQualified: false },
-    skills: ["kickoff", "defense", "challenge", "boost", "dribble", "shooting", "aerial", "passing"].map(area => ({
-      area, name: area, tier: 1, delayMs: 400, qualified: false, attempts: 120, passed: 70, recent,
-      requiredRate: .55, windowSize: 120, placement: { ...recent, qualified: null, needed: 120,
-        update: 15, requiredRate: .55, tier: 1, seed: "private" }, exam: null, retention: null,
-    })) };
+function leagueReport() {
+  const game = { games:4, draws:1, wins:2, losses:1, goalsFor:8, goalsAgainst:6, secret:"private" };
+  const versus = { ...game, touchesFor:21, touchesAgainst:33, overtimes:2 };
+  const mode = { self:{games:10,draws:0,goals:35,touches:230,overtimes:3},
+    nexto:versus, champion:versus, history:versus };
+  const games = { headToHead:game, candidateNexto:game, championNexto:game };
+  const exam = { ...games, candidateUpdate:50, championUpdate:0, completed:36, total:72, promote:null,
+    reason:"Comparing frozen drivers over complete games.", modes:{"1":games,"2":games,"3":games},
+    seed:"private" };
+  const lastExam = { ...exam, completed:72, candidateUpdate:20, promote:false,
+    reason:"Champion retained. A mode regressed." };
+  return { version:2, league:true, phase:"learning", pid:24, updatedAt:new Date().toISOString(),
+    parentGeneration:16257, updates:68, championUpdate:0, historyUpdate:null, historyAcademyUpdate:1350,
+    decisions:960000, fields:120, window:90, mode:2, waves:68, workers:12, promotions:0, sessions:1,
+    moveUpdates:63, fieldSecondsPerSecond:1400.5, modes:{"1":mode,"2":mode,"3":mode},
+    exam, lastExam, examHistory:[lastExam], private:"private" };
 }
 
-test("competitive progress distinguishes active tests, stale reports, rechecks and invalid detail", () => {
-  const row = report(), snapshot = competitiveSnapshot(row);
-  const current = competitiveTraining(snapshot, false, true, pid => pid === 71);
-  assert.equal(current.running, true);
-  assert.equal(current.skills[0].placement.qualified, null);
-  assert.equal(current.mechanical.lastQualified, false);
-  assert.equal(JSON.stringify(current).includes("private"), false);
-  assert.equal(competitiveTraining(snapshot, false, true, () => false).running, false);
-  assert.equal(competitiveTraining(snapshot, true, true, () => true).stopping, true);
-  assert.equal(competitiveTraining(snapshot, false, true, () => true, Date.now()+121000).running, false);
-  assert.equal(competitiveSnapshot({ ...row, phase: "other" }), null);
-  const invalid = report();
-  invalid.skills[0].recent.modes["2"].passed = 99;
-  const limited = competitiveTraining(competitiveSnapshot(invalid), false, true, () => true);
-  assert.equal(limited.skills, undefined);
-  assert.equal(limited.running, true);
-  row.phase = "review";
-  row.active = null;
-  for (const skill of row.skills) skill.qualified = true;
-  const done = competitiveTraining(competitiveSnapshot(row), false, true, () => true);
-  assert.equal(done.running, false);
-  assert.equal(done.skills.length, 8);
+test("autonomous league reports preserve protected and live identities, separate finished results and hide secrets", () => {
+  const row = leagueReport(), snapshot = competitiveSnapshot(row);
+  const c = competitiveTraining(snapshot, false, true, pid => pid === 24);
+  assert.equal(c.running,true);
+  assert.equal(c.league,true);
+  assert.equal(c.updates,68);
+  assert.equal(c.championUpdate,0);
+  assert.equal(c.historyAcademyUpdate,1350);
+  assert.equal(c.fieldSecondsPerSecond,1400.5);
+  assert.equal(c.modes[2].nexto.games,4);
+  assert.equal(c.modes[1].self.goals,35);
+  assert.equal(c.modes[1].self.wins,undefined);
+  assert.equal(c.exam.candidateUpdate,50);
+  assert.equal(c.exam.promote,null);
+  assert.equal(c.exam.modes[3].headToHead.draws,1);
+  assert.equal(c.lastExam.promote,false);
+  assert.equal(c.examHistory[0].reason,"Champion retained. A mode regressed.");
+  assert.equal(JSON.stringify(c).includes("private"),false);
+  row.exam.promote=true;
+  row.lastExam.reason="C:/private/log";
+  row.modes[1].nexto.wins=12;
+  const invalid = competitiveSnapshot(row).metrics;
+  assert.equal(invalid.exam,null);
+  assert.equal(invalid.modes,null);
+  assert.equal(invalid.lastExam.reason,undefined);
+  assert.equal(competitiveTraining(competitiveSnapshot(row),true,true,()=>true).stopping,true);
+  assert.equal(competitiveSnapshot({ ...row, version:3 }),null);
 });
 
-test("continuous practice distinguishes the live learner and the frozen exam", () => {
-  const row = report();
-  row.gpuPractice = { enabled:true, continuous:true, fields:256, starts:6144, decisions:99999,
-    updates:24, seconds:16, mode:2, duringTests:7, moveUpdates:18, startsPerSecond:310.5, private:"private" };
-  row.testingUpdate = 15;
-  row.skills[0].gpuStarts = 6144;
-  row.skills[0].lastPlacement = { ...row.skills[0].placement, qualified:false };
-  const { metrics } = competitiveSnapshot(row);
-  assert.equal(metrics.testingUpdate, 15);
-  assert.equal(metrics.updates, 21);
-  assert.equal(metrics.gpuPractice.startsPerSecond, 310.5);
-  assert.equal(metrics.gpuPractice.duringTests, 7);
-  assert.equal(metrics.skills[0].gpuStarts, 6144);
-  assert.equal(metrics.skills[0].lastPlacement.qualified, false);
-  assert.equal(JSON.stringify(metrics).includes("private"), false);
-  row.testingUpdate = 99;
-  assert.equal(competitiveSnapshot(row).metrics.testingUpdate, undefined);
-});
-
-test("GPU practice and weakest-mode focus stay separate from official results and hide private reasons", () => {
-  const row = report();
-  row.gpuPractice = { enabled:true, fields:128, starts:5400, decisions:148200, updates:15, seconds:5.75, mode:3,
-    reason:"private path", artifacts:["private checkpoint"] };
-  row.skills[0].focusMode = 3;
-  row.skills.at(-1).focusMode = 1; // Passing cannot be a solo drill.
-  const { metrics } = competitiveSnapshot(row);
-  assert.deepEqual(metrics.gpuPractice, { enabled:true, fields:128, starts:5400, decisions:148200, updates:15,
-    seconds:5.75, mode:3 });
-  assert.equal(metrics.skills[0].focusMode, 3);
-  assert.equal(metrics.skills.at(-1).focusMode, null);
-  assert.equal(metrics.attempts, 252);
-  assert.equal(metrics.skills[0].placement.total, 2);
-  assert.equal(JSON.stringify(metrics).includes("private"), false);
-  row.gpuPractice.enabled = false;
-  assert.equal(competitiveSnapshot(row).metrics.gpuPractice.enabled, false);
-  row.gpuPractice.decisions = -100;
-  assert.equal(competitiveSnapshot(row).metrics.gpuPractice, undefined);
+test("earlier trainer snapshots support a safe stop without publishing obsolete drills", () => {
+  const row = { version:1, pid:71, phase:"placement", updatedAt:new Date().toISOString(),
+    parentGeneration:16257, skills:[{name:"old test"}], gpuPractice:{starts:2300} };
+  const snapshot = competitiveSnapshot(row);
+  assert.deepEqual(snapshot.metrics,{phase:row.phase,updatedAt:row.updatedAt,parentGeneration:16257});
+  assert.equal(competitiveTraining(snapshot,false,true,pid=>pid===71).running,true);
+  assert.equal(competitiveTraining(snapshot,false,true,()=>false).running,false);
+  assert.equal(competitiveTraining(snapshot,true,true,()=>true).stopping,true);
+  assert.equal(competitiveTraining(snapshot,false,true,()=>true,Date.now()+121000).running,false);
+  assert.equal(competitiveSnapshot({...row,phase:"other"}),null);
 });
 
 test("competitive and match sessions use explicit mutually exclusive launches and separate pause markers", async t => {

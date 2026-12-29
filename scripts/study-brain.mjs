@@ -36,6 +36,8 @@ function project(row, source) {
       !count(row.updated) || row.updated > 8.64e15 || !bit(row.side) || ![1, 2, 3].includes(row.mode) ||
       !Array.isArray(row.frames) || !row.frames.length || row.frames.length > (lan ? 12 : 180)) return null;
   const { version, driver, generation, updated, rival, side, mode } = row;
+  const league = row.leagueUpdate;
+  if (league !== undefined && (lan || rival !== "Nexto" || !count(league) || league > generation)) return null;
   if (lan ? rival !== "LAN" || !["autonomous", "assisted"].includes(driver)
           : driver !== "autonomous" || !["Nexto", "protected", "self", "standard"].includes(rival)) return null;
   const frames = [];
@@ -44,7 +46,8 @@ function project(row, source) {
     if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
     frames.push(sample);
   }
-  return { version, source, driver, generation, updated, rival, side, mode, frames };
+  return { version, source, driver, generation, updated, rival, side, mode, frames,
+    ...(league === undefined ? {} : { leagueUpdate: league }) };
 }
 
 export function brainReader(home) {

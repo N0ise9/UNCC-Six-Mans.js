@@ -12,7 +12,7 @@ from match_freedom import Direct, SHAPES
 from match_moves import Moves, SHAPES as MOVE_SHAPES
 from policy import publish_checkpoint
 
-MODES = ("learner", "protected", "standard")
+MODES = ("champion", "learner", "protected", "standard")
 FILE = "controls.npz"
 FROZEN = b"norm-lan-generation="
 MOVE_ARRAYS = 3+len(MOVE_SHAPES)  # launches, matching states, commands and selector
@@ -23,7 +23,9 @@ def selection(folder):
         mode = json.loads((folder/"lan-teams.json").read_bytes()).get("controlMode")
     except (OSError, ValueError, AttributeError):
         mode = None
-    return mode if mode in MODES else "learner"
+    if mode in MODES:
+        return mode
+    return "champion" if (folder.parent/"competitive/league/champion.npz").is_file() else "learner"
 
 
 def _validate(actor):
@@ -95,6 +97,13 @@ def lineup(home, generation, standard, *, mode=None, publication=None):
         raise ValueError("Unknown match controller")
     if mode == "standard":
         return default
+    if mode == "champion":
+        # Do not silently substitute an untested or assisted controller.
+        from league_live import load
+        base, update, actor = load(home, generation)
+        if publication is not None:
+            publication.update(generation=generation, driver=base+update)
+        return base+update, standard, actor, mode, update, base
     try:
         from match_skills import Skills
         with np.load(BytesIO((folder/FILE).read_bytes()), allow_pickle=False) as saved:

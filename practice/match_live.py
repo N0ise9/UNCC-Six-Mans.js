@@ -89,9 +89,15 @@ def load(home):
 
 
 def available(home):
+    from match_controls import selection
     try:
-        return load(home)[0]
-    except (OSError, ValueError, KeyError, TypeError, IndexError, BadZipFile, EOFError):
+        generation = load(home)[0]
+        if selection(home/"match") == "champion":
+            from league_live import load as champion
+            base, update, _ = champion(home, generation)
+            return base+update
+        return generation
+    except (OSError, ValueError, KeyError, TypeError, IndexError, BadZipFile, EOFError, ImportError):
         return None
 
 
@@ -125,6 +131,7 @@ class Session:
         self.brain = LanBrain(home, writer) if writer is not None else None
         self.receipt = None
         self.plans = (TeamPlan(), TeamPlan())
+        self.unavailable = False
         self._select()
         self.lock = Lock()
         self.next_report = 0.
@@ -141,15 +148,27 @@ class Session:
             if now >= self.latest-.5:
                 self.ended = True
             return
-        if self.ended or now < self.latest-2.:
+        # A client may be launched before an empty lobby fills. Refresh at
+        # the first real packet too, so it cannot inherit a stale champion.
+        from match_controls import selection
+        if (self.ended or now < self.latest-2. or
+                self.latest < 0 and (self.control_mode == "champion" or selection(self.home/"match") == "champion")):
             # A rematch can reuse the same connections. Goals and ordinary
             # roster changes must never swap the weights midway through a play.
-            if available(self.home) is not None:
+            try:
                 self._select()
+                self.unavailable = False
+            except (OSError, ValueError, KeyError, TypeError, IndexError, BadZipFile, EOFError, ImportError):
+                # Keep the legacy behavior for other modes. Never drive a
+                # new match with a stale champion or an unrequested learner.
+                self.unavailable = (self.control_mode == "champion" or
+                                    selection(self.home/"match") == "champion")
             self.ended = False
             self.plans = (TeamPlan(), TeamPlan())
             self.next_report = 0.
         self.latest = now
+        if self.unavailable:
+            return
         clock = monotonic()
         if clock >= self.next_report:
             self.next_report = clock+3
@@ -210,9 +229,13 @@ class Driver:
         if self.actor is not None:
             from match_free_play import Adapter
             self.direct = Adapter(self.actor, None, home=getattr(self.session, "home", None),
-                                  foundation=self.weights)
+                                  foundation=None if getattr(self.session, "control_mode", None) == "champion"
+                                  else self.weights)
 
     def step(self, f, roster=(), *, bots_only=False):
+        if getattr(self.session, "unavailable", False):
+            from arena import Controls
+            return Controls()
         if self.changed:
             self.reset()
         me = f.me
@@ -234,7 +257,7 @@ class Driver:
                 assignment = self.session.plans[me.team].assign(frame, window, roster, self.counts)
             action = None if self.autonomous else self.seat.drive(frame, self.counts, self.skills, assignment)
             if self.direct is not None:
-                eligible = bots_only and self.session.control_mode == "learner"
+                eligible = bots_only and self.session.control_mode in ("learner", "champion")
                 brain = getattr(self.session, "brain", None) if eligible else None
                 # Prepare exactly once. The writer receives the original observation
                 # and requested command, before any fractional braking pulses.
@@ -245,7 +268,7 @@ class Driver:
                 if observe:
                     brain.offer(self.trace_play, self.actor, self.session.generation, frame, prepared, action,
                                 self.direct.move)
-                if eligible and self.session.experience is not None:
+                if eligible and self.session.control_mode == "learner" and self.session.experience is not None:
                     self.session.experience.offer(frame)
         else:
             frame = replace(f, touched=self.touch)

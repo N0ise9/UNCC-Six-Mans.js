@@ -986,7 +986,8 @@ export function practiceReader(studyRoot, alive) {
       const data = JSON.parse(bytes.toString("utf8"));
       // The evaluator also archives its unwrapped assessment independently of the trainer.
       const archived = name === "neural/last-result" && record(data) && data.version === undefined;
-      const metrics = data?.version === 1 || archived ? project(data, stat.mtime.toISOString(), bytes) : null;
+      const league = name === "competitive/status" && data?.version === 2 && data.league === true;
+      const metrics = data?.version === 1 || archived || league ? project(data, stat.mtime.toISOString(), bytes) : null;
       cache.set(name, { stamp, metrics });
       return metrics;
     } catch {

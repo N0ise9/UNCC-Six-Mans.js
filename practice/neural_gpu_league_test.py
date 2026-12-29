@@ -1,0 +1,162 @@
+"""League scoring, frozen opponents, and continuity across optimizer windows."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
+
+import torch
+
+from competitive_checks import freeze
+from gpu_fields import LIBRARY
+from gpu_league import League, Reward, Rivals, roster, summary
+from league_brain import watch
+from match_freedom import DirectLearner, INPUTS
+from match_moves import SPAWNS, STEPS, Strategy
+from match_priorities import GOAL, CONCEDE, RESULT, OPPONENT
+from match_retention import Retention
+from neural_sparring import available
+from policy import HOME
+
+
+def model(device="cpu", sign=1.):
+    driver = DirectLearner(device)
+    driver.strategy = Strategy(device)
+    driver.memory = Retention()
+    driver.launches = torch.zeros(len(SPAWNS), STEPS, 8).numpy()
+    driver.launches[..., 1] = sign
+    with torch.no_grad():
+        driver.model[-1].bias[0] = sign
+    return driver
+
+
+def fields(n=1):
+    return SimpleNamespace(n=n, c=4, device="cpu", cars=torch.zeros(n, 4, 19),
+                           scores=torch.zeros(n, 2), ball=torch.zeros(n, 9))
+
+
+class LeagueRules(TestCase):
+    def test_exact_allocation_and_no_rival_gradient_seats(self):
+        for size in [1, 2, 3]:
+            category, side, learner, frozen, external = roster(120, size, 561)
+            self.assertEqual(category.bincount().tolist(), [48, 36, 30, 6])
+            self.assertEqual((learner | frozen | external).sum(), 240*size)
+            self.assertEqual(learner.sum(), 168*size)
+            self.assertFalse((learner & (frozen | external)).any())
+            self.assertFalse((frozen & external).any())
+            for mask in [learner, frozen, external]:
+                teams = mask.reshape(120, 2, size)
+                self.assertTrue((teams == teams[..., :1]).all())
+            for i in range(4):
+                selected = side[category == i]
+                self.assertEqual(len(selected), selected[:, 0].sum()*2)
+        with self.assertRaises(ValueError):
+            roster(42, 3, 1)
+
+    def test_no_self_wins_and_keep_both_sides_goals(self):
+        stats = summary([[10, 3, 4, 3, 35, 26, 90, 91, 2]]*4)
+        self.assertEqual(stats["self"], dict(games=10, goals=61, touches=181, draws=3, overtimes=2))
+        self.assertEqual(stats["champion"]["wins"], 3)
+        self.assertEqual(stats["nexto"]["losses"], 4)
+
+    def test_team_reward_ignores_isolated_or_contested_touches(self):
+        f = fields()
+        r = Reward(f)
+        no = torch.zeros(1, dtype=torch.bool)
+        def pay():
+            return r.step(f, f.scores, f.scores, no, no)
+        self.assertFalse(torch.stack([pay() for _ in range(6)]).any())
+        f.cars[0, :2, 0] = 2000.
+        self.assertFalse(pay().any())
+        f.cars[0, 2:, 3] = 2000.
+        self.assertFalse(pay().any())
+        f.cars[0, 2:, 3] = 0.
+        payment = torch.stack([pay() for _ in range(12)]).sum(0)
+        f.cars[0, 2:, 3] = 2000.
+        payment += pay()
+        # Progress cancels. Only one genuine loss of possession remains.
+        torch.testing.assert_close(payment, torch.tensor([[-OPPONENT, -OPPONENT, 0., 0.]]))
+        goals = torch.tensor([[0., 1.]])
+        result = torch.tensor([[-1., 1.]])
+        torch.testing.assert_close(r.step(f, goals, result, ~no, ~no),
+                                   torch.tensor([[-CONCEDE-RESULT]*2+[GOAL+RESULT]*2]))
+
+    def test_frozen_actor_and_movements_change_only_on_new_match(self):
+        f = fields(2)
+        seats = torch.tensor([[False, False, True, True], [True, True, False, False]])
+        h = torch.tensor([False, True])
+        a, b = model(), model(sign=-1.)
+        snapshots = (freeze(a, 0), freeze(b, 3))
+        rivals = Rivals(f, seats, h, snapshots, a.bias)
+        x = torch.zeros(2, 4, INPUTS)
+        run = torch.ones(2, dtype=torch.bool)
+        def actions():
+            controls = torch.zeros(2, 4, 8)
+            rivals.drive(x, f.cars[..., 18], controls)
+            self.assertFalse(controls[~seats].any())
+            return controls[seats].view(2, 2, 8)[:, 0]
+        self.assertEqual(actions()[:, 0].sign().tolist(), [1., -1.])
+        x[..., 13] = 1.
+        self.assertEqual(actions()[:, 1].tolist(), [1., -1.])
+        rivals.load(snapshots[::-1], 1)
+        rivals.advance(run, ~run)
+        self.assertEqual(actions()[:, 1].tolist(), [1., -1.])
+        rivals.advance(run, torch.tensor([True, False]))
+        self.assertEqual(actions()[:, 1].tolist(), [-1., -1.])
+        rivals.load(snapshots, 2)
+        self.assertEqual(rivals.version, 1)
+        rivals.advance(run, run)
+        self.assertEqual(actions()[:, 1].tolist(), [-1., 1.])
+        x[..., 13] = 0.
+        self.assertEqual(actions()[:, 0].sign().tolist(), [-1., 1.])
+        rivals.load(snapshots, 2)
+        self.assertEqual(rivals.version, 2)
+
+
+@skipUnless(LIBRARY.is_file() and torch.cuda.is_available() and available(HOME / "sparring/nexto"),
+            "Verified local Nexto and native CUDA required")
+class Native(TestCase):
+    def test_graph_persists_when_modes_rotate_and_trains_only_norm(self):
+        current = model("cuda")
+        champion = freeze(current, 0)
+        older = freeze(model(sign=-1.), 1)
+        league = League(current, champion, older, fields=40, window=16, seed=324)
+        try:
+            home = Path(self.enterContext(TemporaryDirectory()))
+            (home / "match").mkdir()
+            self.assertIsNone(watch(home, 1234, 0))
+            def viewer(update):
+                # Refresh the lease after graph compilation, just as a live viewer does.
+                (home / "match/brain-training-watch").touch()
+                return watch(home, 1234, update)
+            league.viewer = viewer
+            for wave, mode in enumerate((1, 2, 1, 3)):
+                result = league.train(current, mode, wave)
+                self.assertEqual(result["updates"], 1)
+                self.assertEqual(result["decisions"], 56*mode*16)
+                self.assertEqual(result["retentionSamples"], 0)
+                self.assertEqual(result["moveUpdates"], 1)
+                game = league.graphs[mode].game
+                packet = json.loads((home / "match/brain-training.json").read_bytes())
+                self.assertEqual((packet["mode"], packet["leagueUpdate"], packet["generation"]),
+                                 (mode, wave, 1234+wave))
+                field, side, seat = game.viewer
+                self.assertTrue(game.categories[2, field])
+                self.assertEqual(int(game.learners[seat]), 2*mode*field+side*mode)
+                self.assertEqual(len(packet["frames"]), 8)
+                b = league.graphs[mode].batch
+                for frame in packet["frames"]:
+                    tick = frame["tick"]
+                    self.assertEqual(frame["cars"][0][0], side)
+                    self.assertEqual(len(frame["cars"]), 2*mode)
+                    self.assertEqual(frame["action"], b.executed[tick, seat].tolist())
+                    self.assertAlmostEqual(frame["reward"], float(b.reward[tick, seat]), delta=.00001)
+                    self.assertEqual(len(frame["inputs"]), INPUTS)
+                    self.assertTrue(0 < len(frame["path"]) <= 15)
+                self.assertFalse(sum(s["games"] for s in result["opponents"].values()))
+                ticks = game.clock.paused + 4500-game.clock.left
+                self.assertTrue((ticks == (32 if wave == 2 else 16)).all())
+                for key, value in league.actor.parent.state_dict().items():
+                    torch.testing.assert_close(value.cpu(), champion["model"][key])
+        finally:
+            league.close()
