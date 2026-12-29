@@ -222,6 +222,9 @@ class Native(TestCase):
                     self.assertEqual(len(frame["cars"]), 2*mode)
                     self.assertEqual(frame["action"], b.executed[tick, seat].tolist())
                     self.assertAlmostEqual(frame["reward"], float(b.reward[tick, seat]), delta=.00001)
+                    self.assertAlmostEqual(sum(frame["credits"]), frame["reward"], delta=.00003)
+                    for part, buf in zip(frame["credits"][1:], (b.impact,b.preparation,b.speed), strict=True):
+                        self.assertAlmostEqual(part, float(buf[tick, seat]), delta=.00001)
                     self.assertEqual(len(frame["inputs"]), INPUTS)
                     self.assertTrue(0 < len(frame["path"]) <= 15)
                 self.assertFalse(sum(s["games"] for s in result["opponents"].values()))

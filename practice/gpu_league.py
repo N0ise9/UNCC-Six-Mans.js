@@ -8,7 +8,7 @@ import torch
 
 import gpu_observations as inputs
 from competitive_memory import remember
-from gpu_actor import Actor, GAMMA
+from gpu_actor import Actor
 from gpu_contested_rewards import _lane
 from gpu_fields import Fields
 from gpu_match import Clock, HZ, Sparring
@@ -207,9 +207,8 @@ class Rivals(Library):
 
 
 class Reward:
-    """Team outcomes. A change in goal danger borrows credit from later."""
+    """Share actual team outcomes. Attribute changes in danger to the toucher."""
     def __init__(self, f):
-        self.danger = torch.zeros_like(f.scores)
         self.control = torch.zeros_like(f.touched, dtype=torch.int32)
         self.owner = torch.zeros_like(f.scores, dtype=torch.bool)
         self.direction = f.ball.new_tensor([1., -1.])
@@ -217,6 +216,16 @@ class Reward:
 
     def step(self, f, delta, winner, restart, kickoff, x):
         stopped = (restart | kickoff)[:, None]
+        # A slow roller on the goal line is still dangerous. Compare both
+        # velocities at the same position so simply entering the forecast
+        # horizon cannot turn a graze into a shot or a save.
+        self.threat = _lane(f.ball, self.direction, min_speed=1.)
+        coast = f.ball.clone()
+        coast[:, 3:6] = 6000.*x[:, 0, 18:21]
+        previous = _lane(coast, self.direction, min_speed=1.).float()
+        before = previous-previous.flip(-1)
+        threat = torch.where(stopped, delta.bool(), self.threat).float()
+        danger = threat-threat.flip(-1)
         # Control starts with a touch. The same car must stay with the
         # ball, uncontested, for three decisions including that touch.
         gap = (f.cars[..., :3]-f.ball[:, None, :3]).norm(dim=-1)
@@ -224,23 +233,22 @@ class Reward:
         near = (gap <= 290.) & (speed <= 750.) & ~f.cars[..., 18].bool()
         touched = f.touched.bool()
         contest = (near | touched).view(f.n, 2, -1).any(-1).all(-1, keepdim=True)
-        keep = near & (touched | (self.control > 0)) & ~(contest | stopped)
+        sole = touched.sum(-1, keepdim=True)
+        same = torch.where(sole == 0, self.control > 0, touched & (sole == 1))
+        safe = (danger >= 0).repeat_interleave(f.c//2, -1)
+        keep = near & same & safe & ~(contest | stopped)
         self.control.add_(1).mul_(keep)
         self.held = (self.control.view(f.n, 2, -1) >= 3).any(-1)
         takeover = self.held & ~self.owner
         self.owner.logical_or_(takeover).logical_and_(~(takeover.flip(-1) | restart[:, None]))
 
-        # A shot and the end of that shot cancel in the discounted return,
-        # even across training batches.
-        self.threat = _lane(f.ball, self.direction)
-        threat = (self.threat & ~stopped).float()
-        danger = .32*(threat-threat.flip(-1))
+        # Forecasts supply context for a touch, never a team payout. Discounting
+        # a negative potential used to pay the defending team on every tick of
+        # an incoming shot and refund the rest on a miss or a concession.
         shared = (GOAL*delta - CONCEDE*delta.flip(-1) + RESULT*winner
-                  - OPPONENT*takeover.flip(-1) + GAMMA*danger-self.danger)
-        secured = (self.control.view(f.n, 2, -1) == 3).any(-1)
+                  - OPPONENT*takeover.flip(-1))
         self.impact, self.preparation, self.speed = self.plays.step(
-            x, f, self.danger, danger, restart | kickoff | x[:, 0, 13].bool(), secured, delta.bool())
-        self.danger.copy_(danger)
+            x, f, before, danger, restart | kickoff | x[:, 0, 13].bool(), self.control == 3, delta.bool())
         return shared.repeat_interleave(f.c//2, -1) + self.impact + self.preparation + self.speed
 
 
@@ -347,7 +355,7 @@ class Games:
         c.kickoff.fill_(True)
         c.last_ball.copy_(f.ball)
         for buf in (c.scores, c.overtime, c.paused, c.wait, c.extra, c.air, self.previous,
-                    self.reward.danger, self.reward.control, self.reward.owner,
+                    self.reward.control, self.reward.owner,
                     self.trials.left, self.trials.choice,
                     self.library.velocity, self.library.context, self.fixed.context, self.fixed.velocity):
             buf.zero_()

@@ -24,15 +24,15 @@ The learner controls throttle, braking, reverse, steering, pitch, yaw, roll, jum
 
 - Conceding costs 5 reward points. Scoring earns 4.5. Winning adds 2 and losing costs 2.
 - An opponent who touches the ball and keeps uncontested control for three consecutive decisions costs the team 0.18 once per takeover. The same car must stay close and move with the ball. Parking nearby or trading deflections cannot establish control.
-- A projected shot gives earlier team feedback. Each decision adds 0.992 times the new goal threat minus the old threat, with threat worth +0.32 toward their goal or −0.32 toward ours. The threat carries over between batches and clears on a restart. The discounted adjustments cancel over the play.
+- Projected shots help judge a car's touch. A shot approaching, missing or leaving the forecast gives no team credit. A defender must actually touch the ball and remove the projected threat to earn save credit.
 
 Each car also has a small individual reward for its own contribution. A play starts when its projected intercept comes within one second or it reaches the ball. An entire second beyond a 1.5-second intercept, a demolition or a restart ends the approach. Only a single identifiable car touching the ball in an open-play decision can start earning individual credit.
 
 - A helpful change in ball velocity toward the opposing net or away from our own earns up to 0.06. Creating or removing an immediate shot takes priority over raw power. Height together with airtime can raise the limit to 0.09. Each better touch earns only the improvement over the previous best in this play.
 - The first useful contact earns up to 0.02 times the square root of the boost fraction at entry, scaled by the quality of the contact. Taking a pad or spending boost after entry leaves that reading unchanged.
-- Speed earns up to 0.03 once, scaled by speed just before a useful touch and the quality of that touch. The team must score, establish control or keep a save clear for six decisions within two seconds. An opposing touch cancels pending credit. A fast bystander gets no speed credit.
+- Speed earns up to 0.03 once, scaled by speed just before a useful touch and the quality of that touch. Within two seconds the team must score or the contributing car must establish control or make a save that stays clear for six decisions. An opposing touch cancels pending credit. A fast bystander gets no speed credit.
 
-The dashboard counts the individual bonuses paid to learners. A clean touch and projected goal path are estimates from the physics interval. Only actual goals change the scoreboard. Match results still decide promotions.
+The dashboard counts the individual bonuses paid to learners. In Brain the map shows the situation at the start of the displayed decision. Its reward breakdown shows the team result, touch, boost and speed credit from that decision. A clean touch and projected goal path are estimates from the physics interval. Only actual goals change the scoreboard. Match results still decide promotions.
 
 The trainer rotates modes every 128 tactical decisions per car at 15 decisions per second. These batches let the learner update during play. The same games continue across updates, including kickoffs after goals, five minutes of regulation, live play at zero and up to five minutes of sudden-death overtime. A tie at the cap counts as a draw.
 

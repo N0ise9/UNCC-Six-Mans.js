@@ -99,6 +99,34 @@ class SpeedCredit(TestCase):
         for _ in range(3):
             self.quiet(p)
 
+    def test_followthrough_does_not_erase_the_block_or_reset_its_confirmation(self):
+        p = Play()
+        p.f.ball[:, 1] = -3300.
+        p.x[:, 0, 19] = -1700./6000.
+        p.x[:, 0, 4] = 1.
+        p.f.ball[:, 4] = 800.
+        self.quiet(p, 0)
+        p.x[:, 0, 19] = 800./6000.
+        p.x[:, 0, 4] = .2
+        p.f.ball[:, 4] = 1000.
+        self.quiet(p, 0)
+        for _ in range(3):
+            self.quiet(p)
+        p.pay()
+        self.assertAlmostEqual(p.reward.speed[0, 0].item(), .03)
+
+    def test_another_players_control_cannot_pay_my_speed(self):
+        p = Play()
+        p.x[:, 0, 4] = 1.
+        p.f.ball[:, 4] = 1000.
+        self.quiet(p, 0)
+        p.f.cars[:, 1, 0] = 120.
+        p.f.cars[:, 1, 4] = 1000.
+        self.quiet(p, 1)
+        self.quiet(p)
+        self.quiet(p)
+        self.assertTrue(p.reward.held[0, 0])
+
     def test_leaving_the_play_cannot_reopen_a_paid_attempt(self):
         for secured in (True, False):
             p = Play()

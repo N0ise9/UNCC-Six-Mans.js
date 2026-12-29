@@ -59,6 +59,8 @@ class Trace:
         states, x, h1, h2, policy, path, valid = map(host, (states, x, h1, h2, policy, path, valid))
         value, reward, raw, moves, actions = (
             host(t[take, seat]) for t in (batch.value, batch.reward, batch.policy, batch.movements, batch.executed))
+        personal = host(torch.stack([t[take, seat] for t in
+                                     (batch.impact, batch.preparation, batch.speed)], -1))
         frames = []
         me = size*side
         for i, state in enumerate(states):
@@ -80,6 +82,7 @@ class Trace:
                 inputs=_activity(y), h1=_activity(h1[i]), h2=_activity(h2[i]),
                 action=[*map(float, act[:5]), *map(int, act[5:])], policy=p,
                 value=round(float(value[i]), 4), reward=round(float(reward[i]), 5),
+                credits=[round(float(v), 5) for v in (reward[i]-personal[i].sum(), *personal[i])],
                 ball=list(map(round, state[2:8])), path=route,
                 cars=[car(me), *(car(j) for j in range(2*size) if j != me)],
                 read=[round(float(cars[me, 15]), 1), round(hypot(*cars[me, 3:6])),

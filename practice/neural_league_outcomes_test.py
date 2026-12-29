@@ -4,7 +4,6 @@ from unittest import TestCase
 
 import torch
 
-from gpu_actor import GAMMA
 from gpu_league import Reward
 from match_priorities import CONCEDE, GOAL, OPPONENT, RESULT
 
@@ -148,30 +147,89 @@ class Outcomes(TestCase):
             self.assertFalse(p.pay(0).any())
             self.assertFalse(p.reward.control.any() or p.reward.owner.any())
 
-    def test_shot_then_save_or_goal_leaves_only_the_discounted_outcome(self):
+    def test_passive_incoming_shot_never_pays_or_reduces_concession(self):
         for size in (1, 2, 3):
             p = Play(size, n=2)
             p.f.ball[:, 1] = torch.tensor([3300., -3300.])
             p.f.ball[:, 4] = torch.tensor([1700., -1700.])
-            first = p.pay()
-            self.assertTrue((first[0, :size] > 0.).all())
-            torch.testing.assert_close(first[0], first[1].flip(-1))
-            total = first + GAMMA*p.pay()
-            p.f.ball[0, 4] = 0.  # Blue shot saved. Orange scores in the other field.
+            for _ in range(6):
+                self.assertFalse(p.pay().any())
+                self.assertTrue(p.reward.threat[0, 0] and p.reward.threat[1, 1])
+            p.f.ball[0, 4] = 0.  # First shot misses. Orange scores in the other field.
             p.stop[1] = True
             last = p.pay(delta=torch.tensor([[0., 0.], [0., 1.]]),
                          winner=torch.tensor([[0., 0.], [-1., 1.]]))
-            self.assertTrue((last[0, size:] > 0.).all())
-            total += GAMMA**2*last
             expected = torch.tensor([[0., 0.], [-CONCEDE-RESULT, GOAL+RESULT]])
-            torch.testing.assert_close(total, GAMMA**2*expected.repeat_interleave(size, -1))
-            self.assertFalse(p.reward.danger.any())
+            torch.testing.assert_close(last, expected.repeat_interleave(size, -1))
+            p.stop.fill_(True)
+            self.assertFalse(p.pay().any())
 
-    def test_repeated_shot_paths_cannot_be_farmed(self):
+    def test_slow_goal_line_roller_cannot_pay_a_save_or_count_as_control(self):
         p = Play()
-        p.f.ball[:, 1] = 3300.
-        total = 0.
-        for i in range(32):
-            p.f.ball[:, 4] = 0. if i%2 else 1700.
-            total += GAMMA**i*p.pay()
-        torch.testing.assert_close(total, torch.zeros_like(total))
+        p.f.ball[:, 1] = -4900.
+        p.x[:, 0, 19] = -460./6000.
+        p.f.ball[:, 4] = -449.
+        p.f.cars[:, 0, :3] = torch.tensor([110., -4900., 17.])
+        p.f.cars[:, 0, 4] = -449.
+        for _ in range(3):
+            self.assertFalse(p.pay(0).any())
+            self.assertTrue(p.reward.threat[0, 1])
+            self.assertFalse(p.reward.held.any())
+
+    def test_another_teammates_touch_restarts_the_control_check(self):
+        p = Play()
+        p.f.cars[:, :2, 0] = torch.tensor([110., -110.])
+        self.assertFalse(p.pay(0).any())
+        self.assertFalse(p.pay().any())
+        self.assertFalse(p.pay(1).any())
+        self.assertFalse(p.reward.held.any())
+        self.assertFalse(p.pay().any())
+        self.assertTrue(p.pay()[0, 2] < 0.)
+
+    def test_forecast_horizon_and_incidental_contact_do_not_earn_shot_or_burn_reserve(self):
+        p = Play()
+        p.x[:, 0, 10] = 1.
+        p.x[:, 0, 19] = 1000./6000.
+        p.f.ball[:, 1] = 2560.
+        p.f.ball[:, 4] = 1000.
+        self.assertFalse(p.pay().any())
+        p.f.ball[:, 1] = 2626.
+        p.f.ball[:, 4] = 1005.
+        self.assertFalse(p.pay(0).any())
+        self.assertTrue(p.reward.threat[0, 0])
+        p.x[:, 0, 10] = 0.
+        p.f.ball[:, 4] = 3500.
+        p.pay(0)
+        self.assertGreater(p.reward.preparation[0, 0], 0.)
+
+    def test_incoming_trace_then_goal_no_passive_refund(self):
+        # Brain trace #14253. The old danger term added .00256 every
+        # decision and gave back .32 on the goal itself.
+        p = Play(size=1)
+        for row in ([1031, -4596, 130, -2350, -2027, -93],
+                    [719, -4866, 112, -2341, -2018, -179]):
+            p.f.ball[0, :6] = torch.tensor(row)
+            self.assertEqual(p.pay()[0, 0], 0.)
+            self.assertTrue(p.reward.threat[0, 1])
+        p.stop.fill_(True)
+        torch.testing.assert_close(p.pay(delta=torch.tensor([[0., 1.]])),
+                                   torch.tensor([[-CONCEDE, GOAL]]))
+
+    def test_shot_save_and_deflection_credit_only_the_car_that_removed_danger(self):
+        p = Play(size=3)
+        p.f.ball[0, 1] = -3300.
+        p.f.ball[0, 4] = -2000.
+        shot = p.pay(4)
+        self.assertTrue(shot[0, 4] > 0)
+        self.assertEqual(shot.count_nonzero(), 1)
+        p.x[..., 10] = 1.
+        p.x[:, 0, 19] = -2000./6000.
+        p.f.ball[0, 4] = -1500.
+        self.assertFalse(p.pay(1).any())   # Slower but still going in.
+        self.assertTrue(p.reward.threat[0, 1])
+        p.x[:, 0, 19] = -1500./6000.
+        p.f.ball[0, 3] = 2000.            # Teammate directs it wide.
+        save = p.pay(2)
+        self.assertTrue(save[0, 2] > 0.)
+        self.assertEqual(save.count_nonzero(), 1)
+        self.assertFalse(p.pay().any())

@@ -57,6 +57,24 @@ test("the precision input layout follows the selected training or LAN driver", t
   }
 });
 
+test("training reward components are bounded, consistent with the total and absent on LAN", t => {
+  const { save, read } = home(t);
+  const row = { ...trace(), leagueUpdate: 50, contactCredit: true };
+  const valid = [-.18, .02, .01, 0];
+  row.frames[0].credits = valid;
+  save(row);
+  assert.deepEqual(read("training").sample.frames[0].credits, valid);
+  for (const credits of [[-.15], [0, 0, 0, 0], [-.14, -.01, 0, 0], ["no", 0, 0, 0]]) {
+    row.frames[0].credits = credits;
+    save(row);
+    assert.equal(read("training").sample.frames[0].credits, undefined);
+  }
+  const lan = trace("lan");
+  lan.frames[0].credits = [0, 0, 0, 0];
+  save(lan);
+  assert.equal(read("lan").sample.frames[0].credits, undefined);
+});
+
 test("each feed exposes only bounded, numerical observations and activations", t => {
   const { save, read } = home(t);
   for (const source of ["training", "lan"]) {

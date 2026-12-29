@@ -978,6 +978,7 @@ footer{margin:20px 3px;max-width:1030px}
 .brainRead span,.brainEstimates span,.brainSituation{font-size:13px;color:var(--muted)}
 .brainSituation{border-top:1px solid var(--line);padding-top:9px;margin-top:12px}
 .brainEstimates{grid-template-columns:repeat(2,1fr);margin-top:8px;padding-top:8px}
+.brainEstimates #brainRewardNote{grid-column:1/-1}
 .brainScale{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted)}
 .brainScale i{background:linear-gradient(90deg,#b998ff,#263244,#77f4bf);height:7px;width:78px;border-radius:4px}
 .brainLayers{display:grid;grid-template-columns:minmax(0,3fr) repeat(2,minmax(0,1fr));gap:4%;margin-top:12px}
@@ -1369,7 +1370,7 @@ footer{margin:20px 3px;max-width:1030px}
                 <figure><figcaption>Layer 2 <b>96</b></figcaption><canvas id="brainLayer2" width="168" height="252" aria-label="Second hidden layer activations"></canvas></figure>
               </div>
               <div id="brainInspect" class="sub"></div>
-              <div class="brainEstimates">
+              <div class="brainEstimates" id="brainEstimates">
                 <div><span>Predicted return</span><b id="brainValue"></b></div>
                 <div id="brainRewardBox"><span id="brainRewardLabel">Decision reward</span><b id="brainReward"></b></div>
               </div>
@@ -1385,7 +1386,7 @@ footer{margin:20px 3px;max-width:1030px}
         <details id="brainNotes">
           <summary>How to read the brain</summary>
           <p>Each square shows one neural input or activation. Brighter colors mean a larger magnitude. Purple is negative and mint is positive. The display rounds to hundredths and clips at ±1. Signed values don't measure importance or explain intent.</p>
-          <p>The model predicts a discounted total of future rewards. This estimate can be negative and does not give a win probability. <span id="brainRewardNote"></span></p>
+          <p id="brainReturnHelp">The model predicts a discounted total of future rewards. This estimate can be negative and does not give a win probability. <span id="brainRewardNote"></span></p>
           <p>The model makes 15 main decisions per second. <span id="brainPrecisionNote" hidden>Between main decisions, the driver can adjust direct controls once. Those adjustments are not shown in this view. </span> White marks show the model's center for each axis before exploration. Button percentages are the model's chances of pressing each button. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
           <p>Norm attacks to the right. The dashed path projects up to three seconds without another touch. The time estimates assume the ball stays on this path. A new hit changes the forecast.</p>
         </details>
@@ -5454,15 +5455,22 @@ footer{margin:20px 3px;max-width:1030px}
       $('brainAssistedNote').hidden=s.driver!=='assisted';
       $('brainPrecisionNote').hidden=!s.precision;
       const contactCredit=leagueTrace(s)&&s.contactCredit===true;
+      const credits=contactCredit&&Array.isArray(r.credits)&&r.credits.length===4&&r.credits.every(number);
+      const note=$('brainRewardNote'),place=$(credits?'brainEstimates':'brainReturnHelp');
+      if(note.parentNode!==place)place.append(note);
       show('brainRewardLabel',contactCredit?'Team + individual reward':leagueTrace(s)?'Team reward':'Decision reward');
-      show('brainRewardNote',contactCredit?
+      if(credits){
+        const parts=['Team','Touch','Boost','Speed'].flatMap((name,i)=>r.credits[i]?[name+' '+signed(r.credits[i],5)]:[]);
+        show('brainRewardNote',(parts.length?parts.join(' · ')+'.':'No reward on this decision.')+
+          ' The map shows the play before the decision. The reward reflects its result.');
+      }else show('brainRewardNote',contactCredit?
         'The immediate reward combines the team’s points at this step with any credit this car earned for a useful touch, boost on entry or speed that helped finish the play.':
         leagueTrace(s)?
         'Team reward is the immediate change credited to Norm’s team at this decision. It can reflect a change in danger even when the score stays the same.':
         r.reward==null?'':'The decision reward is the credit assigned to that individual action after the simulation checks outcomes.');
       show('brainValue',signed(r.value,3));$('brainRewardBox').hidden=r.reward==null;
       if(r.reward!=null){
-        show('brainReward',signed(r.reward,4));
+        show('brainReward',signed(r.reward,credits?5:4));
         $('brainReward').className=r.reward<0?'amber':r.reward>0?'mint':'';
       }
       scrub.max=s.frames.length-1;scrub.value=index;
@@ -5996,10 +6004,10 @@ footer{margin:20px 3px;max-width:1030px}
         .filter(([,n])=>number(n)).map(([name,n])=>name+' '+fmt(n));
       if(credits.length)panel.append(el('p','Bonuses awarded · '+credits.join(' · '),'mint'));
       panel.append(
-        el('p','Teammates share these rewards. Goal +4.5 · Conceded −5 · Win +2 · Loss −2 · Opponents touch the ball and keep uncontested possession −0.18. Changes in goal threat give a small temporary signal.'),
+        el('p','Teammates share these rewards. Goal +4.5 · Conceded −5 · Win +2 · Loss −2 · Opponents touch the ball and keep uncontested possession −0.18. A change in shot danger alone earns no points.'),
         el('p','Each car earns credit for its best touch per play. Norm checks how the hit changes shot danger and ball speed toward their goal or away from ours. The cap rises from +0.06 on the ground to +0.09 with height and airtime.','sub'),
         el('p','Boost on entry adds up to +0.02 once, on the first useful touch. Norm measures boost when the predicted intercept is within 1 second. Each extra unit adds less. Later pickups or use leave the bonus unchanged. A reset or a full second with the ball more than 1.5 seconds away ends the play.','sub'));
-      if(number(c.speedCredits))panel.append(el('p','Car speed before contact and touch quality earn up to +0.03 once per play. Within 2 seconds, the team must score, secure possession or keep a save clear for six decisions. An opponent’s touch cancels pending credit.','sub'));
+      if(number(c.speedCredits))panel.append(el('p','Car speed before contact and touch quality earn up to +0.03 once per play. Within 2 seconds, the team must score or the contributing car must secure possession or make a save that stays clear for six decisions. An opponent’s touch cancels pending credit.','sub'));
     }else if(number(c.steeringSince))panel.append(el('p','All eight controls can vary in direct practice. Longer trials vary steering and throttle together. The champion penalty limits changes to the learned policy without taking points off an individual attempt.','sub'));
     if(c.explorationReason)panel.append(el('p',c.explorationReason,'sub'));
     if(m?.sequences)panel.append(el('p',memoryKinds(m.byKind),'sub'));

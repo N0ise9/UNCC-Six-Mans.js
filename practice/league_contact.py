@@ -27,20 +27,26 @@ class PlayCredit:
         size = f.c//2
         # A second touch in a paid play cannot queue another payment
         # that would arrive after the car rotates out.
-        hit = (quality > 0) & ~self.paid
         speed = x[..., 3:6].norm(dim=-1).clamp_max(1.)
-        self.pending.copy_(torch.where(hit, speed*quality, self.pending))
-        self.age.add_(1).clamp_max_(2*HZ+1).masked_fill_(hit, 0)
+        self.age.add_(1).clamp_max_(2*HZ+1)
+        self.pending.masked_fill_(self.age > 2*HZ, 0.)
+        # Follow-through must not restart a save timer or replace a useful
+        # approach with the slower speed after impact.
+        offer = speed*quality
+        hit = (offer > self.pending) & ~self.paid & ~(self.block & (self.pending > 0))
+        self.pending.copy_(torch.where(hit, offer, self.pending))
+        self.age.masked_fill_(hit, 0)
         self.block.copy_(torch.where(hit, (before < 0).repeat_interleave(size, -1), self.block))
 
         opponent = f.touched.bool().view(f.n, 2, size).any(-1).flip(-1)
         interrupted = (opponent | (after < 0)).repeat_interleave(size, -1)
         # A shot can take longer to cross the field than it takes for its
         # shooter to rotate away. Keep the original hit until it resolves.
-        expired = (self.age > 2*HZ) | (~active & ~goals.repeat_interleave(size, -1))
+        scored = goals.repeat_interleave(size, -1)
+        expired = ~active & ~scored
         self.pending.masked_fill_(expired | interrupted, 0.)
         # The clearing touch starts the first of six safe intervals.
-        result = (goals | secured).repeat_interleave(size, -1) | (self.block & (self.age >= 5))
+        result = scored | secured | (self.block & (self.age >= 5))
         award = .03*self.pending*result*~self.paid
         self.paid.logical_or_(award > 0).logical_and_(self.remaining > 0)
         self.pending.masked_fill_(result | ~active, 0.)
@@ -54,7 +60,7 @@ class PlayCredit:
         active = ~(stopped[:, None] | f.cars[..., 18].bool())
         eta = x[..., 21]*3.
         inside = self.remaining > 0
-        enter = ~inside & ((eta <= 1.) | touch)
+        enter = ~inside & ((eta <= 1.) | touch) & active
         self.pending.masked_fill_(enter, 0.)
         close = enter | (inside & (eta <= 1.5)) | touch
         self.remaining.sub_(1).clamp_min_(0).masked_fill_(close, HZ).mul_(active)
@@ -69,8 +75,12 @@ class PlayCredit:
         # Creating or removing an immediate shot outranks raw power.
         swing = torch.stack((impulse, -impulse), -1).clamp(-1., 1.)
         change = after-before
-        value = torch.where(change == 0, swing, change.sign()).relu()
-        solo = touch & (touch.sum(-1, keepdim=True) == 1) & active
+        # Merely slowing a shot that still projects into our net is no save.
+        value = torch.where(change == 0, swing, change.sign()).relu().masked_fill_(after < 0, 0.)
+        # One interval of gravity and drag can change velocity by roughly
+        # 55 uu/s even without a hit. Do not cash a reserve for that alone.
+        changed = dv.norm(dim=-1, keepdim=True) > 56.
+        solo = touch & (touch.sum(-1, keepdim=True) == 1) & active & changed
         quality = value.repeat_interleave(f.c//2, -1)*solo
 
         height = ((x[..., 2]*2050.-150.)/850.).clamp(0., 1.)

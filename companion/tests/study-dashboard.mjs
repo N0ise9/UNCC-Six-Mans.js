@@ -1749,12 +1749,13 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(()=>learning.textContent.includes("Steering warmup complete"),"Steering warmup did not finish");
     check(["Champion penaltyOff","Teammates share","Goal +4.5","Conceded −5","Win +2","Loss −2",
-      "uncontested possession −0.18","goal threat","best touch per play","shot danger","toward their goal or away from ours",
+      "uncontested possession −0.18","shot danger alone earns no points","best touch per play","toward their goal or away from ours",
       "+0.06 on the ground","+0.09 with height and airtime","+0.02 once","first useful touch","within 1 second",
       "more than 1.5 seconds away","Touch improvements 123 · Boost on entry 37 · Speed 0","Learning rate0.0000075",
       "Reduced the learning rate","Car speed before contact","touch quality","up to +0.03 once per play","Within 2 seconds",
       "six decisions","touch cancels pending credit"].every(text=>learning.textContent.includes(text))&&
-      !learning.textContent.includes("matching the champion")&&!learning.textContent.includes("The champion penalty limits")&&
+      !learning.textContent.includes("temporary signal")&&!learning.textContent.includes("matching the champion")&&
+      !learning.textContent.includes("The champion penalty limits")&&
       byId("leagueTurnPractice").textContent.includes("35 useful alternatives from 235")&&
       byId("leagueTurnPractice").textContent.includes("These totals are historical."),
       "Full matches still show steering lessons or the wrong team rewards");
@@ -2131,9 +2132,33 @@ async function verify(firstVisit, skills) {
       [124,"Relative ball velocity"],[125,"Teammate 1"],[174,"Rival 3"],[175,"2s trend"],[192,"Rival pressure"],
       [193,"Mid-step decision"],[196,"Car velocity change"],[197,"Match state"]])
       check(inspect(i).includes(text),"Wrong precision input label at "+i);
+    training.leagueUpdate = 69;
+    training.generation = 192;
+    training.frames = [
+      {...frame,reward:.05256,credits:[0,.04,.01256,0]},
+      {...frame,tick:2,reward:4.52,credits:[4.5,0,0,.02]},
+      {...frame,tick:3,reward:-.18,credits:[-.18,0,0,0]},
+      {...frame,tick:4,reward:0,credits:[0,0,0,0]},
+    ];
+    byId("refresh").click();
+    await until(()=>byId("brainGeneration").textContent==="League update 69","Missing reward breakdown trace");
+    const breakdown = index => {
+      const scrub=byId("brainScrub");
+      scrub.value=index;
+      scrub.dispatchEvent(new Event("input"));
+      return byId("brainRewardNote").textContent;
+    };
+    const earned=breakdown(0);
+    check(visible("brainRewardNote")&&byId("brainReward").textContent==="+0.05256"&&
+      earned.startsWith("Touch +0.04000 · Boost +0.01256.")&&earned.includes("before the decision")&&
+      earned.includes("reward reflects its result")&&!earned.includes("Team")&&!earned.includes("Speed"),
+      "Decision breakdown hid useful touch credit or included a zero component");
+    check(breakdown(1).startsWith("Team +4.50000 · Speed +0.02000.")&&
+      breakdown(2).startsWith("Team -0.18000.")&&breakdown(3).startsWith("No reward on this decision."),
+      "Decision breakdown lost a sign or retained a previous reward");
     byId("brainLan").click();
     await until(() => visible("brainScene") && byId("brainRival").textContent.includes("on LAN"), "League blocked LAN traces");
-    check(!visible("brainRewardBox") && !byId("brainGeneration").textContent.includes("League") &&
+    check(!visible("brainRewardBox") && !byId("brainRewardNote").textContent && !byId("brainGeneration").textContent.includes("League") &&
       !byId("brainHelp").textContent.includes("learner"), "LAN inherited league or legacy learner details");
     delete training.leagueUpdate;
     byId("brainTraining").click();
