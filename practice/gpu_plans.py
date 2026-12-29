@@ -207,7 +207,9 @@ def routes(cars, ball, layout, pads, d, facing, active, role, motor, count, poin
                          torch.minimum(budget, torch.where(first[..., None], 440., 530.)), 0.)
     last = (motor > 0) & (motor == count-1)
     budget = torch.where((first | pressed)[..., None], capped, budget*(1-.2*last[..., None]))
-    gains = (budget-cost).masked_fill(~test, 0.).gather(-1, indices)
+    # With no valid pad of a size, argmax returns its first index. That
+    # placeholder must not outbid the valid route in the other size.
+    gains = (budget-cost).masked_fill(~(test & valid), 0.).gather(-1, indices)
     chosen = (gains > 0) & (gains == gains.amax(-1, keepdim=True))
     valid_pair = valid.gather(-1, indices)
     flags = torch.where(chosen, -1., (wait.expand_as(dist).gather(-1, indices) <= 0).float())

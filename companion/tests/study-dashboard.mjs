@@ -1626,6 +1626,9 @@ async function verify(firstVisit, skills) {
         headToHead:score(3),modes:{1:score(1),2:score(1),3:score(1)}};
     };
     Object.assign(window.competitiveLesson,{championUpdate:11,historyUpdate:21,
+      drivingSince:21,driveTrials:1617,fundamentals:[11,21,33].map(update=>({update,
+        left:{hits:4,total:60},right:{hits:25,total:60},recovery:{hits:1,total:18},
+        positioning:{hits:12,total:24},defense:{hits:5,total:24}})),
       strengthHistory:[point(11,0,6),point(21,11,2),point(33,11,4)],sparring:{
         recent:8,retained:2,distinct:9,selected:"specialist",capacity:6,updates:[21,33]},
       skillRecords:{1:{control:{update:10,value:62.8,games:8}},2:{},3:{
@@ -1666,6 +1669,11 @@ async function verify(firstVisit, skills) {
       byId("leaguePlot").querySelectorAll("circle").length===2,
       "Wrong direct strength, sparring pool or confirmation round");
     byId("leagueLedger").open=true;
+    check(!byId("leagueFundamentals").hidden&&byId("leagueDriveSummary").textContent.includes("Left 4 / 60")&&
+      byId("leagueDriveTable").textContent.includes("21 · Baseline")&&
+      byId("leagueDriveTable").textContent.includes("11 · Champion")&&
+      byId("leagueDriveTable").textContent.includes("(5/24)")&&
+      byId("leagueLearning").textContent.includes("Driving trials"),"Missing mirrored driving results");
     byId("leagueSkillRecords").open=true;
     check(byId("leagueSkillSummary").textContent.includes("2 / 6")&&
       byId("leagueSkillTable").textContent.includes("5.25Update 21")&&

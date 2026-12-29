@@ -725,7 +725,9 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueStrength tr[aria-current]>*{color:var(--blue);font-weight:600}
 #leagueStrength .leagueNote{margin-top:10px}
 #leagueLedger thead th{position:sticky;top:0;background:var(--panel)}
-#leagueSkillRecords{margin-bottom:16px}
+#leagueSkillRecords,#leagueFundamentals{margin-bottom:16px}
+#leagueFundamentals .leagueTable{max-height:300px}
+#leagueFundamentals td{white-space:nowrap}
 #leagueSkillTable small{display:block;white-space:nowrap}
 #leagueSkillTable td{min-width:82px}
 #leaguePracticeNotes{margin:12px 0 0}
@@ -1229,6 +1231,12 @@ footer{margin:20px 3px;max-width:1030px}
               <div id="leagueScoreTable" class="leagueTable"></div>
             </details>
           </div>
+          <details id="leagueFundamentals" hidden>
+            <summary id="leagueDriveSummary">Driving fundamentals</summary>
+            <p>Frozen drivers get the same 162 starts with a parked opponent and exploration off. Norm has four seconds to touch a stationary ball from either side or recover after overshooting. The same 24 incoming shots test goal-side coverage and saves separately. A save requires contact and a safe outcome.</p>
+            <p id="leagueDriveNote" class="sub"></p>
+            <div id="leagueDriveTable" class="leagueTable"></div>
+          </details>
           <details id="leagueSkillRecords" hidden>
             <summary id="leagueSkillSummary">Skill records against Nexto</summary>
             <p>Each record comes from a frozen candidate’s first eight games against Nexto in that mode. To replace it, the new result must improve over all eight games and match or beat the previous record in both four-game halves. A dash means no verified result yet.</p>
@@ -5837,6 +5845,29 @@ footer{margin:20px 3px;max-width:1030px}
     $('leagueScoreTable').replaceChildren(leagueGrid(title,['Update','Score','W–D–L','Goals','Final decision'],ledger));
     lastStrength=key;
   }
+  let lastDrives;
+  function leagueFundamentals(c){
+    const panel=$('leagueFundamentals'),rows=c.fundamentals??[],latest=rows.at(-1);
+    panel.hidden=!latest&&!number(c.drivingSince);
+    if(panel.hidden)return;
+    const key=JSON.stringify([c.drivingSince,c.championUpdate,c.benchmarkError,rows]);
+    if(lastDrives===key)return;
+    const rate=entry=>fmt(entry.hits)+' / '+fmt(entry.total);
+    $('leagueDriveSummary').textContent=latest?
+      'Driving fundamentals · Update '+fmt(latest.update)+' · Left '+rate(latest.left)+' · Right '+rate(latest.right):
+      'Driving fundamentals · Awaiting baseline';
+    $('leagueDriveNote').textContent='These checks track execution independently of promotion and practice results.'+
+      (number(c.drivingSince)?' New training began after update '+fmt(c.drivingSince)+'.':'')+
+      (c.benchmarkError?' '+c.benchmarkError:'');
+    const cell=score=>leaguePercent(score.hits/score.total)+' ('+score.hits+'/'+score.total+')';
+    const ordered=rows.slice().reverse();
+    const scores=ordered.map(row=>[
+      fmt(row.update)+(row.update===c.championUpdate?' · Champion':'')+(row.update===c.drivingSince?' · Baseline':''),
+      ...['left','right','recovery','positioning','defense'].map(k=>cell(row[k]))]);
+    $('leagueDriveTable').replaceChildren(leagueGrid('Fixed driving checks by update',
+      ['Update','Left','Right','After a miss','Shot coverage','Saves'],scores));
+    lastDrives=key;
+  }
   function leagueSkills(records){
     $('leagueSkillRecords').hidden=!records;
     if(!records)return;
@@ -5929,6 +5960,7 @@ footer{margin:20px 3px;max-width:1030px}
       number(c.fineDecisions)?fmt(c.fineDecisions)+' extra decisions so far':null));
     if(number(c.exploration))stats.append(desc('Exploration scale',fmt(c.exploration,3)+'×','Variation in practice inputs'));
     if(number(c.anchorWeight))stats.append(desc('Champion penalty',fmt(c.anchorWeight,5),'Weight on matching the champion'));
+    if(number(c.driveTrials))stats.append(desc('Driving trials',fmt(c.driveTrials),'Wider steering and throttle choices for up to 0.4 seconds'));
     if(m)stats.append(desc('Saved sequences',fmt(m.sequences)+' / '+fmt(m.capacity),fmt(m.accepted)+' accepted so far'));
     panel.hidden=!stats.children.length;
     if(panel.hidden)return;
@@ -5961,6 +5993,7 @@ footer{margin:20px 3px;max-width:1030px}
     for(const text of notes)meta.append(el('small',text));
     leagueLearning(c);
     leagueStrength(c);
+    leagueFundamentals(c);
     leagueSkills(c.skillRecords);
     $('leagueRules').hidden=!c.allocation;
     $('leagueGuide').textContent=c.allocation&&leagueMode?

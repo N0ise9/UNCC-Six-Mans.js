@@ -70,6 +70,20 @@ test("champion checks keep measured active time for current and finished tests o
   }
 });
 
+test("fundamentals only expose verified complete counts from the fixed mirrored suite", () => {
+  const row = leagueReport(), project = () => competitiveSnapshot(row).metrics;
+  const score = (hits,total) => ({ hits,total });
+  const clean = { update:1, left:score(4,60), right:score(25,60), recovery:score(1,18),
+    positioning:score(12,24), defense:score(5,24) };
+  const data = { ...clean, version:1, private:"driver", left:{ ...clean.left, path:"private" } };
+  Object.assign(row, { drivingSince:1, driveTrials:325, fundamentals:[data,data,
+    {...data,update:2,left:score(61,60)}, {...data,update:3,recovery:score(5,19)},
+    {...data,update:row.updates+1}, {...data,version:2,update:4}] });
+  assert.deepEqual(project().fundamentals, [clean]);
+  assert.equal(project().driveTrials,325);
+  assert.equal(project().drivingSince,1);
+});
+
 test("league control and exploration telemetry exposes only verified memory counts", () => {
   const row = leagueReport(), project = () => competitiveSnapshot(row).metrics;
   const memory = { sequences:128, capacity:128, labels:1024, accepted:243, strength:.5, streak:2,

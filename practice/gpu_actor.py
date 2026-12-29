@@ -22,6 +22,8 @@ from match_freedom import (
 )
 from match_retention import LENGTH, LIMIT
 
+GAMMA = .992
+
 
 class Sample(NamedTuple):
     controls: torch.Tensor  # Sent to physics.
@@ -39,7 +41,7 @@ def advantages(
     *,
     timeout=None,
     timeout_value=None,
-    gamma=0.992,
+    gamma=GAMMA,
     lam=0.993
 ):
     """Per-car GAE. A time limit bootstraps from the last pre-reset state
@@ -134,7 +136,7 @@ class Actor:
         scale = end if update >= decay else start + (end - start) * (update / decay)
         return self.set_exploration(scale)
 
-    def _distribution(self, output):
+    def _distribution(self, output, trial=None):
         """Use the same behavior law for sampling, PPO ratios, entropy and step KL.
 
         Reduce analog noise around the original mean. Sharpen each button's
@@ -148,10 +150,16 @@ class Actor:
             torch.sigmoid(logits / self._scale), buttons.probs, 0.5 * self._scale
         )
         mixed = torch.where(self._scale == 1.0, logits, torch.logit(probability))
+        spread = axes.scale * self._scale
+        if trial is not None:
+            # Only at the beginning of a sustained driving trial. The
+            # identical conditional density is used for sampling and PPO.
+            extra = trial * (.12 + self._scale)
+            width = torch.stack((.65*extra, extra), -1)
+            drive = torch.hypot(spread[..., :2], width)
+            spread = torch.cat((drive, spread[..., 2:]), -1)
         return (
-            torch.distributions.Normal(
-                axes.loc, axes.scale * self._scale, validate_args=False
-            ),
+            torch.distributions.Normal(axes.loc, spread, validate_args=False),
             torch.distributions.Bernoulli(logits=mixed, validate_args=False),
         )
 
@@ -277,9 +285,9 @@ class Actor:
         return self.driver.model(x)[..., -1]
 
     @torch.no_grad()
-    def sample(self, x, *, generator=None):
+    def sample(self, x, *, generator=None, trial=None):
         output = self.driver.model(x)
-        dist = self._distribution(output)
+        dist = self._distribution(output, trial)
         axes, buttons = dist
         noise = torch.randn(
             axes.loc.shape, device=x.device, dtype=x.dtype, generator=generator
@@ -308,6 +316,8 @@ class Actor:
         first_play_only=False,
         learner_mask=None,
         midpoint=None,
+        trial=None,
+        symmetry_weight=0.,
         epochs=4
     ):
         """Train on one on-policy [time, ..., feature] window, in memory only.
@@ -342,6 +352,10 @@ class Actor:
                     or movements.device != value.device):
                 raise ValueError("Expected matching movement samples and control mask")
             movements = movements.reshape(n, Choices.width)
+        if trial is not None:
+            if trial.shape != value.shape or trial.device != value.device or trial.dtype != torch.bool:
+                raise ValueError("Invalid driving trial mask")
+            trial = trial.flatten()
         if midpoint is not None:
             mx, ma, ml, enabled = midpoint
             if (mx.shape != x.shape or ma.shape != action.shape or ml.shape != log_prob.shape
@@ -384,6 +398,8 @@ class Actor:
                 action = action.reshape(n, 8).index_select(0, indices)
                 log_prob, value = select(log_prob), select(value)
                 targets, adv, raw = select(targets), select(adv), select(raw)
+                if trial is not None:
+                    trial = trial.index_select(0, indices)
                 if movements is not None:
                     movements = movements.index_select(0, indices)
                 if midpoint is not None:
@@ -433,7 +449,7 @@ class Actor:
             # Keep hidden activations bounded even with many parallel fields.
             batches = x.split(self.chunk)
             old = torch.cat([model(batch) for batch in batches])
-            previous = self._distribution(old)
+            previous = self._distribution(old, trial)
             buttons = action[:, 5:]
             # Scalar norm checks avoid an observation-sized temporary.
             valid = (
@@ -486,7 +502,7 @@ class Actor:
                 lesson_prior = self._distribution(model(states))
 
         def objectives(output, rows):
-            dist = self._distribution(output)
+            dist = self._distribution(output, trial[rows] if trial is not None else None)
             ll = _log_prob(dist, action[rows])
             entropies = sum(d.entropy().sum(-1) for d in dist)
             if choices is not None:
@@ -527,6 +543,7 @@ class Actor:
         accepted = 0
         output, kl = old, old.new_zeros(())
         move_kl = old.new_zeros(())
+        symmetry = old.new_zeros(())
         for _ in range(epochs):
             for opt in optimizers:
                 opt.zero_grad(set_to_none=True)
@@ -539,6 +556,20 @@ class Actor:
                     (policy + 0.5 * critic - 0.001 * entropy + self.anchor_weight * drift)
                     * (len(batch) / n)
                 ).backward()
+            if symmetry_weight:
+                # Only learner-controlled decisions, never a frozen rival,
+                # launch or saved sequence. A mirror is an auxiliary target,
+                # never a fabricated on-policy action or return.
+                from league_symmetry import symmetry_loss
+                index = torch.randint(n, (min(n, 2048),), device=x.device)
+                index = index[raw[index] & (x[index, 13] == 0)]
+                if index.numel():
+                    examples = x[index]
+                    if midpoint is not None:
+                        half = enabled[index] & (torch.rand(len(index), device=x.device) < .5)
+                        examples = torch.where(half[:, None], mx[index], examples)
+                    symmetry = symmetry_loss(model, examples)
+                    (symmetry_weight * symmetry).backward()
             if self._lessons is not None:
                 # One auxiliary gradient per epoch, independent of chunk count.
                 # Never treat a demonstration as an on-policy action or reward.
@@ -554,7 +585,7 @@ class Actor:
                     opt.step()
                 for attempt in range(9):
                     proposed = torch.cat([model(batch) for batch in batches])
-                    current = self._distribution(proposed)
+                    current = self._distribution(proposed, trial)
                     shift = sum(
                         torch.distributions.kl_divergence(a, b).sum(-1)
                         for a, b in zip(previous, current)
@@ -608,6 +639,8 @@ class Actor:
             return dict(
                 decisions=n,
                 rawDecisions=count,
+                driveTrials=int((trial & raw).sum().item()) if trial is not None else 0,
+                symmetryLoss=symmetry.item(),
                 fineDecisions=int(enabled.sum().item()) if midpoint is not None else 0,
                 epochs=accepted,
                 exploration=self.exploration,

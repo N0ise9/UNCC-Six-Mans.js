@@ -170,6 +170,23 @@ function skillRecords(rows, updates) {
   return output;
 }
 
+function fundamentals(rows, updates) {
+  const checks = [];
+  const attempts = { left:60, right:60, recovery:18, positioning:24, defense:24 };
+  for (const row of rows.slice(-50)) {
+    if (!record(row) || row.version !== 1 || !count(row.update) || row.update > updates ||
+        row.update <= (checks.at(-1)?.update ?? -1)) continue;
+    const result = { update:row.update };
+    for (const [key, total] of Object.entries(attempts)) {
+      const score = row[key];
+      if (score?.total !== total || !count(score.hits) || score.hits > total) break;
+      result[key] = { hits:score.hits, total };
+    }
+    if (result.defense) checks.push(result);
+  }
+  return checks;
+}
+
 function leagueSnapshot(row) {
   const metrics = { league:true, phase:row.phase, updatedAt:row.updatedAt };
   // An incomplete first report still needs live stop controls.
@@ -202,6 +219,10 @@ function leagueSnapshot(row) {
   const pool = sparring(row.sparring, row.updates, row.championUpdate);
   if (pool) metrics.sparring = pool;
   if (record(row.skillRecords)) metrics.skillRecords = skillRecords(row.skillRecords, row.updates);
+  if (Array.isArray(row.fundamentals)) metrics.fundamentals = fundamentals(row.fundamentals, row.updates);
+  if (count(row.drivingSince) && row.drivingSince <= row.updates) metrics.drivingSince = row.drivingSince;
+  if (count(row.driveTrials)) metrics.driveTrials = row.driveTrials;
+  if (label(row.benchmarkError)) metrics.benchmarkError = row.benchmarkError;
   return metrics;
 }
 

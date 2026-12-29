@@ -25,6 +25,9 @@ The learner controls throttle, braking, reverse, steering, pitch, yaw, roll, jum
 - Conceding costs 5 reward points. Scoring earns 4.5. Winning adds 2 and losing costs 2.
 - Letting an opponent take uncontested control for three consecutive decisions costs 0.18 once per takeover. A single deflection or shared challenge carries no automatic penalty.
 - Smaller rewards track changes in field position, control and goal threats. Holding the same position does not accumulate points.
+- Each team gets earlier feedback on its best route to an intercept and its coverage of the goal. When the forecast cannot find an intercept within three seconds, the route estimate still distinguishes turning back into the play from continuing away. A second car taking the same route adds no credit. A defender can improve coverage by holding a useful position.
+
+The access and recovery term uses the same discount as the learner. At each decision it adds 0.992 times the new team value minus the previous value. The value stays between 0 and 0.54 and clears on a restart. It carries over between training batches. Driving in circles cannot build up extra discounted credit. A whole play from kickoff to restart has zero net discounted bonus from this term. The earlier feedback helps assign credit while the score remains decisive.
 
 The trainer rotates modes every 128 tactical decisions per car at 15 decisions per second. These batches let the learner update during play. The same games continue across updates, including kickoffs after goals, five minutes of regulation, live play at zero and up to five minutes of sudden-death overtime. A tie at the cap counts as a draw.
 
@@ -37,6 +40,10 @@ The driver tracks ball motion and spin changes, nearby cars' orientations and cl
 Up to 128 short movement sequences can inform future decisions. The trainer checks the outcome of shots, saves, aerial touches, challenges and recoveries before offering them again. It skips control changes that cannot be represented reliably at the movement library's original cadence. The learner can reject a proposal or modify its controls. These are examples of useful movements, not proofs of skill mastery.
 
 ### Adaptive practice
+
+During open play Norm compares some direct decisions with a reflection of the same situation. The reflection includes boost availability, earlier movement, predicted ball paths, spin and nearby cars. Steering, yaw and roll should switch sides. The penalty for inconsistent decisions is separate from the reward for the actual match. This exercise excludes kickoffs, where the left player takes a tied start. It never replays invented actions as match results.
+
+Some ground decisions start a wider steering and throttle trial for up to six decisions (0.4 seconds). Each new command can correct the initial choice, with immediate full-range overrides. Contact, jumping, leaving the ground, a saved move or a restart can interrupt it. Shots threatening Norm's goal and close approaches are excluded at the main decision. The optimizer uses the actual sampling distribution. Retained examples use the controls sent to physics. Frozen opponents, champion checks and LAN drivers run without training exploration.
 
 The league starts with a lighter penalty for drifting from the champion. After the first 256 accepted updates, exploration can rise from 0.18 to 0.36 in steps of 0.03. The penalty can fall from 0.010 to 0.002. A change requires evidence across three practice windows, each with at least 64 accepted batches per mode and 24 completed games per mode against each of the champion and Nexto. A sustained decline can reverse a step. Changes have a cooldown. A promotion starts a fresh comparison. The trainer never uses the independent evaluation scores to adjust exploration.
 
@@ -69,7 +76,9 @@ The first check requires 120 accepted updates and a finished game in each mode. 
 | Candidate against Nexto | 24 | 12 |
 | Champion against Nexto | 24 | 12 |
 
-Each CPU worker advances its own game independently of the GPU update clock. Longer matchups start first, and workers take another game as soon as they finish. Progress can arrive out of order. Each worker keeps its frozen drivers and match in memory between ten-second slices. During LAN play the trainer lowers the worker limit. Pausing waits for the current slice. When training resumes, completed scores still count and unfinished games restart from the original draw.
+Each CPU worker advances its own game independently of the GPU update clock. Longer matchups start first, and workers take another game as soon as they finish. Progress can arrive out of order. Each worker keeps its frozen drivers and match in memory between ten-second slices. During LAN play the trainer lowers the worker limit. Pausing waits for the current slice and any running diagnostics. When training resumes, completed scores still count and unfinished games restart from the original draw.
+
+**Driving fundamentals** compares the champion, the learner at the start of this training change and subsequent candidates on 162 fixed RocketSim starts. The opponent stays parked. Each frozen driver has up to four seconds to touch the ball on 60 mirrored pairs of approaches and 18 overshoots. The same 24 incoming shots measure timely goal-side coverage and actual saves separately. A save requires contact, no goal against and no remaining imminent threat. The last 48 results plus the champion and baseline are kept in the checkpoint. The existing CPU workers run these diagnostics without changing the match draw, promotion rules or learning data.
 
 Physics still runs at 120 Hz. The evaluator builds detailed car frames for the main decision and the four-tick correction, with full feedback at zero seconds for the exact ground contact. All candidate games used for skill records keep full event accounting. Other checks skip unused reward calculations. The dashboard shows active time for assessments started with this version. It excludes time spent paused.
 

@@ -58,6 +58,54 @@ class FakeLeague:
         return wave(mode)
 
 
+class Benchmarks(TestCase):
+    def test_frozen_probes_share_existing_workers_and_preserve_reference_points(self):
+        from concurrent.futures import Future
+        from league_benchmarks import Benchmarks
+        pool = Mock()
+        calls = {}
+        def submit(lane, fn, args):
+            update = args[0]["update"]
+            self.assertLess(lane, 2)
+            calls[update] = Future()
+            return calls[update]
+        pool.submit_slice.side_effect = submit
+        bench = Benchmarks(pool)
+        r = dict(championUpdate=1, drivingSince=3)
+        packets = [dict(update=i) for i in (1, 2, 3, 3)]
+        bench.start(r, packets, 2)
+        bench.poll(r)
+        self.assertNotIn("fundamentals", r)
+        for i in (3, 1, 2):
+            calls[i].set_result((1, dict(update=i)))
+            bench.poll(r)
+        bench.start(r, packets, 2)
+        self.assertEqual(pool.submit_slice.call_count, 3)
+        self.assertEqual(r["fundamentals"], packets[:3])
+        for i in range(4, 64):
+            bench.start(r, [dict(update=i)], 1)
+            calls[i].set_result((1, dict(update=i)))
+            bench.poll(r)
+        self.assertEqual(len(r["fundamentals"]), 50)
+        self.assertEqual([row["update"] for row in r["fundamentals"][:2]], [1, 3])
+        self.assertFalse(bench.pending or bench.attempted)
+
+    def test_broken_diagnostic_does_not_change_the_champion(self):
+        from concurrent.futures import Future
+        from league_benchmarks import Benchmarks
+        failed = Future()
+        failed.set_exception(ValueError("broken diagnostic"))
+        pool = Mock()
+        pool.submit_slice.return_value = failed
+        bench = Benchmarks(pool)
+        r = dict(championUpdate=0, drivingSince=1)
+        bench.start(r, [dict(update=4)], 1)
+        bench.poll(r)
+        self.assertEqual(r["championUpdate"], 0)
+        self.assertNotIn("fundamentals", r)
+        self.assertIn("Update 4", r["benchmarkError"])
+
+
 class Counting(TestCase):
     def test_only_finished_matches_unlock_tests_and_rejected_steps_keep_match_stats(self):
         r = league.new_report(42, 9, ACADEMY)

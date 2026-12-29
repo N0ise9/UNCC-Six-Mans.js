@@ -109,6 +109,7 @@ class Training:
         self.path = self.folder / "training.pt"
         self.workers = workers
         self.pool = self.gpu = self.examiner = self.test = None
+        self.benchmarks = None
         self.history = []
         self.sparring = Pool()
         self.records = Records()
@@ -165,6 +166,8 @@ class Training:
                         buf[:, 113:197].zero_()
             r.update(precision=True, precisionSince=r["updates"], fineDecisions=0)
         self.model.precision = True
+        r.setdefault("drivingSince", r["updates"])
+        r.setdefault("driveTrials", 0)
         r["memory"] = self.model.memory.report()
         league_exploration.initialize(r)
 
@@ -216,6 +219,7 @@ class Training:
         from gpu_fields import LIBRARY, _load
         from gpu_league import League
         from league_brain import watch
+        from league_benchmarks import Benchmarks
         from league_exam import Examiner
         from match_skills import Skills
         from match_train import _pool_capacity
@@ -242,6 +246,7 @@ class Training:
         fields = 120 if free >= 10 * 2**30 else 80 if free >= 8 * 2**30 else 40
         self.pool = SimulationPool(_pool_capacity(self.workers))
         self.examiner = Examiner(self.home, self.pool)
+        self.benchmarks = Benchmarks(self.pool)
         r.update(device=torch.cuda.get_device_name(0), workers=self.pool.workers, fields=fields,
                  sessions=r["sessions"]+1, fieldSecondsPerSecond=0.)
         moments = self.model.optimizer.state_dict() if r["updates"] else None
@@ -322,6 +327,8 @@ class Training:
 
     def poll(self, wait=False):
         import league_exam
+        if self.benchmarks is not None:
+            self.benchmarks.poll(self.report)
         if self.test is None:
             return
         if self.examiner.poll(self.test, wait=wait):
@@ -349,8 +356,18 @@ class Training:
             r["comparisons"] = r.get("comparisons", 0)+1
             r["exam"] = league_exam.summary(self.test)
             self.checkpoint()
-        if self.test is not None:
+        baseline = (self.benchmarks is not None and r["updates"] == r["drivingSince"]
+                    and not r.get("fundamentals"))
+        if self.test is not None or baseline:
             r["workers"] = available_workers(self.pool, _lan_playing(self.home))
+            if self.benchmarks is not None and self.examiner.future is None:
+                checks = [self.champion]
+                if self.test is not None:
+                    checks.append(self.test["candidate"])
+                if baseline:
+                    checks.append(freeze(self.model, r["updates"]))
+                self.benchmarks.start(r, checks, r["workers"])
+        if self.test is not None:
             self.examiner.schedule(self.test, r["workers"])
         mode = 1+r["waves"] % 3
         self.gpu.exploration = r["exploration"]
@@ -358,6 +375,7 @@ class Training:
         result = self.gpu.train(self.model, mode, r["updates"])
         record(r, result)
         r["fineDecisions"] += result.get("fineDecisions", 0)
+        r["driveTrials"] += result.get("driveTrials", 0)
         r["memory"] = self.model.memory.report()
         league_exploration.observe(r, result)
         self.schedule.observe(result)

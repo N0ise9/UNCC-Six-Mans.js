@@ -27,7 +27,9 @@ def _commands(batch):
     # A button edge inside a decision can't be reproduced at the lower rate.
     # Equal-duration analog inputs can be averaged if each half is within .2
     # of the proposal and neither reverses a meaningful input in the other.
-    second = batch.mid_action.clamp(-1., 1.)
+    # During a sustained steering test the executed action can differ
+    # from the latent PPO draw. Only reproduce what reached physics.
+    second = getattr(batch, "mid_executed", batch.mid_action).clamp(-1., 1.)
     a, b = first[..., :5], second[..., :5]
     reverse = (a*b < 0.) & (a.abs() > .1) & (b.abs() > .1)
     incompatible = (((a-b).abs() > .4) | reverse).any(-1)

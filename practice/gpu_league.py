@@ -8,14 +8,16 @@ import torch
 
 import gpu_observations as inputs
 from competitive_memory import remember
-from gpu_actor import Actor
+from gpu_actor import Actor, GAMMA
 from gpu_contested_rewards import _lane
 from gpu_fields import Fields
 from gpu_match import Clock, HZ, Sparring
 from gpu_moves import Library, approach, restore
+from league_access import potential
 from league_metrics import Metrics
 from league_precision import device_midpoint
 from league_senses import DeviceSenses
+from league_variation import DriveTrials
 from league_schedule import DEFAULT, MINIMUM, MAXIMUM, MEASURES, RIVALS, layout
 from match_freedom import DirectLearner, _parameters
 from match_moves import SPAWNS, STATE
@@ -208,7 +210,16 @@ class Reward:
         self.progress = torch.zeros_like(f.scores)
         self.streak = torch.zeros_like(f.scores, dtype=torch.int32)
         self.owner = torch.zeros_like(f.scores, dtype=torch.bool)
+        self.access = torch.zeros_like(f.scores)
         self.direction = f.ball.new_tensor([1., -1.])
+
+    def access_change(self, observed, restart):
+        # Use the new forecast, never the old ETA or a future simulation.
+        # Adjacent steps share the same potential across optimizer windows.
+        after = potential(observed).masked_fill_(restart[:, None], 0.)
+        change = GAMMA*after - self.access
+        self.access.copy_(after)
+        return change.repeat_interleave(observed.shape[1]//2, -1)
 
     def step(self, f, delta, winner, restart, kickoff):
         stopped = restart | kickoff
@@ -254,6 +265,8 @@ class Turn(NamedTuple):
     mid_action: torch.Tensor
     mid_logp: torch.Tensor
     mid_active: torch.Tensor
+    mid_executed: torch.Tensor
+    trial: torch.Tensor
     events: torch.Tensor
 
 
@@ -307,6 +320,7 @@ class Games:
         self.senses = DeviceSenses(f.cars)
         self.direction = f.ball.new_tensor([1.]*mode+[-1.]*mode)[None]
         self.reward = Reward(f)
+        self.trials = DriveTrials(f.cars)
         self.opening = inputs.spawn_role(f.cars)
         self.previous = f.ball.new_zeros((f.n, f.c, 8))
         self.steps = self.clock.left.new_zeros(1)
@@ -329,7 +343,8 @@ class Games:
         c.kickoff.fill_(True)
         c.last_ball.copy_(f.ball)
         for buf in (c.scores, c.overtime, c.paused, c.wait, c.extra, c.air, self.previous,
-                    self.reward.progress, self.reward.streak, self.reward.owner,
+                    self.reward.progress, self.reward.streak, self.reward.owner, self.reward.access,
+                    self.trials.left, self.trials.choice,
                     self.library.velocity, self.library.context, self.fixed.context, self.fixed.velocity):
             buf.zero_()
         self.opening.copy_(inputs.spawn_role(f.cars))
@@ -376,16 +391,19 @@ class Games:
     def step(self):
         f = self.f
         before = self.own(self.x)
-        sample = self.actor.sample(self.x)
+        learner = self.side | (self.active[:, None] == 0)
+        driving = learner.repeat_interleave(self.size, -1)
+        free = driving & ~f.cars[..., 18].bool() & ~f.touched.bool().any(-1, keepdim=True)
+        trial = self.trials.begin(self.x, free, self.actor._scale)
+        sample = self.actor.sample(self.x, trial=trial)
         controls, chosen, moves = self.library.select(self.x, sample.controls,
                                                        f.cars[..., 18], training=True)
+        controls = self.trials.apply(controls, trial, chosen, f.cars[..., 18])
         # Both rival networks may have capacity for the same flexible field.
         # Write into separate buffers and dispatch from the pre-step roster.
         fixed, external = torch.zeros_like(controls), torch.zeros_like(controls)
         fixed_taken = self.fixed.drive(self.x, f.cars[..., 18], fixed)
         self.sparring.drive(f, external)
-        learner = self.side | (self.active[:, None] == 0)
-        driving = learner.repeat_interleave(self.size, -1)
         rival = torch.where(self.active[:, None, None] == 2, external, fixed)
         controls = torch.where(driving[..., None], controls, rival)
         kickoff = self.clock.kickoff.clone()
@@ -397,7 +415,8 @@ class Games:
         mid = self.actor.sample(mx)
         live = ~f.cars[..., 18].bool() & (f.scores == self.clock.scores).all(-1, keepdim=True)
         enabled = driving & ~chosen & live
-        final = torch.where(enabled[..., None], mid.controls, controls)
+        correction = self.trials.midpoint(mid.controls, enabled, f.cars, f.touched)
+        final = torch.where(enabled[..., None], correction, controls)
         self.fixed.refine(mx, fixed_taken, live & ~driving & (self.active[:, None] != 2), final)
         f.half_step(final, True)
         delta, winner, restart, done, events = self.clock.advance(f)
@@ -426,7 +445,8 @@ class Games:
             ~chosen, moves, controls, f.touched.bool(),
             *(x.repeat_interleave(self.size, -1) for x in
               (contacts.flip(-1).bool(), delta.bool(), delta.flip(-1).bool())),
-            restart[:, None].expand(-1, f.c), driving, mx, mid.action, mid.log_prob, enabled)),
+            restart[:, None].expand(-1, f.c), driving, mx, mid.action, mid.log_prob, enabled,
+            final, trial)),
             self.categories @ torch.cat((scores.float(), measured), -1))
         self.active.copy_(torch.where(done, self.target, self.active))
         self.categories.copy_(self.active[None] == self.names)
@@ -440,6 +460,7 @@ class Games:
         self.previous.copy_(final).masked_fill_(restart[:, None, None], 0.)
         self.previous[..., 0].copy_(f.pedal)
         self.x.copy_(self.observe())
+        turn.reward.add_(self.own(self.reward.access_change(self.x, restart | done)))
         self.steps.add_(1)
         return turn
 
@@ -480,6 +501,7 @@ class Graph:
             viewer.publish(game, b)
         metrics = game.actor.update(*b[:6], game.own(game.x), policy_mask=b.policy,
                                     movements=b.movements, learner_mask=b.learner, epochs=1,
+                                    trial=b.trial, symmetry_weight=.08,
                                     midpoint=(b.mid_x, b.mid_action, b.mid_logp, b.mid_active))
         accepted = remember(model.memory, b, game.size) if metrics["epochs"] else 0
         events = b.events.sum(0)
