@@ -121,7 +121,13 @@ def _flight(ball, t):
     return torch.stack((x, y, z, vx, vy, vz), -1), valid, scored.bool() & valid
 
 
-def _intercepts(cars, path, valid, t, facing):
+def _facing(forward, norm):
+    facing = forward[..., :2]/norm[..., None].clamp_min(1e-8)
+    one = torch.ones_like(norm)
+    return torch.where((norm < 1e-8)[..., None], _stack(one, one*0.), facing)
+
+
+def _intercepts(cars, path, valid, t, facing, *, with_followup=False):
     """Approximate neural_intercept's drive, recovery and jump budgets in parallel."""
     pos, vel = cars[..., :3], cars[..., 3:6]
     delta = path[:, None, :, :3] - pos[:, :, None]
@@ -177,7 +183,14 @@ def _intercepts(cars, path, valid, t, facing):
     index = torch.where(reachable.any(-1), first, last)
     hit = path.gather(1, index[..., None].expand(-1, -1, 6))
     eta = torch.where(reachable.any(-1), first.float()/30, 3.)
-    return torch.where(cars[..., 18] > .5, 4., eta), hit[..., :3], hit[..., 3:]
+    result = torch.where(cars[..., 18] > .5, 4., eta), hit[..., :3], hit[..., 3:]
+    if not with_followup:
+        return result
+    # Chance creation needs the next reachable ball after the initial
+    # contact. Reuse the same turning, flight and acceleration calculations.
+    future = reachable & ((t >= .2) | ~valid[:, 6:7])[:, None]
+    next_time = torch.where(future.any(-1), future.int().argmax(-1).float()/30., 3.)
+    return result, torch.where(cars[..., 18] > .5, 4., next_time)
 
 
 def _contact_cones(cars, point, incoming, eta, facing, allies, d, ko, margin, earliest):
@@ -523,7 +536,7 @@ def _position(context, cars, ball, d, role, count, mate, rival, eta, point, behi
 
 @torch.no_grad()
 def observe(cars, ball, pads, previous, *, scores=None, remaining=None, touched=None,
-            kickoff=None, opening=None, history=None):
+            kickoff=None, opening=None, history=None, forecast=None):
     """Encode [fields, cars, 19] into [fields, cars, INPUTS] on the input device.
 
     Car columns are position, velocity, angular velocity, forward, up, boost
@@ -543,8 +556,7 @@ def observe(cars, ball, pads, previous, *, scores=None, remaining=None, touched=
     one = torch.ones_like(boost)
     live = demo < .5
     norm = _length(forward[..., :2])
-    facing = forward[..., :2]/norm[..., None].clamp_min(1e-8)
-    facing = torch.where((norm < 1e-8)[..., None], _stack(one, one*0.), facing)
+    facing = _facing(forward, norm)
     pitch = torch.atan2(forward[..., 2], norm)
     right = torch.linalg.cross(up, forward)
     roll = torch.atan2(-right[..., 2], up[..., 2])
@@ -559,8 +571,11 @@ def observe(cars, ball, pads, previous, *, scores=None, remaining=None, touched=
     ko = kickoff[:, None].bool()
     lead = torch.zeros_like(boost) if scores is None else (scores[:, 0:1]-scores[:, 1:2])*d
     clock = one if remaining is None else remaining[:, None]/300
-    path, valid, goal = _flight(ball, t)
-    eta, point, incoming = _intercepts(cars, path, valid, t, facing)
+    if forecast is None:
+        path, valid, goal = _flight(ball, t)
+        eta, point, incoming = _intercepts(cars, path, valid, t, facing)
+    else:
+        path, valid, goal, eta, point, incoming = forecast
     danger = (goal[:, None] & (path[:, None, :, 1]*d[..., None] < 0)).any(-1)
     allies = d[..., None] == d[:, None]
     other = ids[:, None] != ids[None, :]

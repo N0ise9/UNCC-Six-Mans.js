@@ -17,19 +17,48 @@ class Rotation:
             torch.zeros_like(f.touched, dtype=torch.int32) for _ in range(7))
         self.feed, self.finish, self.excused = (torch.zeros_like(self.overrun) for _ in range(3))
         self.origin = torch.zeros_like(f.touched)
+        self.net_ticks = torch.zeros_like(self.overrun)
+        self.net_position, self.net_nose = (torch.zeros_like(f.cars[..., :2]) for _ in range(2))
+        self.net_idle = torch.zeros_like(f.touched)
 
     def reset(self):
         for state in (self.overrun, self.crowd, self.ready, self.cut, self.cooldown,
-                      self.involved, self.retreat, self.origin, self.feed, self.finish, self.excused):
+                      self.involved, self.retreat, self.origin, self.feed, self.finish, self.excused,
+                      self.net_ticks, self.net_position, self.net_nose, self.net_idle):
             state.zero_()
 
-    def _wrong_side(self, x, f, active, y, depth, skill, collision, unsafe):
+    def _net_idle(self, f, active, speed, collision):
+        # World coordinates work for either net and either team. Require the
+        # center behind the line and the nose within 60 degrees of the back.
+        car = f.cars
+        pos, nose = car[..., :2], car[..., 9:11]
+        y = pos[..., 1]
+        inside = (y.abs() > 5120.) & (y.abs() < 6000.) & (pos[..., 0].abs() < 893.)
+        grounded = car[..., 16].bool() & (car[..., 2] < 45.)
+        # Active excludes restarts, kickoffs and demos. A save, a bump or
+        # movement interrupts the hold even if the car stops again at once.
+        still = (active & inside & grounded & (nose[..., 1]*y.sign() >= .5)
+                 & ~f.touched.bool() & (speed <= 75.) & (car[..., 3:6].norm(dim=-1) <= 75.)
+                 & (car[..., 6:9].norm(dim=-1) <= .25))
+        if collision is not None:
+            still &= ~collision
+
+        # Compare with the start of the hold, so slow rolls and turns count
+        # as movement too. Allow 60 units of drift and a 15-degree turn.
+        drift = (pos-self.net_position).square().sum(-1) > 60.**2
+        turned = (nose-self.net_nose).square().sum(-1) > .26**2
+        self.net_ticks.masked_fill_(drift | turned, 0).add_(1).clamp_max_(3*HZ+1).mul_(still)
+        start = (self.net_ticks == 1)[..., None]
+        self.net_position.copy_(torch.where(start, pos, self.net_position))
+        self.net_nose.copy_(torch.where(start, nose, self.net_nose))
+        self.net_idle.copy_(self.net_ticks > 3*HZ).mul_(-.015/HZ)
+
+    def _wrong_side(self, x, f, active, y, depth, velocity, speed, skill, collision, unsafe):
         # Count the whole excursion. One useful decision cannot reset the
         # ramp, and alternating exceptions cannot shelter a permanent camper.
         wrong = active & (depth < -120.) & (y > -2560.)
         self.overrun.add_(1).clamp_max_(3*HZ).mul_(wrong)
-        velocity = x[..., 3:6]*2300.
-        speed = velocity.norm(dim=-1)
+        penalty = -(self.overrun - 6).clamp_min(0).float() * (.0075 / (HZ*(3*HZ-6)))
         vy = velocity[..., 1]
         returning = (y > 0.) & (vy < -900.) & (vy < -.65*speed)
 
@@ -69,7 +98,8 @@ class Rotation:
             route = (x[..., 22:25]-x[..., :3])*self.scale
             toward = (velocity*route).sum(-1)/route.norm(dim=-1).clamp_min(1.)
             eta = x[..., 21]*3.
-            viable = (attacking & (eta <= 1.25) & (x[..., 25]*4. >= -.20)
+            competitive = x[..., 25]*4. >= -.20
+            viable = (attacking & (eta <= 1.25) & competitive
                       & (toward > 300.) & (toward > .55*speed))
             target = x[..., 23]*5200.
             receiving = pass_play & (upfield > 350.) & (target > y-250.)
@@ -80,15 +110,32 @@ class Rotation:
             first = (x[..., 26] == 0.) & (eta <= .8) & (target > 0.)
             useful |= viable & (receiving | (covered & (first | rebound)))
 
+            # Reduce the cost only when a goal-side teammate can contest
+            # the next ball. An incoming shot or lost touch restores the
+            # full rate immediately, without restarting the ramp.
+            defender = back & (eta <= 1.6) & competitive
+            protected = safe & (self.mates & defender[:, None, :]).any(-1)
+            settled = attacking & (upfield >= -350.)
+            penalty *= 1. - .25*protected - .25*(protected & settled)
+
         self.excused.add_(useful).clamp_max_(2*HZ+1).mul_(wrong)
-        penalty = -(self.overrun - 6).clamp_min(0).float() * (.0075 / (HZ*(3*HZ-6)))
         return penalty.masked_fill_(useful & (self.excused <= 2*HZ), 0.)
 
-    def step(self, x, f, active, *, skill=None, collision=None, unsafe=None):
+    def step(self, x, f, active, *, skill=None, collision=None, unsafe=None, geometry=None):
         # Relative y increases toward the other goal on either team.
         y = f.cars[..., 1] * self.direction
         depth = f.ball[:, 1:2] * self.direction - y
-        wrong_side = self._wrong_side(x, f, active, y, depth, skill, collision, unsafe)
+        if geometry is None:
+            velocity = x[..., 3:6] * 2300.
+            if f.c > 2:
+                delta = x[..., 15:18] * self.offset
+                gap = delta.norm(dim=-1)
+                closing = (delta * velocity).sum(-1) / gap.clamp_min(1.)
+        else:
+            _, gap, velocity, closing = geometry
+        speed = velocity.norm(dim=-1)
+        self._net_idle(f, active, speed, collision)
+        wrong_side = self._wrong_side(x, f, active, y, depth, velocity, speed, skill, collision, unsafe)
         if f.c == 2:
             return wrong_side, torch.zeros_like(y), torch.zeros_like(y)
 
@@ -99,11 +146,7 @@ class Rotation:
         eta = 3.*x[..., 21]
         leader = active & (rank == 0)
         support = active & (rank > 0) & ~danger
-        delta = x[..., 15:18] * self.offset
-        gap = delta.norm(dim=-1)
-        velocity = x[..., 3:6] * 2300.
-        closing = (delta * velocity).sum(-1) / gap.clamp_min(1.)
-        coming = (closing > 300.) & (closing > .66*velocity.norm(dim=-1))
+        coming = (closing > 300.) & (closing > .66*speed)
         carrying = (gap < 260.) & (x[..., 14].bool() | (closing > 100.))
         committed = leader & (carrying | (coming & (eta <= .60) & (gap < 1100.)))
         mates = self.mates & active[:, None, :]

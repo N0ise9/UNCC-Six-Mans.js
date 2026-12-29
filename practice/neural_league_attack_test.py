@@ -1,8 +1,10 @@
 """Real reward steps, including the seats that must not share a bonus."""
+from types import SimpleNamespace
 from unittest import TestCase
 
 import torch
 
+from gpu_observations import observe
 from league_rewards import OFFENSE
 from neural_league_outcomes_test import Play
 from neural_league_rewards_test import part
@@ -15,6 +17,74 @@ def next_ball(p, y, vy, *cars):
 
 
 class AttackTests(TestCase):
+    def test_near_post_save_uses_incoming_position_on_both_teams(self):
+        # The defender moves the ball across the post, in either direction.
+        # Only the incoming line determines whether this was a real save.
+        for size in (1, 2, 3):
+            for side in (0, 1):
+                d, player, keeper = 1-2*side, side*size, (1-side)*size
+                p = Play(size, 4)
+                start = torch.tensor([720., 870., 720., 870.])*d
+                p.f.ball[:, 0] = start
+                p.f.cars[:, player, 0] = p.f.cars[:, keeper, 0] = start
+                p.f.cars[:, player, 1] = 3950.*d
+                p.f.cars[:, keeper, 1] = 4520.*d
+                p.f.cars[:, player, 4] = 1500.*d
+                p.f.cars[:, keeper, 4] = -1450.*d
+                next_ball(p, 4200.*d, 2400.*d, player)
+                next_ball(p, 4360.*d, 2400.*d)
+                p.x[:, 0, 18:21] = p.f.ball[:, 3:6]/6000.
+                p.f.ball[:, 0] = torch.tensor([870., 720., 720., 870.])*d
+                p.f.ball[:, 3] = torch.tensor([3000., -3000., 3000., -3000.])*d
+                p.f.ball[:, 4] = -800.*d
+                p.pay(keeper)
+                for _ in range(5):
+                    p.x[:, 0, 18:21] = p.f.ball[:, 3:6]/6000.
+                    p.f.ball[:, :2] += p.f.ball[:, 3:5]/15.
+                    p.pay()
+                for key, seat, amount in (('save', keeper, .30), ('forcedSave', player, .05),
+                                          ('shot', player, .15)):
+                    torch.testing.assert_close(part(p, key)[:, seat], torch.tensor([amount, 0., amount, 0.]))
+
+    def test_reused_driver_forecast_matches_fresh_calculation_across_goal_reset(self):
+        rng = torch.Generator().manual_seed(4162)
+        for size in (1, 2, 3):
+            p = Play(size, 4)
+            f = p.f
+            f.ball[:, :2] = torch.randn(4, 2, generator=rng)*1500.
+            f.ball[:, 3:6] = torch.randn(4, 3, generator=rng)*1300.
+            f.cars[..., :2] = torch.randn(4, f.c, 2, generator=rng)*1400.
+            f.cars[..., 2] = 17.
+            f.cars[..., 10] = f.cars[..., 14] = f.cars[..., 16] = 1.
+            f.ball[0, 1] = 5300.
+            new = SimpleNamespace(n=f.n, c=f.c, cars=f.cars.clone(), ball=f.ball.clone())
+            new.ball[0].zero_()
+            new.ball[0, 2] = 93.
+            new.cars[0, :, 1] = 2000.
+            delta = torch.zeros_like(f.scores)
+            delta[0, 0] = 1.
+            p.stop[0] = True
+            p.reward.step(f, delta, f.scores, p.stop, p.stop, p.x, next_fields=new)
+            args = new.cars, new.ball, torch.zeros(f.n, 34), torch.zeros(f.n, f.c, 8)
+            torch.testing.assert_close(observe(*args, forecast=p.reward.attack.forecast), observe(*args),
+                                       atol=1e-6, rtol=1e-6)
+
+    def test_idle_credit_only_after_three_seconds_and_cleared_on_restart(self):
+        p = Play(1, 1)
+        c = p.f.cars
+        c[..., 0], c[..., 1], c[..., 2], c[..., 16] = 0., -5400., 17., 1.
+        c[0, :, 10] = torch.tensor([-1., 1.])
+        for _ in range(45):
+            p.pay()
+            self.assertFalse(part(p, 'netIdle').any())
+        actual = p.pay()
+        torch.testing.assert_close(part(p, 'netIdle'), torch.tensor([[-.001, 0.]]))
+        torch.testing.assert_close(actual, p.reward.credits.sum(-1))
+        for stopped in (True, False):
+            p.stop.fill_(stopped)
+            p.pay()
+            self.assertFalse(part(p, 'netIdle').any())
+
     def test_passer_and_finisher_have_separate_credits_through_a_goal(self):
         for side in (0, 1):
             sign, passer, finisher = 1-2*side, side*2, side*2+1
@@ -88,7 +158,8 @@ class AttackTests(TestCase):
             next_ball(p, 2600., 2000., *touches)
             for y in (2750., 2900., 3050.):
                 next_ball(p, y, 2000.)
-                self.assertFalse(p.reward.credits[..., -len(OFFENSE):].any())
+                for key in OFFENSE:
+                    self.assertFalse(part(p, key).any(), key)
         p = Play()
         next_ball(p, 3000., 1700., 0)
         p.f.ball[:, 3] = 2300.

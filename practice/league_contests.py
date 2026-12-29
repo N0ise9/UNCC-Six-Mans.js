@@ -33,7 +33,7 @@ class Contests:
                     self.hits, self.committed, self.passed, self.axis, self.line):
             buf.zero_()
 
-    def step(self, x, f, active, goals, held, danger):
+    def step(self, x, f, active, goals, held, danger, *, geometry=None):
         size = f.c//2
 
         def team(mask):
@@ -53,11 +53,14 @@ class Contests:
 
         # Reaching the ball is different from shadowing an attacker. Require
         # both the car's own motion and relative closing speed toward contact.
-        delta = x[..., 15:18]*self.scale
-        gap = delta.norm(dim=-1)
+        if geometry is None:
+            delta = x[..., 15:18]*self.scale
+            gap = delta.norm(dim=-1)
+            velocity = x[..., 3:6]*2300.
+            approach = (velocity*delta).sum(-1)/gap.clamp_min(1.)
+        else:
+            delta, gap, velocity, approach = geometry
         aim = delta/gap.clamp_min(1.)[..., None]
-        velocity = x[..., 3:6]*2300.
-        approach = (velocity*aim).sum(-1)
         relative = velocity-x[..., 18:21]*6000.
         closing = (relative*aim).sum(-1)
         straight = closing >= .82*relative.norm(dim=-1)

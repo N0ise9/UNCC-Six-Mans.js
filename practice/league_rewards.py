@@ -17,7 +17,7 @@ OFFENSE = ("shot", "forcedSave", "beat", "pass", "assist", "rebound", "pressure"
 # Stable order on the GPU, in checkpoints and on the Brain wire.
 KEYS = ("team", "touch", "boost", "speed", "demo", "pickup", "movement",
         "mechanic", "wrongSide", "rotation", "spacing", "challenge", "fifty",
-        "possession", "save", "ownGoal", "bonus") + OFFENSE
+        "possession", "save", "ownGoal", "bonus") + OFFENSE + ("netIdle",)
 
 
 class Reward:
@@ -27,6 +27,10 @@ class Reward:
         self.control = torch.zeros_like(f.touched, dtype=torch.int32)
         self.owner = torch.zeros_like(f.scores, dtype=torch.bool)
         self.incoming = torch.zeros_like(self.owner)
+        self.prior_target = torch.zeros_like(self.owner)
+        self.history_valid = torch.zeros_like(self.owner[:, :1])
+        self.offset = f.ball.new_tensor([8200., 10400., 2050.])
+        self.position = f.ball.new_tensor([4100., 5200., 2050.])
         self.paid = torch.zeros_like(f.scores)
         self.fault = torch.zeros_like(self.control)
         self.block = torch.zeros_like(self.control)
@@ -39,7 +43,8 @@ class Reward:
 
     def reset(self):
         # Discard CUDA graph warmup, never reset at optimizer boundaries.
-        for buf in (self.control, self.owner, self.incoming, self.paid, self.fault, self.block):
+        for buf in (self.control, self.owner, self.incoming, self.prior_target,
+                    self.history_valid, self.paid, self.fault, self.block):
             buf.zero_()
         for module in (self.plays, self.contests, self.rotation, self.mechanics, self.attack, self.passing):
             module.reset()
@@ -116,25 +121,45 @@ class Reward:
         return directed & imminent, directed
 
     def step(self, f, delta, winner, restart, kickoff, x, controls=None, *,
-             late_pitch=None, first_dodge=None):
-        # Compare both velocities at the same position. Crossing a forecast
-        # boundary cannot turn a graze into a shot or a save.
+             late_pitch=None, first_dodge=None, next_fields=None):
+        # Keep the counterfactual at the same position for chance creation.
+        # Save attribution instead uses the actual preceding flight. Moving
+        # the pre-hit velocity sideways with the ball can invert a post save.
         stopped = restart | kickoff
         self.threat, directed = self.paths(f.ball)
         coast = f.ball.clone()
         coast[:, 3:6] = 6000.*x[:, 0, 18:21]
-        previous, prior_line = self.paths(coast)
+        outlook = self.attack.opportunity(f if next_fields is None else next_fields, coast)
+        delta_car = x[..., 15:18]*self.offset
+        gap = delta_car.norm(dim=-1)
+        velocity = x[..., 3:6]*2300.
+        geometry = (delta_car, gap, velocity, (delta_car*velocity).sum(-1)/gap.clamp_min(1.))
+        if next_fields is None:
+            # Standalone replays may open mid-play. Older sparse recordings
+            # lack positions and have only a velocity on the first frame.
+            origin = x[:, 0, :3]*self.position + delta_car[:, 0]
+            initial = torch.where(origin[:, 2:3] > 0., origin, f.ball[:, :3])
+            prior_ball = torch.cat((initial, coast[:, 3:6]), -1)
+            first = Attack.target(prior_ball, self.direction)
+            _, prior_line = self.paths(prior_ball)
+            previous = torch.where(self.history_valid, self.prior_target, first)
+            prior = torch.where(self.history_valid, self.incoming, prior_line.flip(-1))
+        else:
+            # GPU games always start on a kickoff. These buffers hold the
+            # previous decision even when PPO rolls over to a new window.
+            previous = self.prior_target.clone()
+            prior = self.incoming
         before = previous.float()-previous.flip(-1).float()
-        # The real previous frame also matters near the crossbar. Moving
-        # the old velocity to the new position can appear to create a shot.
-        # Also honor the driver's pre-action forecast, which can see a
-        # sidewall rebound that the direct goal lane does not include.
-        already_incoming = self.seats(self.incoming | prior_line.flip(-1)) | x[..., 27].bool()
+        already_incoming = self.seats(prior) | x[..., 27].bool()
         goals = delta.bool()
-        threat = torch.where(stopped[:, None], goals, self.threat).float()
+        gain, (would_score, will_score) = outlook
+        confirmed = self.threat & will_score
+        threat = torch.where(stopped[:, None], goals, confirmed).float()
         against = torch.where(stopped[:, None], goals, directed).flip(-1)
         danger = threat-against.float()
         self.incoming.copy_(against & ~stopped[:, None])
+        self.prior_target.copy_(confirmed & ~stopped[:, None])
+        self.history_valid.fill_(True)
         paused = stopped | x[:, 0, 13].bool()
         active = ~(paused[:, None] | f.cars[..., 18].bool())
         takeover, possession = self.possession(f, restart, active, danger)
@@ -158,13 +183,15 @@ class Reward:
         incoming = self.seats(against)
         unsafe = incoming | (already_incoming & (self.plays.quality <= 0))
         wrong, rotation, spacing = self.rotation.step(
-            x, f, active, skill=skill, collision=collision, unsafe=already_incoming | incoming)
-        challenge, fifty = self.contests.step(x, f, active, goals, self.held, danger)
+            x, f, active, skill=skill, collision=collision, unsafe=already_incoming | incoming,
+            geometry=geometry)
+        challenge, fifty = self.contests.step(x, f, active, goals, self.held, danger, geometry=geometry)
         shot, forced, rebound, pressure, chance = self.attack.step(
             x, f, restart, active, goals, self.control, self.held, self.plays.quality, save.masked_fill(unsafe, 0.),
-            unsafe, coast, previous, self.threat)
+            unsafe, coast, previous, confirmed, gain, would_score)
         beat, completed, assist = self.passing.step(
-            x, f, active, restart, goals, self.control, self.plays.quality, unsafe)
+            x, f, active, restart, goals, self.control, self.plays.quality, unsafe,
+            on_target=confirmed, geometry=geometry)
 
         # Multiply individual useful actions only, never goals, teammate
         # results, penalties or pad farming. No multiplier stacking.
@@ -172,7 +199,7 @@ class Reward:
         personal = torch.stack((self.impact, self.preparation, self.speed, demo, pickup,
                                 travel, skill, wrong, rotation, spacing, challenge, fifty,
                                 possession, save, own_goal, bonus, shot, forced, beat, completed,
-                                assist, rebound, pressure, chance), -1)
+                                assist, rebound, pressure, chance, self.rotation.net_idle), -1)
         # A missed save cannot be offset by incidental positive activity.
         # A bystander also cannot cash a pad while a teammate makes the save.
         personal.masked_fill_(unsafe[..., None] & (personal > 0.), 0.)

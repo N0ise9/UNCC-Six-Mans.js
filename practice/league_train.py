@@ -176,6 +176,7 @@ class Training:
         from league_rewards import KEYS
         r.setdefault("rewardsSince", r["updates"])
         r.setdefault("offenseSince", r["updates"])
+        r.setdefault("netIdleSince", r["updates"])
         totals = r.setdefault("rewardTotals", {})
         for key in KEYS:
             totals.setdefault(key, dict(earned=0., cost=0.))

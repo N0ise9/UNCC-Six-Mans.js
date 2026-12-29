@@ -83,6 +83,7 @@ test("league team rewards start at a recorded update and preserve a zero champio
 
 const rewardKeys = ["team","touch","boost","speed","demo","pickup","movement","mechanic","wrongSide",
   "rotation","spacing","challenge","fifty","possession","save","ownGoal","bonus"];
+const offenseKeys = ["shot","forcedSave","beat","pass","assist","rebound","pressure","chance"];
 
 test("league rewards expose only complete, nonnegative cumulative points", () => {
   const totals = Object.fromEntries(rewardKeys.map((k,i)=>[k,{earned:i/1000, cost:i*2}]));
@@ -103,9 +104,8 @@ test("league rewards expose only complete, nonnegative cumulative points", () =>
 });
 
 test("offense totals start at their own update and require all eight measured categories", () => {
-  const keys = ["shot","forcedSave","beat","pass","assist","rebound","pressure","chance"];
   const old = Object.fromEntries(rewardKeys.map((key,i)=>[key,{earned:i*2,cost:i}]));
-  const offense = Object.fromEntries(keys.map((key,i)=>[key,{earned:i/100,cost:0}]));
+  const offense = Object.fromEntries(offenseKeys.map((key,i)=>[key,{earned:i/100,cost:0}]));
   const totals = {...old,...offense};
   const row = {...leagueReport(),rewardsSince:8,offenseSince:60,rewardTotals:totals};
   const project = patch => competitiveSnapshot({...row,...patch}).metrics;
@@ -114,7 +114,7 @@ test("offense totals start at their own update and require all eight measured ca
     assert.equal(result.rewardsSince,rewardsSince);
     assert.equal(result.offenseSince,offenseSince);
     assert.deepEqual(result.rewardTotals,totals);
-    assert.deepEqual(Object.keys(result.rewardTotals),[...rewardKeys,...keys]);
+    assert.deepEqual(Object.keys(result.rewardTotals),[...rewardKeys,...offenseKeys]);
   }
   for (const offenseSince of [undefined,null,7,8.5,"9",row.updates+1]) {
     const result = project({offenseSince});
@@ -127,6 +127,31 @@ test("offense totals start at their own update and require all eight measured ca
     assert.deepEqual(result.rewardTotals,old);
   }
   assert.equal(project({rewardsSince:undefined}).offenseSince,undefined);
+});
+
+test("net idle penalties preserve older totals and start no earlier than offense tracking", () => {
+  const old = Object.fromEntries([...rewardKeys,...offenseKeys].map((key,i)=>[key,{earned:i,cost:0}]));
+  const totals = {...old,netIdle:{earned:0,cost:.015}};
+  const row = {...leagueReport(),rewardsSince:8,offenseSince:60,netIdleSince:65,rewardTotals:totals};
+  const project = patch => competitiveSnapshot({...row,...patch}).metrics;
+  for (const [rewardsSince,offenseSince,netIdleSince] of [[0,0,0],[8,60,60],[8,60,row.updates]]) {
+    const result = project({rewardsSince,offenseSince,netIdleSince,
+      rewardTotals:{...old,netIdle:{...totals.netIdle,note:"private"}}});
+    assert.equal(result.netIdleSince,netIdleSince);
+    assert.deepEqual(result.rewardTotals,totals);
+  }
+  for (const netIdleSince of [undefined,null,59,60.5,"65",row.updates+1]) {
+    const result = project({netIdleSince});
+    assert.equal(result.netIdleSince,undefined);
+    assert.deepEqual(result.rewardTotals,old);
+  }
+  for (const netIdle of [undefined,{}, {earned:0,cost:-1}, {earned:0,cost:NaN}, {earned:0,cost:"1"}]) {
+    const result = project({rewardTotals:{...old,netIdle}});
+    assert.equal(result.netIdleSince,65);
+    assert.deepEqual(result.rewardTotals,old);
+  }
+  assert.equal(project({offenseSince:undefined}).netIdleSince,undefined);
+  assert.equal(project({rewardsSince:undefined}).netIdleSince,undefined);
 });
 
 test("league bonuses count awarded credits and report the bounded direct learning rate", () => {

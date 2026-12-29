@@ -239,11 +239,16 @@ function leagueSnapshot(row) {
     metrics.rewardsSince = row.rewardsSince;
     const totals = rewardTotals(row.rewardTotals, rewardKeys);
     if (totals) metrics.rewardTotals = totals;
-    // Older checkpoints keep their original totals when offense tracking starts.
+    // Each new group starts at its own update. Missing rows must not erase older totals.
     if (count(row.offenseSince) && row.offenseSince >= row.rewardsSince && row.offenseSince <= row.updates) {
       metrics.offenseSince = row.offenseSince;
       const offense = rewardTotals(row.rewardTotals, offenseKeys);
       if (totals && offense) Object.assign(totals, offense);
+      if (count(row.netIdleSince) && row.netIdleSince >= row.offenseSince && row.netIdleSince <= row.updates) {
+        metrics.netIdleSince = row.netIdleSince;
+        const idle = rewardTotals(row.rewardTotals, ["netIdle"]);
+        if (totals && idle) Object.assign(totals, idle);
+      }
     }
   }
   if (count(row.outcomeSince) && row.outcomeSince <= row.updates) {

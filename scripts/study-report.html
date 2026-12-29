@@ -5245,14 +5245,14 @@ footer{margin:20px 3px;max-width:1030px}
   }
   $('matchPlayStart').onclick=()=>changePlay('start');
   $('matchPlayStop').onclick=()=>changePlay('stop');
-  // League traces use this order. Older clips contain the first 4 or 17 entries.
+  // League traces use this order. Older clips contain the first 4, 17 or 25 entries.
   const rewardNames={
     team:'Team',touch:'Touch',boost:'Boost',speed:'Speed',demo:'Demolition',pickup:'Boost pickup',
     movement:'Boostless movement',mechanic:'Ball mechanics',wrongSide:'Wrong side',rotation:'Rotation',
     spacing:'Spacing',challenge:'Challenge',fifty:'50/50',possession:'Possession',save:'Save',
     ownGoal:'Own goal',bonus:'Skill multiplier',shot:'Shot on target',forcedSave:'Forced save',
     beat:'Defender beaten',pass:'Completed pass',assist:'Assist',rebound:'Offensive rebound',
-    pressure:'Attacking pressure',chance:'Chance creation'
+    pressure:'Attacking pressure',chance:'Chance creation',netIdle:'Idle in net'
   };
   const creditNames=Object.values(rewardNames);
   // One clock and frame index for the pitch, neural layers and controller.
@@ -5485,7 +5485,7 @@ footer{margin:20px 3px;max-width:1030px}
       $('brainPrecisionNote').hidden=!s.precision;
       const contactCredit=leagueTrace(s)&&s.contactCredit===true;
       const credits=contactCredit&&Array.isArray(r.credits)&&
-        [4,17,creditNames.length].includes(r.credits.length)&&r.credits.every(number);
+        [4,17,25,creditNames.length].includes(r.credits.length)&&r.credits.every(number);
       const note=$('brainRewardNote'),place=$(credits?'brainEstimates':'brainReturnHelp');
       if(note.parentNode!==place)place.append(note);
       show('brainRewardLabel',contactCredit?'Team + individual reward':leagueTrace(s)?'Team reward':'Decision reward');
@@ -6033,6 +6033,7 @@ footer{margin:20px 3px;max-width:1030px}
     ]],
     ['Rotation and positioning',[
       ['wrongSide','More than 120 units beyond the ball costs up to −0.0075 per second after a 0.4-second grace period. Your own back quarter is exempt.'],
+      ['netIdle','−0.015 per second after three seconds on the ground inside either net, facing away from the field. The timer resets if you touch the ball, get bumped, turn more than about 15°, move over 60 units from the start or exceed 75 units per second.'],
       ['rotation','+0.015 for rotating out to cover when out of boost and beaten to the ball. Cutting into a committed teammate’s challenge costs −0.024.'],
       ['spacing','Ready support earns up to +0.006 per second when a teammate advances the ball. Crowding a teammate in attack costs −0.006 per second.']
     ]]
@@ -6054,9 +6055,9 @@ footer{margin:20px 3px;max-width:1030px}
     const panel=$('leagueRewards');
     panel.hidden=!number(c.rewardsSince);
     if(panel.hidden)return;
-    const table=$('leagueRewardTable'),offense=number(c.offenseSince);
+    const table=$('leagueRewardTable'),offense=number(c.offenseSince),netIdle=number(c.netIdleSince);
     const groups=offense?[...rewardGroups,offenseGroup]:rewardGroups;
-    if(table.tBodies.length!==groups.length){
+    if(table.tBodies.length!==groups.length||rewardCells.has('netIdle')!==netIdle){
       for(const body of [...table.tBodies])body.remove();
       rewardCells.clear();
       for(const [name,rules] of groups){
@@ -6066,11 +6067,14 @@ footer{margin:20px 3px;max-width:1030px}
         header.scope='rowgroup';
         body.insertRow().append(header);
         for(const [key,rule] of rules){
+          if(key==='netIdle'&&!netIdle)continue;
           const row=body.insertRow(),label=el('th',rewardNames[key]);
           label.scope='row';
+          const exposure=netIdle&&key==='wrongSide'?
+            ' When your goal is safe, a teammate who can challenge from behind the ball cuts the penalty by 25%, or by 50% during a settled attack.':'';
           const exceptions=offense&&key==='wrongSide'?
             ' A fast retreat, a run to receive a pass or rebound, or a useful attacking play can pause the penalty for up to two seconds.':'';
-          label.append(el('small',rule+exceptions));
+          label.append(el('small',rule+exposure+exceptions));
           row.append(label);
           rewardCells.set(key,[row.insertCell(),row.insertCell()]);
         }
@@ -6086,10 +6090,12 @@ footer{margin:20px 3px;max-width:1030px}
       cost.className=row?.cost>0?'amber':'';
     }
     put($('leagueRewardSummary'),'All modes · Since update '+fmt(c.rewardsSince)+
-      (offense?' · Offense since update '+fmt(c.offenseSince):''));
+      (offense?' · Offense since update '+fmt(c.offenseSince):'')+
+      (netIdle?' · Idle in net since update '+fmt(c.netIdleSince):''));
     let scope=c.rewardTotals?'Points earned and deducted across all learner cars. Team results count once per learner on that side.':'Waiting for complete reward totals.';
     if(!offense)scope+=' Shot danger alone earns no reward.';
     else if(c.rewardTotals&&!c.rewardTotals.shot)scope+=' Waiting for offense totals.';
+    if(netIdle&&c.rewardTotals&&!c.rewardTotals.netIdle)scope+=' Waiting for idle penalties.';
     put($('leagueRewardScope'),scope);
   }
   function leagueLearning(c){

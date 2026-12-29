@@ -1,7 +1,6 @@
 """Per-car credit for beating pressure, delivering a pass and setting up a goal."""
 import torch
 
-from gpu_contested_rewards import _lane
 from gpu_match import HZ
 
 
@@ -33,12 +32,16 @@ class Passing:
         sides = mask.view(-1, 2, self.size).any(-1)
         return (sides.flip(-1) if opposite else sides).repeat_interleave(self.size, -1)
 
-    def _beat(self, f, active, carry, held, delta, gap, approach):
-        # Track individual defenders. In their coordinates the ball must
-        # start upfield of them, and finish well behind them. A stationary
-        # bystander, a trailing rival or a demo can't prove a beaten player.
+    def _beat(self, f, active, carry, held, delta, gap, approach, relative):
+        # A challenger must be driving toward the ball and on course to
+        # reach its control radius within the one-second duel. Crossing
+        # the same goal line in a parallel lane is not pressure.
+        closing = (relative*delta).sum(-1)
+        closest = (closing/relative.square().sum(-1).clamp_min(1.)).clamp(0., 1.)
+        miss = delta-relative*closest[..., None]
         pressure = (active & self._team(carry, True) & (gap < 1350.)
-                    & (delta[..., 1] > 120.) & (approach > 250.))
+                    & (delta[..., 1] > 120.) & (approach > 250.)
+                    & (closing > 250.*gap) & (miss.square().sum(-1) <= 290.**2))
         same = self._team(carry & self.carrier, True)
         start = pressure & ~(self.press & same)
         self.press.copy_(pressure)
@@ -54,7 +57,7 @@ class Passing:
         self.beaten.logical_or_(self._team(beat))
         return .10*beat
 
-    def step(self, x, f, active, restart, goals, control, quality, unsafe):
+    def step(self, x, f, active, restart, goals, control, quality, unsafe, *, on_target, geometry=None):
         touch = f.touched.bool()
         hits = touch.sum(-1, keepdim=True)
         scored = goals.repeat_interleave(self.size, -1)
@@ -69,10 +72,15 @@ class Passing:
         keep = live & ~self._team(held, True)
         self.beaten.logical_and_(keep)
         self.passed.logical_and_(keep)
-        delta = x[..., 15:18]*self.scale
-        gap = delta.norm(dim=-1)
-        approach = 2300.*(x[..., 3:6]*delta).sum(-1)/gap.clamp_min(1.)
-        beat = self._beat(f, active & present, carry, held, delta, gap, approach)
+        if geometry is None:
+            delta = x[..., 15:18]*self.scale
+            gap = delta.norm(dim=-1)
+            velocity = x[..., 3:6]*2300.
+            approach = (velocity*delta).sum(-1)/gap.clamp_min(1.)
+        else:
+            delta, gap, velocity, approach = geometry
+        relative = velocity-x[..., 18:21]*6000.
+        beat = self._beat(f, active & present, carry, held, delta, gap, approach, relative)
         if self.size == 1:
             return beat, torch.zeros_like(beat), torch.zeros_like(beat)
 
@@ -96,8 +104,8 @@ class Passing:
         gain = f.ball[:, 4:5]*self.direction-6000.*x[..., 19]
         existing = self._team(x[..., 27].bool(), True)
         finish = scored & (gain > 90.)
-        on_target = live & (quality > 0.) & _lane(f.ball, self.direction)
-        shot = struck & (~existing | (gain > 350.)) & (finish | on_target)
+        attempt = live & (quality > 0.) & on_target.repeat_interleave(self.size, -1)
+        shot = struck & (~existing | (gain > 350.)) & (finish | attempt)
         advance = offset[:, 1:2]*self.direction >= 300.
         receive &= shot | (carry & advance)
         new = receive.any(-1, keepdim=True)

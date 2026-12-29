@@ -2,7 +2,8 @@
 import torch
 
 from gpu_match import HZ
-from gpu_observations import _constants, _flight, _intercepts
+from gpu_contested_rewards import _lane
+from gpu_observations import _constants, _facing, _flight, _intercepts
 
 
 class Attack:
@@ -35,6 +36,12 @@ class Attack:
     def team(self, mask):
         return mask.reshape(-1, 2, self.size).any(-1)
 
+    @staticmethod
+    def target(ball, direction):
+        """Standalone version of the direct, on-frame shot check."""
+        t = _constants(ball.device, 2)[5]
+        return _lane(ball, direction, min_speed=1.) & _flight(ball, t)[2].any(-1, keepdim=True)
+
     def opportunity(self, f, coast):
         """Compare two paths with identical car states and ball position.
 
@@ -45,11 +52,10 @@ class Attack:
         ball = torch.cat((coast, f.ball))
         cars = f.cars.repeat(2, 1, 1)
         path, valid, goal = _flight(ball, self.t)
-        facing = torch.nn.functional.normalize(cars[..., 9:11], dim=-1)
-        # The launcher is already beside the ball. Count who can reach
-        # the *next* play, not who happens to be touching it at t=0.
-        future = valid & ((self.t >= .2) | ~valid[:, 6:7])
-        eta, _, _ = _intercepts(cars, path, future, self.t, facing)
+        facing = _facing(cars[..., 9:12], cars[..., 9:11].norm(dim=-1))
+        current, eta = _intercepts(cars, path, valid, self.t, facing, with_followup=True)
+        # Second half of the batch is the real state for the next decision.
+        self.forecast = tuple(v[f.n:] for v in (path, valid, goal, *current))
         eta = eta.view(-1, 2, self.size).amin(-1)
         # Use the same horizon for both paths. Sampling later for a slow
         # receiver would make a missing teammate appear to help the attack.
@@ -70,7 +76,7 @@ class Attack:
         return (new-old).relu(), directed.chunk(2)
 
     def step(self, x, f, restart, active, goals, control, held, quality, save, unsafe,
-             coast, previous, threat):
+             coast, previous, on_target, gain, would_score):
         touch = f.touched.bool()
         unique = touch & (touch.sum(-1, keepdim=True) == 1)
         other = touch.any(-1, keepdim=True) & ~unique
@@ -81,8 +87,6 @@ class Attack:
         prior = coast[:, 4:5]*self.direction
         end = restart[:, None]
         scored = self.seats(goals)
-        gain, (would_score, will_score) = self.opportunity(f, coast)
-        on_target = threat & will_score
         # One budget per attacking sequence. A give-and-go, an idle pause
         # or repeated tiny touches must not repeatedly pay for the same chance.
         away = (y < 0.) & ~self.team(good) & ~held
@@ -112,7 +116,7 @@ class Attack:
         # A block is only a forced save if it passes the defender's own
         # six-decision confirmation. Intervening touches cancel that check.
         self.save.sub_(1).clamp_min_(0).masked_fill_(blocked, 6)
-        self.save.mul_(~end & ~self.seats(self.team(touch) | threat))
+        self.save.mul_(~end & ~self.seats(self.team(touch) | on_target))
         stopped = (self.save == 1) & self.seats(self.team(save > 0).flip(-1)) & ~unsafe
         forced = .05*(stopped & ~self.seats(self.forced))
         self.forced.logical_or_(self.team(stopped))

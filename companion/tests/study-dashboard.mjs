@@ -1811,6 +1811,28 @@ async function verify(firstVisit, skills) {
       !rewards.textContent.includes("Waiting for offense totals")&&
       scroller.scrollTop===180&&rewards.open,"Offense rewards, limits or scroll position lost");
     layout();
+    Object.assign(window.competitiveLesson,{updates:162,netIdleSince:162});
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>rows().length===26,"Net idle penalty missing after upgrade");
+    check(cells("Idle in net")==="—/—"&&cells("Assist")==="0.32/0"&&cells("Rotation")==="0.015/0.048"&&
+      ["Idle in net since update 162","Waiting for idle penalties","either net","facing away from the field",
+      "−0.015 per second","three seconds on the ground","60 units","75 units per second","get bumped",
+      "challenge from behind the ball","25%","50%","−0.0075","0.4-second","back quarter","A fast retreat"]
+        .every(s=>rewards.textContent.includes(s)),"Missing positioning rules or mixed reward periods");
+    totals.netIdle={earned:0,cost:.015};
+    scroller.scrollTop=205;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>cells("Idle in net")==="0/0.015","Idle penalty did not refresh");
+    check(rows().length===26&&!rewards.textContent.includes("Waiting for idle penalties")&&
+      scroller.scrollTop===205&&rewards.open,"Idle refresh duplicated rows or lost the open table");
+    layout();
+    delete window.competitiveLesson.netIdleSince;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>rows().length===25&&!rewards.textContent.includes("Idle in net")&&
+      !rewards.textContent.includes("challenge from behind the ball"),"Older report kept the new positioning rules");
     delete window.competitiveLesson.offenseSince;
     window.fastRevision++;
     byId("refresh").click();
@@ -2201,6 +2223,7 @@ async function verify(firstVisit, skills) {
       {...frame,tick:7,reward:.11,credits:[...Array(17).fill(0),0,.05,0,0,0,.06,0,0]},
       {...frame,tick:8,reward:.12,credits:[...Array(17).fill(0),0,0,0,.08,0,0,0,.04]},
       {...frame,tick:9,reward:.32,credits:[...Array(17).fill(0),0,0,0,0,.32,0,0,0]},
+      {...frame,tick:10,reward:-.0015,credits:[...Array(8).fill(0),-.0005,...Array(16).fill(0),-.001]},
     ];
     byId("refresh").click();
     await until(()=>byId("brainGeneration").textContent==="League update 69","Missing reward breakdown trace");
@@ -2226,6 +2249,8 @@ async function verify(firstVisit, skills) {
       breakdown(7).startsWith("Completed pass +0.08000 · Chance creation +0.04000.")&&
       breakdown(8).startsWith("Assist +0.32000.")&&breakdown(8).includes("earlier actions"),
       "Offense components or delayed credit were misaligned");
+    check(breakdown(9).startsWith("Wrong side -0.00050 · Idle in net -0.00100.")&&
+      byId("brainReward").textContent==="-0.00150","Positioning penalties lost their labels or signs");
     layout();
     byId("brainLan").click();
     await until(() => visible("brainScene") && byId("brainRival").textContent.includes("on LAN"), "League blocked LAN traces");

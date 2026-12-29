@@ -5,6 +5,7 @@ from unittest import TestCase
 import torch
 
 from gpu_match import HZ
+from league_attack import Attack
 from league_passing import Passing
 
 
@@ -31,11 +32,16 @@ class Pitch:
         x = torch.zeros(f.n, f.c, 28)
         x[..., 0] = f.cars[..., 0]*d/4100.
         x[..., 1] = f.cars[..., 1]*d/5200.
+        x[..., 3] = f.cars[..., 3]*d/2300.
         x[..., 4] = f.cars[..., 4]*d/2300.
+        x[..., 5] = f.cars[..., 5]/2300.
         x[..., 13] = self.kickoff[:, None]
         x[..., 15] = (f.ball[:, 0:1]-f.cars[..., 0])*d/8200.
         x[..., 16] = (f.ball[:, 1:2]-f.cars[..., 1])*d/10400.
+        x[..., 17] = (f.ball[:, 2:3]-f.cars[..., 2])/2050.
+        x[..., 18] = f.ball[:, 3:4]*d/6000.
         x[..., 19] = f.ball[:, 4:5]*d/6000.
+        x[..., 20] = f.ball[:, 5:6]/6000.
         x[..., 27] = self.incoming
         f.touched.zero_()
         f.touched[:, list(touches)] = 1.
@@ -48,7 +54,9 @@ class Pitch:
         stop = self.restart | goals.any(-1)
         active = ~((stop | self.kickoff)[:, None] | f.cars[..., 18].bool())
         quality = f.touched * active * useful
-        return torch.stack(self.state.step(x, f, active, stop, goals, self.control, quality, self.unsafe))
+        target = Attack.target(f.ball, d[::self.state.size])
+        return torch.stack(self.state.step(x, f, active, stop, goals, self.control, quality, self.unsafe,
+                                           on_target=target))
 
     def check(self, *touches, beat=None, passed=None, assisted=None, value=.32, **kwargs):
         paid = self.play(*touches, **kwargs)
@@ -77,6 +85,25 @@ class Pitch:
 
 
 class AttackingPlay(TestCase):
+    def test_beat_requires_a_projected_challenge_in_the_same_lane(self):
+        for team in (0, 1):
+            for reason, x, y, height, speed, vx, vy, beat in (
+                    ('parallel', 1200., 450., 0., 1200., 0., 1200., False),
+                    ('overhead', 0., 900., 600., 600., 0., 1200., False),
+                    ('too_late', 0., 1200., 0., 300., 0., 0., False),
+                    ('veering_away', 0., 900., 0., 600., 900., 1200., False),
+                    ('converging', 450., 900., 0., 600., 900., 1200., True)):
+                with self.subTest(team=team, reason=reason):
+                    p = Pitch(team=team)
+                    rival = p.f.cars[0, p.rival]
+                    rival[0], rival[1], rival[4] = p.sign*x, p.sign*y, -p.sign*speed
+                    rival[2] += height
+                    p.f.ball[:, 3:5] = p.sign*torch.tensor([vx, vy])
+                    p.f.cars[:, p.a, 3:5] = p.f.ball[:, 3:5]
+                    p.carry(0., 3)
+                    rival[1] = -p.sign*300.
+                    p.carry(800., 4, beat=p.a if beat else None)
+
     def test_beat_requires_same_car_and_living_challenger_in_every_mode(self):
         for size in (1, 2, 3):
             for team in (0, 1):
@@ -172,6 +199,21 @@ class AttackingPlay(TestCase):
             p.f.cars[:, c, 1] = p.f.ball[:, 1]-p.sign*150.
             p.check(c, speed=3000.)  # The team's pass budget is spent.
             p.check(goal=team, assisted=p.b, value=.40)
+
+    def test_one_touch_near_the_post_requires_a_scoring_path(self):
+        for team in (0, 1):
+            p = Pitch(team=team, n=2)
+            # Both pass the direct lane check. Only the first clears the post.
+            offset = p.sign*torch.tensor([795., 805.])
+            p.f.ball[:, 0] = offset
+            p.f.cars[:, :, 0] = offset[:, None]
+            p.send()
+            expected = torch.zeros(3, 2, 4)
+            expected[1, 0, p.a] = .08
+            torch.testing.assert_close(p.play(p.b, speed=2200.), expected)
+            expected.zero_()
+            expected[2, 0, p.a] = .32
+            torch.testing.assert_close(p.play(goal=team), expected)
 
     def test_minimum_flight_and_deadline_measured_from_original_release(self):
         for elapsed in (2, 3, Passing.WINDOW, Passing.WINDOW+1):

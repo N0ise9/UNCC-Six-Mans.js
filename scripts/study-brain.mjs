@@ -46,7 +46,8 @@ function project(row, source) {
     const sample = frame(raw, side, mode, lan);
     if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
     if (league !== undefined && row.contactCredit === true) {
-      const expanded = vector(raw.credits, 17, signedCredit) || vector(raw.credits, 25, signedCredit);
+      const expanded = Array.isArray(raw.credits) && [17, 25, 26].includes(raw.credits.length) &&
+        raw.credits.every(signedCredit);
       const legacy = vector(raw.credits, 4, (v, i) => i === 0 ? within(v, 8) : range(v, .1));
       // Each component is rounded independently before the trainer writes it.
       if ((expanded || legacy) && Math.abs(raw.credits.reduce((sum, v) => sum + v, 0) - sample.reward)

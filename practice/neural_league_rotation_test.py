@@ -1,4 +1,5 @@
 """Check attribution, timing and the two team perspectives."""
+from math import cos, sin
 from types import SimpleNamespace
 from unittest import TestCase
 
@@ -49,19 +50,142 @@ class Play:
         event[0, seat] = event[1, self.size+seat] = True
         return event
 
+    def park(self, seat=0, y=-5400.):
+        self.car(seat, 0., y, rank=seat)
+        mask = self.mark(seat)
+        self.f.cars[..., 10][mask] = self.f.cars[..., 1][mask].sign()
+        self.f.cars[..., 16][mask] = 1.
+        self.x[..., 7][mask] = 1. if y > 0. else -1.
+        self.x[..., 11][mask] = 1.
+
     def run(self, *hits, count=1, **events):
         self.f.touched.zero_()
         for seat in hits:
             self.f.touched[0, seat] = self.f.touched[1, (seat+self.size) % self.f.c] = 1.
         for _ in range(count):
             values = self.rotation.step(self.x, self.f, self.active, **events)
-        result = torch.stack(values)
+        result = torch.stack((*values, self.rotation.net_idle))
         torch.testing.assert_close(result[:, 0, :self.size], result[:, 1, self.size:])
         assert not result[:, 0, self.size:].any() and not result[:, 1, :self.size].any()
         return result[:, 0, :self.size]
 
 
 class RotationTests(TestCase):
+    def test_wrong_side_relief_tracks_reachable_cover_and_immediate_threats(self):
+        for size in (2, 3):
+            p = Play(size)
+            p.car(0, 0., 2300.)
+            full = p.run(count=3*HZ)[0, 0]
+            self.assertAlmostEqual(float(full)*HZ, -.0075)
+            p.car(1, 0., 1300., 1, eta=.8)
+            self.assertEqual(p.run()[0, 0], .5*full)
+            p.ball(vy=-600.)
+            self.assertEqual(p.run()[0, 0], .75*full)
+            p.ball(-100.)
+            p.car(1, 0., -500., 1, eta=.8)
+            self.assertEqual(p.run()[0, 0], .75*full)
+            p.ball()
+            p.car(1, 0., 1300., 1, eta=.8)
+            self.assertEqual(p.run(unsafe=p.mark(0))[0, 0], full)
+            self.assertEqual(p.run(p.size)[0, 0], full)
+            self.assertEqual(p.run()[0, 0], .5*full)
+            p.car(0, 0., 2300., danger=True)
+            self.assertEqual(p.run()[0, 0], full)
+            p.car(0, 0., 2300.)
+            # A missing, late, beaten or overcommitted teammate cannot cover.
+            for change in (dict(active=False), dict(eta=2., opponent=2.1),
+                           dict(opponent=.5), dict(vy=1600.)):
+                p.car(1, 0., 1300., 1, **(dict(eta=.8) | change))
+                self.assertEqual(p.run()[0, 0], full)
+
+    def test_net_idle_begins_after_three_full_seconds_in_either_goal(self):
+        for size in (1, 2, 3):
+            for y in (-5400., 5400.):
+                p = Play(size)
+                p.park(y=y)
+                self.assertFalse(p.run(count=3*HZ)[3].any())
+                # An incoming shot alone is not a save attempt.
+                fee = p.run(unsafe=p.mark(0))[3]
+                self.assertEqual(fee.count_nonzero(), 1)
+                self.assertAlmostEqual(float(fee[0])*HZ, -.015)
+                self.assertEqual(p.run(count=HZ)[3, 0], fee[0])
+                self.assertEqual(p.run(0)[3, 0], 0.)
+                self.assertFalse(p.run(count=3*HZ)[3].any())
+                self.assertEqual(p.run()[3, 0], fee[0])
+                self.assertEqual(p.run(collision=p.mark(0))[3, 0], 0.)
+                self.assertEqual(p.run()[3, 0], 0.)
+
+    def test_net_idle_excludes_line_holds_turns_and_movement(self):
+        for column, value in [(0, 910.), (1, -5120.), (1, -6010.), (2, 125.), (16, 0.),
+                              (10, 1.), (10, 0.), (3, 90.), (5, 100.), (8, .4)]:
+            with self.subTest(column=column, value=value):
+                p = Play(1)
+                p.park()
+                p.run(count=3*HZ)
+                p.f.cars[0, 0, column] = value
+                p.f.cars[1, 1, column] = -value if column in (0, 1, 3, 10) else value
+                self.assertFalse(p.run()[3].any())
+                self.assertFalse(p.rotation.net_ticks.any())
+        p = Play(1)
+        p.park()
+        p.run(count=3*HZ)
+        p.x[..., 3] = 120./2300.  # Stopped in this decision.
+        self.assertFalse(p.run()[3].any())
+
+    def test_net_idle_allows_jitter_but_restarts_for_slow_drift_or_turn(self):
+        p = Play(3)
+        for seat in range(3):
+            p.park(seat)
+        for tick in range(3*HZ+1):
+            for field, side in enumerate((1, -1)):
+                cars = p.f.cars[field, field*3:]
+                cars[0, 0] = side*(tick % 2)
+                cars[1, 0] = side*2*tick
+                cars[1, 3] = side*2*HZ
+                cars[2, 9] = side*sin(.01*tick)
+                cars[2, 10] = -side*cos(.01*tick)
+                cars[2, 8] = .01*HZ
+            fees = p.run()[3]
+        torch.testing.assert_close(fees, torch.tensor([-.001, 0., 0.]))
+
+    def test_net_idle_resets_only_affected_seats_and_clears_graph_warmup_in_place(self):
+        p = Play()
+        p.park(0)
+        p.park(1, 5400.)
+        p.run(count=3*HZ)
+        r = p.rotation
+        # Reward masks a whole field on kickoff and a single car on demo.
+        active = p.active.clone()
+        active[0] = False
+        active[1, 2] = False
+        r.step(p.x, p.f, active)
+        self.assertEqual(r.net_idle.count_nonzero(), 1)
+        self.assertLess(r.net_idle[1, 3], 0.)
+        r.step(p.x, p.f, p.active)
+        self.assertEqual(r.net_idle.count_nonzero(), 1)
+        self.assertEqual(r.net_ticks[0, 0], 1)
+        self.assertEqual(r.net_ticks[1, 2], 1)
+        buffers = (r.net_ticks, r.net_position, r.net_nose, r.net_idle)
+        r.reset()
+        self.assertFalse(any(t.any() for t in buffers))
+        self.assertFalse(p.run(count=3*HZ)[3].any())
+        self.assertEqual(p.run()[3].count_nonzero(), 2)
+
+    def test_shared_approach_geometry_matches_standalone_rotation(self):
+        p = Play()
+        p.car(0, 0., 1300., vy=900.)
+        p.car(1, 0., 1050., 1, eta=.55, vy=1100.)
+        expected = p.run(count=2)
+        self.assertLess(expected[1, 1], 0.)
+        p.rotation.reset()
+        velocity = p.x[..., 3:6]*2300.
+        delta = p.x[..., 15:18]*p.rotation.offset
+        gap = delta.norm(dim=-1)
+        approach = (velocity*(delta/gap.clamp_min(1.)[..., None])).sum(-1)
+        p.x[..., 3:6] = p.x[..., 15:18] = 0.  # Ensure the shared inputs are used.
+        actual = p.run(count=2, geometry=(delta, gap, velocity, approach))
+        torch.testing.assert_close(actual, expected)
+
     def test_wrong_side_grows_then_saturates_and_the_back_quarter_is_exempt(self):
         for size in (1, 2, 3):
             p = Play(size)

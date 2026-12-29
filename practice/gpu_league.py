@@ -349,11 +349,12 @@ class Games:
             lib.row.masked_fill_(~lib.attempted, -1)
             self.memory_version = model.memory.accepted
 
-    def observe(self):
+    def observe(self, forecast=None):
         f = self.f
         x = inputs.observe(f.cars, f.ball, f.pads, self.previous, scores=f.scores,
                            remaining=self.clock.left/HZ, touched=f.touched,
-                           kickoff=self.clock.kickoff, opening=self.opening, history=self.history)
+                           kickoff=self.clock.kickoff, opening=self.opening, history=self.history,
+                           forecast=forecast)
         self.senses.write(x, f.cars, f.ball)
         return x
 
@@ -400,18 +401,25 @@ class Games:
         late_dodge = f.events[..., 4].bool() & ~first_dodge
         driven = torch.cat((torch.where(late_dodge[..., None], final[..., :5], controls[..., :5]),
                             torch.maximum(controls[..., 5:], final[..., 5:])), -1)
-        rewards = self.reward.step(f, delta, winner, restart, self.clock.kickoff, self.x, driven,
-                                   late_pitch=final[..., 2], first_dodge=first_dodge)
+        # Preserve the scoring play before resetting only the finished fields.
+        # The next observation can then reuse the attack forecast, including
+        # real new kickoff positions on the fields that just restarted.
+        post = SimpleNamespace(n=f.n, c=f.c, cars=f.cars.clone(), ball=f.ball.clone(),
+                               touched=f.touched.clone(), events=f.events.clone(),
+                               touch_tick=f.touch_tick.clone() if f.touch_tick is not None else None)
+        f.reset(restart.byte()+done.byte(), self.clock.seeds)
+        rewards = self.reward.step(post, delta, winner, restart, self.clock.kickoff, self.x, driven,
+                                   late_pitch=final[..., 2], first_dodge=first_dodge, next_fields=f)
         # The metrics count windows containing a press, including a jump
         # whose wheels only leave the ground in the next window.
         pressed = torch.maximum(controls, final)
         pressed[..., 5] = torch.maximum(pressed[..., 5], self.previous[..., 5])
-        stats = self.metrics.step(f, pressed, delta, restart, kickoff,
+        stats = self.metrics.step(post, pressed, delta, restart, kickoff,
                                   self.reward.held, self.reward.threat)
         extra = torch.stack((stats[:, :, 1].flip(-1), stats[:, :, 2].flip(-1),
                              delta, delta.flip(-1)), -1)
         measured = (torch.cat((stats, extra), -1)*learner[..., None]).sum(1)
-        contacts = f.touched.view(f.n, 2, self.size).sum(-1)
+        contacts = post.touched.view(f.n, 2, self.size).sum(-1)
         # Aggregate all fields' scores from the learner's perspective. Both
         # teams train on self-play fields, but each match is counted once.
         def team(x):
@@ -423,7 +431,7 @@ class Games:
         # demonstration and restarts the physical play, preserving the score.
         turn = Turn(before, *(self.own(t) for t in (
             sample.action, sample.log_prob, sample.value, rewards, done[:, None].expand(-1, f.c),
-            ~chosen, moves, controls, f.touched.bool(),
+            ~chosen, moves, controls, post.touched.bool(),
             *(x.repeat_interleave(self.size, -1) for x in
               (contacts.flip(-1).bool(), delta.bool(), delta.flip(-1).bool())),
             restart[:, None].expand(-1, f.c), driving, mx, mid.action, mid.log_prob, enabled,
@@ -432,7 +440,6 @@ class Games:
             self.categories @ torch.cat((scores.float(), measured), -1))
         self.active.copy_(torch.where(done, self.target, self.active))
         self.categories.copy_(self.active[None] == self.names)
-        f.reset(restart.byte()+done.byte(), self.clock.seeds)
         self.history.reset(restart)
         self.senses.reset(restart)
         self.library.reset(restart)
@@ -441,7 +448,7 @@ class Games:
         self.opening.copy_(torch.where(restart[:, None], inputs.spawn_role(f.cars), self.opening))
         self.previous.copy_(final).masked_fill_(restart[:, None, None], 0.)
         self.previous[..., 0].copy_(f.pedal)
-        self.x.copy_(self.observe())
+        self.x.copy_(self.observe(self.reward.attack.forecast))
         self.steps.add_(1)
         return turn
 
