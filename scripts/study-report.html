@@ -1110,7 +1110,7 @@ footer{margin:20px 3px;max-width:1030px}
             </div>
             <canvas id="brainField" width="1080" height="814" role="img" aria-label="Norm's team attacks right. Ball forecast and car positions."></canvas>
             <div class="brainLegend inline">
-              <b class="mint">▲ Norm</b><span class="blue">▲ Team</span><span class="amber">▲ Rivals</span><span>● Ball</span><span>┄ Forecast</span>
+              <b class="mint">▲ Norm</b><span id="brainTeam">▲ Team</span><span id="brainOpposition">▲ Rivals</span><span>● Ball</span><span>┄ Forecast</span>
             </div>
             <div id="brainRead" class="brainRead">
               <div><span>Boost</span><b id="brainFuel"></b></div>
@@ -4834,9 +4834,9 @@ footer{margin:20px 3px;max-width:1030px}
       document.head.append(file);
     });
   }
-  async function localPost(action,timeout=40000){
+  async function localPost(action,timeout=40000,endpoint=null){
     if(location.protocol!=='file:')throw Error();
-    const {port,token}=await trainingEndpoint();
+    const {port,token}=endpoint??await trainingEndpoint();
     return fetch('http://127.0.0.1:'+port+'/'+action,{
       method:'POST',headers:{'X-Norm-Token':token},credentials:'omit',redirect:'error',
       referrerPolicy:'no-referrer',signal:AbortSignal.timeout(timeout)
@@ -4938,15 +4938,18 @@ footer{margin:20px 3px;max-width:1030px}
   const brain=(()=>{
     const panel=$('brainPanel'),scrub=$('brainScrub'),speed=$('brainSpeed');
     let source='training',sample=null,index=0,paused=false,offline=false,missing=false,focus=null;
-    let open=false,loading=false,session=0,wake,advance,pin=null;
+    let open=false,loading=false,session=0,wake,advance,pin=null,lanEndpoint=null;
     const axes=[],buttons=[],layers=[];
     const colors=['#79e9c4','#83c8ff','#ffb471'];
     const signed=(n,d=2)=>(n>0?'+':'')+n.toFixed(d);
-    const show=(id,s)=>$(id).textContent=s;
+    const show=(id,s)=>{
+      const node=$(id);
+      if(node.textContent!==String(s))node.textContent=s;
+    };
     const current=()=>sample?.frames[index];
     const live=()=>open&&!document.hidden;
-    const age=()=>Math.max(0,Math.floor((Date.now()-sample.updated)/1000));
-    const stale=()=>sample&&(missing||age()>(source==='lan'?3:40)||sample.updated>Date.now()+2000);
+    const ageMs=()=>Math.max(0,Date.now()-sample.updated);
+    const stale=()=>sample&&(missing||ageMs()>(source==='lan'?1000:40000)||sample.updated>Date.now()+2000);
     const automatic=()=>$('autoRefresh').checked;
     function status(){
       const lan=source==='lan',old=stale();
@@ -4954,11 +4957,12 @@ footer{margin:20px 3px;max-width:1030px}
         old||!automatic()?'Last sample':lan?'Live LAN':'Following training';
       show('brainStatus',text);
       $('brainStatus').className=offline||old?'amber':paused||!sample||!automatic()?'':'mint';
-      show('brainAge',sample?(age()<60?age()+'s ago':date(sample.updated)):'');
+      const ms=sample&&ageMs();
+      show('brainAge',!sample?'':lan&&ms<1000?ms+' ms ago':ms<60000?Math.floor(ms/1000)+'s ago':date(sample.updated));
       show('brainHelp',offline?'The study watcher is unavailable. Reopen the dashboard from the practice launcher.':
         !sample||old?(lan?'Waiting for a learner in a balanced, bot-only LAN match. A running driver needs the new code at launch.':
           'Waiting for the next Autonomous update. The first sample can take a full training cycle.'):
-        lan?'One learner seat in the current bot-only match. Pause to review the most recent decisions.':
+        lan?'One learner in a bot-only match. Up to 15 decisions per second. Pause to review the latest six.':
           'One Autonomous car in a full simulation. Each new update brings the latest decisions and their rewards.');
       $('brainPause').textContent=paused?'Resume':'Pause';
       $('brainSpeed').hidden=lan;
@@ -5046,7 +5050,8 @@ footer{margin:20px 3px;max-width:1030px}
     }
     function pitch(r){
       const c=$('brainField').getContext('2d'),d=sample.side?-1:1;
-      const point=([x,y])=>[540+d*y*.093,407+d*x*.093];
+      // Attack to the right. Upfield left (+X for Blue, -X for Orange) points up.
+      const point=([x,y])=>[540+d*y*.093,407-d*x*.093];
       function circle(x,y,a,fill,stroke,w=2){
         c.beginPath();c.arc(x,y,a,0,2*Math.PI);
         if(fill){c.fillStyle=fill;c.fill();}
@@ -5060,14 +5065,15 @@ footer{margin:20px 3px;max-width:1030px}
       c.clearRect(0,0,1080,814);
       c.beginPath();c.roundRect(64,26,952,762,120);
       const bg=c.createLinearGradient(64,0,1016,0);
-      bg.addColorStop(0,'#163952');bg.addColorStop(.5,'#112531');bg.addColorStop(1,'#392c25');
+      bg.addColorStop(sample.side,'#163952');bg.addColorStop(.5,'#112531');bg.addColorStop(1-sample.side,'#392c25');
       c.fillStyle=bg;c.fill();c.strokeStyle='#547384';c.lineWidth=3;c.stroke();
       line([[540,26],[540,788]],'#476275');
       circle(540,407,91,null,'#506c7d');
       for(const flip of [false,true]){
+        const side=flip?1-sample.side:sample.side;
         c.save();if(flip){c.translate(1080,0);c.scale(-1,1);}
-        c.fillStyle=flip?'#674631':'#205575';c.fillRect(13,324,54,166);
-        line([[64,324],[13,324],[13,490],[64,490]],flip?colors[2]:colors[1],5);
+        c.fillStyle=side?'#674631':'#205575';c.fillRect(13,324,54,166);
+        line([[64,324],[13,324],[13,490],[64,490]],colors[side+1],5);
         line([[64,207],[210,207],[210,607],[64,607]],'#809db255');
         for(const [x,y] of [[174,122],[174,692],[540,76],[540,738]])circle(x,y,6,'#8096a46b');
         c.restore();
@@ -5078,11 +5084,11 @@ footer{margin:20px 3px;max-width:1030px}
         circle(...forecast[i],i===forecast.length-1?10:5,'#19303c','#f2f9ff',3);
       for(let i=r.cars.length-1;i>=0;i--){
         const [team,x,y,z,yaw,demo]=r.cars[i],p=point([x,y]);
-        const color=colors[!i?0:team===sample.side?1:2];
+        const color=colors[i?team+1:0];
         c.save();c.translate(...p);c.globalAlpha=demo ? .34 : 1;
         if(!i)circle(0,0,32,'#7be8c119',color,3);
         if(z>180)circle(0,0,24,null,color,2);
-        c.rotate(Math.atan2(d*Math.cos(yaw),d*Math.sin(yaw)));
+        c.rotate(Math.atan2(-d*Math.cos(yaw),d*Math.sin(yaw)));
         c.beginPath();c.moveTo(25,0);c.lineTo(-17,-16);c.lineTo(-9,0);c.lineTo(-17,16);c.closePath();
         c.fillStyle=color;c.fill();c.strokeStyle='#07131e';c.lineWidth=3;c.stroke();c.restore();
       }
@@ -5097,9 +5103,10 @@ footer{margin:20px 3px;max-width:1030px}
       const opponent=({Nexto:'Nexto',self:'Frozen self',protected:'Protected',standard:'Standard',LAN:'LAN'})[s.rival];
       show('brainDriver',s.driver==='autonomous'?'Autonomous Norm':'Assisted Norm');
       show('brainGeneration','G'+fmt(s.generation));
-      show('brainRival',format(s.mode)+(s.rival==='LAN'?' on LAN':' vs '+opponent)+' · '+(s.side?'Orange':'Blue'));
+      show('brainRival',format(s.mode)+(s.rival==='LAN'?' on LAN':' vs '+opponent)+' · '+(s.side?'Orange':'Blue')+' attacks →');
       show('brainUs',r.score[s.side]);show('brainThem',r.score[1-s.side]);
-      $('brainUs').className='mint';$('brainThem').className='amber';
+      $('brainUs').className=$('brainTeam').className=s.side?'amber':'blue';
+      $('brainThem').className=$('brainOpposition').className=s.side?'blue':'amber';
       show('brainClock',r.clock==null?'∞':elapsed(Math.ceil(r.clock)*1000));
       show('brainFuel',fmt(fuel)+'%');show('brainVelocity',fmt(velocity)+' uu/s');
       show('brainEta',eta>=3?'3s+':eta.toFixed(2)+'s');
@@ -5152,14 +5159,23 @@ footer{margin:20px 3px;max-width:1030px}
     }
     function schedulePoll(){
       clearTimeout(wake);
-      if(live()&&automatic()&&!paused)wake=setTimeout(poll,source==='lan'?240:1000);
+      // Check twice per 67 ms decision while live. Slow down between games.
+      const delay=source!=='lan'||offline?1000:!sample||stale()?240:30;
+      if(live()&&automatic()&&!paused)wake=setTimeout(poll,delay);
     }
     async function poll(){
       if(loading||paused||!live())return;
       const id=session;
       loading=true;
       try{
-        const response=await localPost('brain/'+source,3500);
+        // Reuse the authenticated loopback endpoint while following this seat.
+        // Reload it after a watcher restart without a script load per frame.
+        if(source==='lan'&&!lanEndpoint&&location.protocol==='file:'){
+          const endpoint=await trainingEndpoint();
+          if(id!==session||paused||!live())return;
+          lanEndpoint=endpoint;
+        }
+        const response=await localPost('brain/'+source,3500,lanEndpoint);
         if(!response.ok)throw Error();
         const next=(await response.json()).sample;
         if(id!==session||paused||!live())return;
@@ -5172,7 +5188,7 @@ footer{margin:20px 3px;max-width:1030px}
           render();play();
         }
       }catch{
-        if(id===session)offline=true;
+        if(id===session){offline=true;lanEndpoint=null;}
       }finally{
         loading=false;
         if(id===session){status();schedulePoll();}
@@ -5195,7 +5211,7 @@ footer{margin:20px 3px;max-width:1030px}
     }
     function choose(name){
       if(source===name)return;
-      source=name;sample=focus=pin=null;offline=false;index=0;
+      source=name;sample=focus=pin=lanEndpoint=null;offline=false;index=0;
       $('brainScene').hidden=$('brainPlayback').hidden=true;
       $('brainTraining').setAttribute('aria-pressed',String(name==='training'));
       $('brainLan').setAttribute('aria-pressed',String(name==='lan'));
@@ -5204,6 +5220,7 @@ footer{margin:20px 3px;max-width:1030px}
     function visibility(){
       session++;
       clearTimeout(wake);clearTimeout(advance);
+      if(!live())lanEndpoint=null;
       if(live()){status();play();poll();}
     }
     $('brainTraining').onclick=()=>choose('training');
@@ -6492,7 +6509,8 @@ footer{margin:20px 3px;max-width:1030px}
     $('academyHeading').hidden=match||!(practice&&academy);
     $('studyHeading').hidden=$('enabled').hidden=practice&&academy;
     if(!practice||!academy||match){driveReplay.pause();mechanicReplay.pause();}
-    $('refreshLabel').textContent=practice?'Auto-refresh every second':'Auto-refresh every 30 seconds';
+    $('refreshLabel').textContent=practice&&brainSelected?'Auto-refresh Brain':
+      practice?'Auto-refresh every second':'Auto-refresh every 30 seconds';
     showSavedTime();
     $('practice').hidden=!practice;
     showWatch(watch);

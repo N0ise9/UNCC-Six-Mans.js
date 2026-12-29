@@ -32,13 +32,23 @@ function fixture() {
   };
   if (window.calls) return;
   window.endpoint = { port: 41111, token: "11111111-2222-4333-8444-555555555555" };
+  window.endpointReads = 0;
   window.calls = [];
   window.traces = { training: null, lan: null };
   window.fetch = async (url, options) => {
     const source = new URL(url).pathname.split("/").pop();
-    window.calls.push({ url, options });
+    window.calls.push({ url, options, endpoint: window.endpoint });
     if (window.offline) throw Error("Offline fixture");
     const sample = structuredClone(window.traces[source]);
+    if (source === "lan" && window.streamStart) {
+      // The publisher advances independently of the browser polling rate.
+      const tick = Math.floor((Date.now() - window.streamStart) * 15 / 1000);
+      sample.updated = window.streamStart + Math.floor(tick * 1000 / 15);
+      sample.frames.forEach((frame, i) => {
+        frame.tick = tick + i;
+        frame.read[0] = (tick + i) % 100;
+      });
+    }
     return { ok: true, json: async () => ({ sample }) };
   };
 }
@@ -71,13 +81,48 @@ async function verify(trace) {
   const generation = n => visible("brainGeneration") && $("brainGeneration").textContent.includes(String(n));
   const status = text => $("brainStatus").textContent.includes(text);
   const layout = () => check(document.documentElement.scrollWidth <= innerWidth + 1, "Overflow at " + innerWidth);
+  // Rotate the physical scene by half a turn for Orange. In a team-relative
+  // view the same car noses, ball and projected endpoint must occupy the
+  // same pixels on both sides. Both teams attack right, with left at the top.
+  function pitchTrace(source, gen, side) {
+    const data = trace(source, gen), d = side ? -1 : 1;
+    data.side = side;
+    for (const { cars } of data.frames) {
+      cars[0][0] = side;
+      cars[1][0] = 1 - side;
+    }
+    Object.assign(data.frames.at(source === "training" ? 0 : -1), {
+      cars: [[side, d * 1000, -d * 2000, 17, side * Math.PI, 0],
+        [1 - side, -d * 1000, d * 2000, 17, d * Math.PI / 2, 0]],
+      ball: [d * 2000, d * 1000, 100, -d * 2000, d * 1000, 0],
+      path: Array.from({ length: 10 }, (_, i) => [d * (1600 - 400 * i), d * (1200 + 200 * i), 100]),
+    });
+    return data;
+  }
+  function checkPitch(team) {
+    const ctx = $("brainField").getContext("2d");
+    const pixel = (x, y) => ctx.getImageData(x, y, 1, 1).data;
+    const mint = ([r, g, b]) => r < 160 && g > 190 && b > 145;
+    const orange = ([r, g, b]) => r > 200 && g > 120 && b < 160;
+    const blue = ([r, g, b]) => r < 160 && g > 160 && b > 230;
+    const [own,rival] = team === "Blue" ? [blue,orange] : [orange,blue];
+    const white = ([r, g, b]) => Math.min(r, g, b) > 210;
+    check(own(pixel(13, 407)) && rival(pixel(1067, 407)), team + " should defend its own color on the left");
+    check($("brainRival").textContent.includes(team + " attacks →") &&
+      $("brainTeam").className === (team === "Blue" ? "blue" : "amber"), team + " legend disagreed with field");
+    check(mint(pixel(354, 314)), team + " car should be above midfield");
+    check(mint(pixel(354, 298)) && !mint(pixel(354, 330)), team + " nose should point up");
+    check(rival(pixel(742, 500)) && !rival(pixel(710, 500)), team + " rival should point right");
+    check(white(pixel(633, 221)), team + " ball should be in the upper right");
+    check(white(pixel(829, 593)), team + " forecast should end in the lower right");
+  }
   try {
     await wait(1300);
     check(visible("brainView") && !visible("brainPanel") && !window.calls.length, "Polled outside Brain");
     $("brainView").click();
     await until(() => window.calls.length && status("Waiting for training"), "Waiting state");
     check(!visible("matchPanel") && visible("brainPanel") && !visible("academy"), "Mixed tabs");
-    window.traces.training = trace("training", 499);
+    window.traces.training = pitchTrace("training", 499, 0);
     await until(() => generation(499) && visible("brainField") && visible("brainLayer1") &&
       status("Following training"), "Missing training trace");
     check(visible("brainRewardBox") && $("brainDriver").textContent.includes("Autonomous") &&
@@ -93,6 +138,7 @@ async function verify(trace) {
     check(!scrub.disabled && Number(scrub.max) > 0, "Scrubber disabled");
     seek(scrub.min);
     await wait(100);
+    checkPitch("Blue");
     const canvas = $("brainLayer1"), box = canvas.getBoundingClientRect();
     canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: box.left + 3, clientY: box.top + 3 }));
     check($("brainInspect").textContent.includes("-0.30"), "Wrong first hidden unit");
@@ -122,14 +168,28 @@ async function verify(trace) {
     await until(() => status("Waiting for LAN"), "Training trace carried over to LAN");
     window.traces.lan = trace("lan", 321, 600000);
     await until(() => status("Last sample"), "Stale LAN feed looked live");
-    window.traces.lan = trace("lan", 321);
+    window.traces.lan = pitchTrace("lan", 321, 1);
     await until(() => generation(321) && status("Live LAN") &&
       $("brainDriver").textContent.includes("Assisted"), "Missing LAN driver");
     check(!visible("brainRewardBox") && scrub.value === scrub.max, "LAN showed a reward or old frame");
+    checkPitch("Orange");
     layout();
+    // Count distinct decisions that actually make it to the viewer.
+    const frames = new Set(), fuel = $("brainFuel"), loads = window.endpointReads;
+    const observer = new MutationObserver(() => frames.add(fuel.textContent));
+    observer.observe(fuel, { childList: true });
+    window.streamStart = Date.now();
+    await wait(1190); // From tick zero through tick 17, before tick 18 at 1200 ms.
+    observer.disconnect();
+    check(frames.size >= 16 && frames.size <= 18, "Displayed " + frames.size + " of 18 LAN decisions");
+    check(/\d+\s*ms ago/.test($("brainAge").textContent), "Missing millisecond sample age");
+    check(window.endpointReads === loads, "Repeatedly reloaded the token during live LAN playback");
     window.offline = true;
     await until(() => status("Feed offline") && generation(321), "Lost last known LAN trace");
+    window.endpoint = { port: 41112, token: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" };
     window.offline = false;
+    await until(() => status("Live LAN"), "Failed to reconnect to a restarted watcher");
+    check(window.endpointReads > loads, "Reused an expired dashboard token");
     $("autoRefresh").click();
     check(!$("autoRefresh").checked, "Failed to disable automatic refresh");
     $("brainTraining").click();
@@ -148,9 +208,9 @@ async function verify(trace) {
     const count = window.calls.length;
     await wait(2200);
     check(!visible("brainPanel") && visible("matchPanel") && window.calls.length === count, "Hidden feed kept polling");
-    for (const { url, options } of window.calls) {
-      check(["training", "lan"].some(name => url === "http://127.0.0.1:41111/brain/" + name) &&
-        options.method === "POST" && options.headers["X-Norm-Token"] === window.endpoint.token &&
+    for (const { url, options, endpoint } of window.calls) {
+      check(["training", "lan"].some(name => url === "http://127.0.0.1:" + endpoint.port + "/brain/" + name) &&
+        options.method === "POST" && options.headers["X-Norm-Token"] === endpoint.token &&
         !options.body && options.credentials === "omit" && options.redirect === "error", "Unexpected dashboard command");
     }
     document.body.dataset.result = "pass";
@@ -174,7 +234,7 @@ test("Brain follows sampled training and LAN decisions and lets a viewer inspect
   await writeFile(path.join(dir, "study-data.js"), "(" + fixture + ")();");
   await writeFile(path.join(dir, "practice-data.js"),
     "window.PRACTICE = {practice: window.STUDY.practice, updated: new Date().toISOString()};");
-  await writeFile(path.join(dir, "training-controls.js"), "window.NORM_TRAINING=window.endpoint;");
+  await writeFile(path.join(dir, "training-controls.js"), "window.endpointReads++;window.NORM_TRAINING=window.endpoint;");
   for (const page of ["Study.html", "Mobile.html"]) {
     const { stdout } = await promisify(execFile)(browser, [
       "--headless", "--disable-gpu", "--disable-extensions", "--disable-background-networking", "--no-first-run",

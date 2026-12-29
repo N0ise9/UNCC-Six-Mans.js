@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import get_ident
+from threading import Event, get_ident
 from time import time
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -66,7 +66,7 @@ class LanBrainTests(TestCase):
         self.assertIsNone(self.brain.pending)
         self.assertFalse(self.path.exists())
 
-    def test_one_seat_five_hz_history_resets_with_play_and_generation(self):
+    def test_one_seat_fifteen_hz_history_resets_with_play_and_generation(self):
         self.marker.touch()
         self.refresh()
         other = Driver(self.session)
@@ -74,9 +74,10 @@ class LanBrainTests(TestCase):
             for tick in range(25):
                 self.step(tick)
                 self.step(tick, other, 1)
-            self.assertEqual(emit.call_count, 9)
+            self.assertEqual(emit.call_count, 25)
             self.assertTrue(all(c.args[4] == 0 for c in emit.call_args_list))
             self.assertEqual(len(emit.call_args.args[-1]), 6)
+            self.assertEqual([row["tick"] for row in emit.call_args.args[-1]], list(range(19, 25)))
             self.driver.reset(same_game=True)
             self.step(27)
             self.assertEqual(len(emit.call_args.args[-1]), 1)
@@ -93,6 +94,52 @@ class LanBrainTests(TestCase):
         self.assertEqual((packet["source"], packet["side"], packet["mode"]), ("lan", 1, 1))
         self.assertEqual(packet["frames"][0]["tick"], 33)
         self.assertIsNone(packet["frames"][0]["reward"])
+
+    def test_late_packets_use_real_driver_window_and_no_duplicate_ticks(self):
+        self.marker.touch()
+        self.refresh()
+        f = self.sim.neural_frame(0)
+        for n in (7, 8, 10, 14, 15, 16, 22, 31, 32):
+            self.driver.step(replace(f, time=n/120.), bots_only=True)
+            self.brain.pending.result(5)
+        packet = json.loads(self.path.read_bytes())
+        self.assertEqual([r["tick"] for r in packet["frames"]], [0, 1, 2, 3, 4])
+
+    def test_timestamp_is_at_capture_and_a_busy_writer_drops_intervening_samples(self):
+        self.marker.touch()
+        self.refresh()
+        f = self.sim.neural_frame(0)
+        resume = Event()
+        self.writer.submit(resume.wait, 5)
+        try:
+            with patch("match_brain_lan.time_ns", return_value=1700000000123456789):
+                self.driver.step(replace(f, time=0.), bots_only=True)
+            pending = self.brain.pending
+            for i in (1, 2, 3):
+                self.driver.step(replace(f, time=i/15.), bots_only=True)
+                self.assertIs(self.brain.pending, pending)
+            self.assertFalse(self.path.exists())
+        finally:
+            resume.set()
+        pending.result(5)
+        packet = json.loads(self.path.read_bytes())
+        self.assertEqual(packet["updated"], 1700000000123)
+        self.step(4)
+        self.assertEqual([r["tick"] for r in json.loads(self.path.read_bytes())["frames"]], [0, 4])
+
+    def test_sharing_violation_keeps_previous_frame_and_does_not_retry(self):
+        self.marker.touch()
+        self.refresh()
+        self.step(1)
+        old = self.path.read_bytes()
+        files = set(self.folder.iterdir())
+        with patch("match_brain_lan.replace", side_effect=PermissionError("busy")) as publish:
+            self.step(2)
+            publish.assert_called_once()
+        self.assertEqual(self.path.read_bytes(), old)
+        self.assertEqual(set(self.folder.iterdir()), files)
+        self.step(3)
+        self.assertEqual(json.loads(self.path.read_bytes())["frames"][-1]["tick"], 3)
 
     def test_worker_uses_actual_prepared_state_and_action_for_both_policies(self):
         threads = []
@@ -139,6 +186,6 @@ class LanBrainTests(TestCase):
         self.brain.writer.submit.side_effect = RuntimeError("shutting down")
         self.assertEqual(first, self.driver.step(replace(frame, time=.4), bots_only=True))
         self.brain.writer = self.writer
-        with patch("match_brain_lan.save_snapshot", side_effect=OSError("busy")):
+        with patch("match_brain_lan._publish_trace", side_effect=OSError("busy")):
             self.assertEqual(first, self.step(9))
         self.assertFalse(self.path.exists())

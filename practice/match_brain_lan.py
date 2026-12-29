@@ -1,9 +1,32 @@
 """Opt-in telemetry from one learner seat on a balanced, all-bot LAN field."""
 from collections import deque
+from json import dumps
+from os import replace
+from pathlib import Path
 from stat import S_ISREG
+from tempfile import NamedTemporaryFile
 from time import monotonic, time_ns
 
-from policy import save_snapshot
+
+def _window(frame):
+    # Exactly the same 120 Hz packet boundary as Driver.step. Rounding a
+    # packet straight to 15 Hz can put late packets in the next decision.
+    return round(120*frame.time)//8
+
+
+def _publish_trace(path, payload):
+    # The next decision replaces this disposable preview. Never spend the
+    # shared writer's checkpoint retry budget on a busy dashboard reader.
+    data = dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+    stream = NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(data)
+        replace(temporary, path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 class LanBrain:
@@ -37,20 +60,21 @@ class LanBrain:
         # Keep the first responding learner until its packets stop. Never
         # interleave teammates' decisions as if one car were making them.
         if self.seat is not None and now-self.last < 1.:
-            if self.seat != frame.me.id or 0 <= round(15*frame.time)-self.tick < 3:
+            if self.seat != frame.me.id or _window(frame) == self.tick:
                 return False
         size = 1+len(frame.others)
         return size in (2, 4, 6) and sum(c.team != frame.me.team for c in frame.others) == size//2
 
     def offer(self, play, weights, generation, frame, observation, command):
-        self.seat, self.last, self.tick = frame.me.id, monotonic(), round(15*frame.time)
+        self.seat, self.last, self.tick = frame.me.id, monotonic(), _window(frame)
+        captured = time_ns()//1_000_000
         try:
             self.pending = self.writer.submit(
-                self._publish, self.last, self.tick, play, weights, generation, frame, observation, command)
+                self._publish, self.last, captured, self.tick, play, weights, generation, frame, observation, command)
         except RuntimeError:
             pass  # The writer may have shut down between packets.
 
-    def _publish(self, at, tick, play, weights, generation, frame, observation, command):
+    def _publish(self, at, captured, tick, play, weights, generation, frame, observation, command):
         now = monotonic()
         if now >= self.until or now-at >= 1.:
             return
@@ -65,6 +89,7 @@ class LanBrain:
             self.history.append(row)
             payload = snapshot("lan", weights, generation, "LAN", frame.me.team,
                                (1+len(frame.others))//2, list(self.history))
-            save_snapshot(self.folder/"brain-lan.json", payload)
+            payload["updated"] = captured
+            _publish_trace(self.folder/"brain-lan.json", payload)
         except (OSError, ValueError, TypeError, IndexError, ArithmeticError):
             self.history.clear()  # A missing sample must not delay the player.
