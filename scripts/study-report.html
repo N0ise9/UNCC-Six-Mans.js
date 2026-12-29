@@ -763,6 +763,51 @@ footer{margin:20px 3px;max-width:1030px}
 #matchPulse dd{font-weight:680;font-size:clamp(18px,1.9vw,25px);letter-spacing:-.02em}
 #matchPulse dt{letter-spacing:.055em}
 #matchFull,#matchResults,#matchBreakdown{margin-top:22px}
+#performanceTrends{margin-top:19px;overflow-wrap:normal}
+#performanceTrends .trendGrid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(360px,1fr);gap:22px;margin-top:15px}
+#performanceTrends article{min-width:0}
+#performanceTrends :is(p,small){line-height:1.45}
+#performanceTrends h3{margin-bottom:6px}
+#performanceTrends select{min-height:33px;padding:5px 8px;font-size:13px;background:#0d1721}
+#trendFilters{display:flex;flex-wrap:wrap;gap:6px}
+#trendFilters label,#trendBaseline{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:13px}
+#trendReadout{display:flex;gap:7px 12px;align-items:baseline;flex-wrap:wrap;margin:5px 0 0}
+#trendReadout strong{font-size:29px;line-height:1.2;letter-spacing:-.03em}
+#trendReadout b{font-weight:600;font-size:14px}
+#trendGraph{margin:11px 0 9px;padding:15px 17px 8px;background:#0c1620;border-radius:10px}
+#trendGraph svg{display:block;width:100%;height:128px;overflow:visible;cursor:crosshair;touch-action:pan-y}
+#trendGraph text{fill:var(--muted);font:12px 'Segoe UI',sans-serif}
+#trendGraph figcaption{font-size:12px;color:var(--muted);margin:7px 0 0 51px}
+#trendCursor{min-height:19px;color:var(--blue);margin:6px 0 0}
+#trendChallenge{border-left:1px solid var(--line);padding-left:22px}
+#trendChallenge .bar{margin:11px 0;background:#2c3b4d}
+#trendChallenge .tag{font-size:12px}
+#trendModes p{margin-bottom:3px}
+#trendChallenge .bar i{background:var(--blue)}
+#trendChallenge p{margin-block:7px}
+#performanceTrends table{width:100%;font-size:13px;border-collapse:collapse;text-align:right}
+#performanceTrends :is(th,td){padding:7px 3px;border-bottom:1px solid var(--line)}
+#performanceTrends th{font-weight:600}
+#performanceTrends thead{color:var(--muted);font-size:12px}
+#performanceTrends th:first-child{text-align:left}
+#performanceTrends td{white-space:nowrap}
+#performanceTrends details{margin:12px 0 0}
+#trendHistory,#trendOpponents{overflow-x:auto}
+#trendCompare{margin:10px 0}
+@media(max-width:940px){
+  #performanceTrends .trendGrid{grid-template-columns:minmax(0,1fr);gap:15px}
+  #trendChallenge{border-left:none;border-top:1px solid var(--line);padding:15px 0 0}
+}
+@media(max-width:540px){
+  #performanceTrends{padding:13px}
+  #performanceTrends table{font-size:12px}
+  #trendFilters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  #trendFilters select{min-width:0;width:100%}
+  #trendFilters label{display:block}
+  #trendHeader select{width:100%}
+  #trendBaseline{flex-wrap:wrap}
+  #trendGraph{padding-inline:9px}
+}
 :is(#matchFull,#matchResults)>.row{margin-bottom:10px;gap:4px}
 #matchFull section{padding:13px 18px}
 #matchFull section .row{gap:4px 12px}
@@ -1197,6 +1242,45 @@ footer{margin:20px 3px;max-width:1030px}
           <p>Approval requires a passing Academy recheck, at least two more wins than losses and a positive goal difference in both the first 12 tests against frozen Norm and 24 fresh confirmation tests. Both versions then face full-strength Nexto on 24 identical starts. Norm must match or improve goal difference and wins minus losses.</p>
           <p>In Stage 7, confirmation and the paired Nexto comparison each include 8 tests per mode. The overall targets still apply. Within each mode, goal difference and net wins can each fall at most one below even in confirmation or one below frozen Norm’s result against Nexto. Net wins are wins minus losses.</p>
         </details>
+      </section>
+      <section id="performanceTrends" aria-labelledby="trendTitle" hidden>
+        <div class="row">
+          <h2 id="trendTitle">Performance trends</h2>
+          <div id="trendFilters">
+            <label>Learner<select id="trendDriver"><option value="autonomous">Autonomous</option><option value="assisted">Assisted</option></select></label>
+            <label>Opponent<select id="trendRival">
+              <option>Nexto</option><option value="protected">Protected</option><option value="standard">Standard</option><option value="self">Frozen self</option><option value="all">All opponents</option>
+            </select></label>
+            <label>Mode<select id="trendMode"><option value="0">All modes</option><option value="1">1v1</option><option value="2">2v2</option><option value="3">3v3</option></select></label>
+            <label>Average<select id="trendWindow"><option value="5">5 games</option><option value="10">10 games</option><option value="20" selected>20 games</option><option value="50">50 games</option></select></label>
+          </div>
+        </div>
+        <div class="trendGrid">
+          <article>
+            <div class="row" id="trendHeader">
+              <span class="label">Full training matches</span>
+              <select id="trendMetric" aria-label="Performance metric"></select>
+            </div>
+            <div id="trendReadout"></div>
+            <p id="trendSample"></p>
+            <figure id="trendGraph"></figure>
+            <p id="trendCursor"></p>
+            <div id="trendCompare" class="row">
+              <label id="trendBaseline">Compare with<select id="trendBase"></select></label>
+              <small>Compared games never overlap</small>
+            </div>
+            <p id="trendNote"></p>
+            <details id="trendByOpponent">
+              <summary>Results by opponent</summary>
+              <div id="trendOpponents"></div>
+            </details>
+          </article>
+          <article id="trendChallenge">
+            <div id="trendExam"></div>
+            <details id="trendPairs"><summary>Paired results by mode</summary><div id="trendModes"></div></details>
+            <details id="trendPast"><summary>Completed comparisons</summary><div id="trendHistory"></div></details>
+          </article>
+        </div>
       </section>
       <div id="matchFull" class="block" hidden></div>
       <div id="matchResults" class="block" hidden>
@@ -5329,6 +5413,266 @@ footer{margin:20px 3px;max-width:1030px}
   function opponentName(row){
     return {protected:'Protected',standard:'Standard',self:'Frozen self',Nexto:'Nexto'}[row.rival];
   }
+  // A chart point ends on a completed training game. Frozen exams use a
+  // separate schedule, and are never counted in these rolling windows.
+  const trendMetrics=[
+    ['Goal difference / game','net'],['Goals scored / game','gf'],['Goals conceded / game','ga',-1],
+    ['Win rate','win'],['Open-play touches / game','touch'],['Shots / game','shots'],['Saves / game','saves'],
+    ['Possession share','possession'],['Pressure wins / game','pressure'],['Kickoff win rate','kickoff'],
+    ['Shot conversion','conversion'],['Own goals / game','own',-1]
+  ];
+  const rivalNames={Nexto:'Nexto',protected:'Protected',standard:'Standard',self:'Frozen self'};
+  const trendPercent=key=>['win','possession','kickoff','conversion'].includes(key);
+  const trendValue=(key,n)=>!number(n)?'—':(key==='net'&&n>0?'+':'')+
+    fmt(n,trendPercent(key)?1:2)+(trendPercent(key)?'%':'');
+  function trendPoint(rows,generation,end,key){
+    const games=rows.length;
+    const total=i=>rows.every(row=>number(row[i]))?sum(rows,row=>row[i]):null;
+    const gf=total(3),ga=total(4),wins=sum(rows,r=>+(r[3]>r[4])),losses=sum(rows,r=>+(r[3]<r[4]));
+    const p={generation,end,games,gf,ga,wins,losses,draws:games-wins-losses};
+    if(trendPercent(key)){
+      const [n,d]=key==='win'?[wins,games]:key==='kickoff'?[total(12),total(13)]:
+        key==='conversion'?[total(14),total(15)]:[total(10),total(10)+total(11)];
+      if(number(n)&&d>0)Object.assign(p,{value:100*n/d,n,d});
+    }else{
+      const n=key==='net'?gf-ga:total(({gf:3,ga:4,touch:5,shots:6,saves:7,pressure:8,own:9})[key]);
+      if(number(n))p.value=n/games;
+    }
+    return p;
+  }
+  function rollingSeries(record,archive,rival,mode,width,key){
+    const t=record.trends;
+    const games=t.games.filter(g=>(!mode||g[1]===mode)&&(rival==='all'||g[2]===rival));
+    const points=[];
+    let start=0,seed=[];
+    function add(p){
+      if(points.at(-1)?.generation===p.generation)points.pop();
+      points.push(p);
+    }
+    // Older checkpoints contain just 20 Nexto scores. They have no mode
+    // labels. They may overlap, so identify each by its last Nexto game.
+    if(rival==='Nexto'&&!mode&&width<=20&&['net','gf','ga','win'].includes(key)){
+      start=record.opponents.Nexto-games.length;
+      for(const [generation,end,pairs] of [...archive,...t.windows]){
+        if(end>start||end<=(points.at(-1)?.end??0))continue;
+        const old=pairs.slice(-width).map(([gf,ga])=>[null,null,'Nexto',gf,ga]);
+        if(end===start)seed=old;
+        if(old.length===width)add(trendPoint(old,generation,end,key));
+      }
+    }
+    const all=seed.concat(games);
+    for(let i=Math.max(seed.length,width-1);i<all.length;i++){
+      add(trendPoint(all.slice(i+1-width,i+1),all[i][0],start+i+1-seed.length,key));
+    }
+    const partial=all.length&&all.length<width?trendPoint(all,all.at(-1)[0]??t.started,start+games.length,key):null;
+    return {points,current:partial||points.at(-1)};
+  }
+  const trendRecord=p=>[p.wins,p.draws,p.losses].map(n=>fmt(n)).join('–');
+  function trendPlot(points,key,base){
+    const box=list('trendGraph'),cursor=$('trendCursor');
+    cursor.textContent='';
+    box.onpointermove=box.onpointerleave=null;
+    const values=points.filter(p=>number(p.value));
+    if(!values.length){
+      empty(box,points.length?'No qualifying events in this window.':'The graph starts when the first full window is available.');
+      return;
+    }
+    const canvas=svg('svg',{role:'img','aria-label':$('trendMetric').selectedOptions[0].text+
+      ' across '+fmt(points.length)+' recorded windows. Use the arrow keys to inspect points.',tabindex:0},box);
+    const low=Math.min(...values.map(p=>p.value)),high=Math.max(...values.map(p=>p.value));
+    const pad=Math.max((high-low)*.14,trendPercent(key)?1:.1);
+    const min=key==='net'?low-pad:Math.max(0,low-pad),max=trendPercent(key)?Math.min(100,high+pad):high+pad;
+    const y=value=>100*(max-value)/(max-min)+'%';
+    const x=i=>points.length===1?'50%':100*i/(points.length-1)+'%';
+    const plot=svg('svg',{x:53,y:3,width:'100%',height:'94%',overflow:'visible'},canvas);
+    // Relative coordinates keep the graph sharp across dashboard widths.
+    canvas.style.width='calc(100% - 60px)';
+    for(const n of [max,(min+max)/2,min]){
+      svg('line',{x2:'100%',y1:y(n),y2:y(n),stroke:'var(--line)'},plot);
+      svg('text',{x:-8,y:y(n),'text-anchor':'end','dominant-baseline':'central'},plot).textContent=trendValue(key,n);
+    }
+    if(min<0&&max>0)svg('line',{x2:'100%',y1:y(0),y2:y(0),stroke:'#627386'},plot);
+    // A dashed segment indicates missing observations, never interpolated scores.
+    let previous;
+    points.forEach((p,i)=>{
+      if(!number(p.value)){previous=null;return;}
+      if(previous)svg('line',{x1:x(i-1),x2:x(i),y1:y(previous.value),y2:y(p.value),
+        'stroke-dasharray':p.end>previous.end+2?'4 5':'none',stroke:'var(--mint)','stroke-width':2.2},plot);
+      if(points.length<=40||!i||i===points.length-1||p===base){
+        const mark=svg('circle',{cx:x(i),cy:y(p.value),r:p===base?5:3.5,
+          fill:p===base?'var(--violet)':'var(--mint)',stroke:'#0c1620','stroke-width':1.2},plot);
+        svg('title',{},mark).textContent='G'+fmt(p.generation)+' · '+trendValue(key,p.value);
+      }
+      previous=p;
+    });
+    const focus=svg('line',{y2:'100%',stroke:'var(--blue)','stroke-dasharray':'3 3'},plot);
+    let index=points.length-1;
+    function inspect(i){
+      index=Math.min(points.length-1,Math.max(0,i));
+      const point=points[index];
+      for(const k of ['x1','x2'])focus.setAttribute(k,x(index));
+      cursor.textContent='G'+fmt(point.generation)+' · '+trendValue(key,point.value)+
+        (number(point.d)?' ('+fmt(point.n)+' of '+fmt(point.d)+')':'')+' · '+trendRecord(point)+' W–D–L · '+fmt(point.gf)+' scored · '+fmt(point.ga)+' conceded';
+    }
+    box.onpointermove=e=>{
+      const rect=canvas.getBoundingClientRect();
+      if(rect.width)inspect(Math.round((e.clientX-rect.left-53)/rect.width*(points.length-1)));
+    };
+    box.onpointerleave=()=>inspect(points.length-1);
+    canvas.onkeydown=e=>{
+      if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+        e.preventDefault();inspect(index+(e.key==='ArrowLeft'?-1:1));
+      }
+    };
+    const axis=el('figcaption',null,'row');
+    axis.append(el('span','G'+fmt(points[0].generation)));
+    if(points.length>1)axis.append(el('span','G'+fmt(points.at(-1).generation)));
+    box.append(axis);
+    inspect(points.length-1);
+  }
+  function examTrends(p,selected){
+    const box=list('trendExam'),past=list('trendHistory'),trial=p?.trial??p?.last;
+    const modes=list('trendModes'),heading=el('div',null,'row');
+    $('trendPairs').hidden=true;
+    heading.append(el('h3','LAN champion comparison'));
+    box.append(heading);
+    $('trendPast').hidden=!p?.history?.length;
+    if(p?.history?.length){
+      const score=r=>trendRecord(r)+' · '+r.goalsFor+'–'+r.goalsAgainst;
+      aiTable(past,['Challenger','Champion','Result'],p.history.slice().reverse().map(t=>[
+        'G'+fmt(t.generation)+' · '+score(t.challenger),'G'+fmt(t.previous)+' · '+score(t.incumbent),
+        t.promoted?'Promoted':'Kept champion']));
+      past.append(el('p','Each record shows wins, draws, losses and goals for and against.'));
+    }
+    if(!trial){box.append(el('p','Waiting for the first frozen challenger.'));return;}
+    const incumbent=p.trial?p.generation:trial.previous;
+    const bar=el('div',null,'bar'),fill=el('i');
+    fill.style.width=100*trial.completed/trial.total+'%';
+    bar.append(fill);
+    const text=p.trial?fmt(trial.completed)+' of '+fmt(trial.total)+' games complete':
+      trial.promoted?'Promoted G'+fmt(trial.generation):'Kept G'+fmt(incumbent);
+    const names=['G'+fmt(incumbent),'G'+fmt(trial.generation)];
+    box.append(el('p',text,'blue'),bar);
+    const games=trial.results?.slice(0,trial.completed-trial.completed%2)??[];
+    const count=games.length/2;
+    const record=(driver,rows)=>rows.filter(r=>r.driver===driver).reduce((s,r)=>{
+      for(const key of Object.keys(s))s[key]+=r.stats[key];
+      return s;
+    },{wins:0,draws:0,losses:0,goalsFor:0,goalsAgainst:0,shots:0,saves:0,openTouches:0});
+    if(count){
+      const drivers=['incumbent','challenger'],both=drivers.map(d=>record(d,games));
+      const lead=([a,b])=>(b.wins-b.losses)-(a.wins-a.losses)||(b.goalsFor-b.goalsAgainst)-(a.goalsFor-a.goalsAgainst);
+      const edge=lead(both);
+      if(p.trial)heading.append(el('span',edge>0?'Challenger ahead':edge<0?'Champion ahead':'Level so far','tag blue'));
+      const row=(name,read)=>[name,...both.map(read)];
+      const table=[
+        row('W–D–L',trendRecord),row('Goals',r=>r.goalsFor+'–'+r.goalsAgainst),
+        row('Open touches',r=>fmt(r.openTouches)),row('Shots / saves',r=>fmt(r.shots)+' / '+fmt(r.saves))
+      ];
+      if(trial.nexto){
+        const against=games.filter(g=>g.rival==='Nexto');
+        table.push(['Goals vs Nexto',...drivers.map(d=>{
+          const v=record(d,against);
+          return against.length?v.goalsFor+'–'+v.goalsAgainst:'—';
+        })]);
+      }
+      aiTable(box,['Matched games',...names],table);
+      box.append(el('p',fmt(count)+' game'+(count===1?'':'s')+' each on identical starts.'+
+        (trial.completed%2?' One result is waiting for its pair.':'')));
+      $('trendPairs').hidden=false;
+      const breakdown=[];
+      for(const mode of [1,2,3])for(const rival of ['protected','Nexto']){
+        const items=games.filter(g=>g.rival===rival&&g.mode===mode);
+        if(!items.length)continue;
+        const records=drivers.map(d=>record(d,items));
+        breakdown.push([format(mode)+' · '+rivalNames[rival],...records.map(r=>trendRecord(r)+' · '+r.goalsFor+'–'+r.goalsAgainst)]);
+      }
+      aiTable(modes,['W–D–L · Goals',...names],breakdown);
+      modes.append(el('p','Wins minus losses decide the lead. Goal difference breaks ties.'));
+    }else box.append(el('p','Scores appear after both drivers finish the same matchup.'));
+    const which=trial.autonomous?'Autonomous':'Assisted';
+    box.append(el('p',(p.trial?(selected?'Autonomous':'Assisted')+' '+names[0]:'Champion '+names[0])+
+      ' vs '+which+' '+names[1]+'. Both stay frozen during the comparison.'));
+    box.append(el('p','The challenger must improve overall and in at least two modes'+
+      (trial.nexto?', while holding or improving its record against Nexto.':'.')+' This test runs independently of the training filters.','sub'));
+  }
+  const performanceTrends=(()=>{
+    const panel=$('performanceTrends'),metric=$('trendMetric'),baseline=$('trendBase');
+    for(const [name,key] of trendMetrics)metric.add(new Option(name,key));
+    let current,revision,examRevision;
+    function update(reset){
+      if(!current)return;
+      const driver=$('trendDriver').value,rival=$('trendRival').value;
+      const width=Number($('trendWindow').value),mode=Number($('trendMode').value);
+      const row=current.freedom.matchPlay[driver],archive=current.baselines?.[driver]??[];
+      const possession=metric.querySelector('[value="possession"]');
+      possession.disabled=driver==='assisted';
+      if(possession.disabled&&metric.value==='possession')metric.value='net';
+      const key=metric.value,lower=trendMetrics[metric.selectedIndex][2]===-1;
+      const {points,current:now}=rollingSeries(row,archive,rival,mode,width,key);
+      const options=now?points.filter(p=>number(p.value)&&p.end<=now.end-width).reverse():[];
+      const selected=reset?'':baseline.value;
+      if(reset||baseline.dataset.range!==options.map(p=>p.generation).join(',')){
+        baseline.replaceChildren(new Option('Automatic',''));
+        for(const p of options)baseline.add(new Option('G'+fmt(p.generation),p.generation));
+        baseline.dataset.range=options.map(p=>p.generation).join(',');
+        if(options.some(p=>String(p.generation)===selected))baseline.value=selected;
+      }
+      const base=options.find(p=>p.generation===Number(baseline.value))??options[0];
+      $('trendCompare').hidden=!base||!number(now?.value);
+      const headline=list('trendReadout'),sample=$('trendSample');
+      headline.append(el('strong',trendValue(key,now?.value)));
+      if(base&&number(now?.value)){
+        const diff=now.value-base.value,up=Math.abs(diff)<1e-9?0:Math.sign(diff)*(lower?-1:1);
+        const delta=up?(diff>0?'+':'')+fmt(diff,2)+(trendPercent(key)?' pp':''):'Unchanged';
+        headline.append(el('b',delta+' vs G'+fmt(base.generation)+' ('+trendValue(key,base.value)+')',
+          up>0?'mint':up<0?'amber':'sub'));
+      }else headline.append(el('b',now&&!number(now.value)?'No qualifying events':now?.games===width?'Waiting for a separate comparison':
+        fmt(now?.games??0)+' of '+width+' games collected','sub'));
+      sample.textContent=now?'Through G'+fmt(now.generation)+' · '+fmt(now.games)+' game'+(now.games===1?'':'s')+
+        ' · '+fmt(now.wins)+' W / '+fmt(now.draws)+' D / '+fmt(now.losses)+' L':
+        'No completed matches for this selection yet.';
+      trendPlot(points,key,base);
+      const note={
+        possession:'Share of uncontested possessions, measured by stretches of control.',
+        pressure:'Verified wins under pressure per match.',
+        conversion:'Confirmed open-play shots that scored without another touch. Kickoffs are excluded.',
+        kickoff:'Share of judged kickoffs that gave the team an advantage.',
+        own:'Direct own goals attributed to Norm’s touch. Lower is better.',
+        ga:'Fewer goals conceded per game is better.',
+        net:'Goals scored minus goals conceded per game.',
+        saves:'More saves may also mean more shots faced.',
+        touch:'Touches in open play exclude kickoff contact.'
+      }[key]??'';
+      $('trendNote').textContent=[note,
+        points.some(p=>p.generation<=row.trends.started)?
+          'Earlier snapshots cover Nexto scores only. Points follow recorded windows in order. Dashes mark gaps.':
+          'Detailed tracking began at G'+fmt(row.trends.started)+'. Each game counts once at the generation it finished.',
+        rival==='all'||!mode?'The mix of games can change.':''].filter(Boolean).join(' ');
+      const other=list('trendOpponents');
+      aiTable(other,['Opponent','Games','W–D–L','Scored','Allowed'],
+        Object.entries(rivalNames).map(([r,label])=>{
+          const s=rollingSeries(row,archive,r,mode,width,'net').current;
+          return s?[label,fmt(s.games),trendRecord(s),fmt(s.gf/s.games,2),fmt(s.ga/s.games,2)]:
+            [label,'0','—','—','—'];
+        }));
+      other.append(el('p','Goals per game over the latest '+width+' matches per opponent, or all available if fewer. Rows can cover different generations.'));
+    }
+    for(const id of ['trendDriver','trendWindow','trendMode','trendRival','trendMetric'])$(id).onchange=()=>update(true);
+    baseline.onchange=()=>update(false);
+    return m=>{
+      const play=m.freedom?.matchPlay,auto=m.freedom?.autonomous;
+      panel.hidden=!(play?.autonomous?.trends&&play.assisted?.trends);
+      if(panel.hidden){current=null;revision=examRevision=null;return;}
+      current=m;
+      // Leave the cursor, keyboard focus and filters alone on one-second heartbeats.
+      const stamp=[play.started,...['autonomous','assisted'].flatMap(k=>
+        [play[k].games,play[k].trends.started,play[k].trends.games.at(-1)?.[0],m.baselines?.[k]?.length])].join('/');
+      if(stamp!==revision){update(!revision);revision=stamp;}
+      const p=auto?.promotion,exam=[p?.generation,p?.rounds,p?.trial?.generation,p?.trial?.completed,p?.trial?.results?.length].join('/');
+      if(exam!==examRevision){examTrends(p,auto?.selected);examRevision=exam;}
+    };
+  })();
   function matchScoreboard(m,p){
     const box=list('matchFull');
     box.hidden=!p;
@@ -5959,6 +6303,7 @@ footer{margin:20px 3px;max-width:1030px}
     matchSkills(m,lessons);
     matchReplays(m.replays,m.freedom?.matchPlay?.review);
     matchOverview(m);
+    performanceTrends(m);
   }
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(!ai?.match)archiveSelected=brainSelected=false;

@@ -16,6 +16,11 @@ WINDOW = 18*MOTOR_HZ
 RETRY_SECONDS = 8
 DRIVERS = ("assisted", "autonomous")
 RIVALS = ("Nexto", "self", "protected", "standard")
+HISTORY = 1200
+# Compact checkpoint rows. Keep the dashboard's field order in practice-trends.mjs.
+DETAIL = ("openTouches", "shots", "saves", "pressureWins", "ownGoalTouches",
+          "ourPossessions", "theirPossessions", "kickoffWins", "kickoffAttempts",
+          "shotGoals", "trackedShots")
 
 
 def _record(scores):
@@ -44,6 +49,12 @@ def _check(game, expected):
         raise ValueError("Invalid regulation experience")
 
 
+def _nexto_window(row, generation):
+    # Legacy scores have a known observation generation but no individual
+    # completion dates, team sizes or attributed mechanics.
+    return [generation, row["opponents"]["Nexto"], list(row["recentNexto"])]
+
+
 def _record_game(row, game):
     side, clock, rival = game["side"], game["regulation"], game["rival"]
     gf, ga = game["score"][side], game["score"][1-side]
@@ -61,6 +72,18 @@ def _record_game(row, game):
     if rival == "Nexto":
         row["recentNexto"] = (row["recentNexto"]+[(gf, ga)])[-20:]
         row["nexto"] = _record(row["recentNexto"])
+
+
+def _record_trend(row, game, generation):
+    # A game spans many updates. Index it by the update that saw the final whistle.
+    side, rival = game["side"], game["rival"]
+    gf, ga = game["score"][side], game["score"][1-side]
+    trends = row["trends"]
+    stats = game.get("finalStats", {})
+    sample = [generation, game["mode"], rival, gf, ga, *(stats.get(k) for k in DETAIL)]
+    trends["games"] = (trends["games"]+[sample])[-HISTORY:]
+    if rival == "Nexto" and row["opponents"]["Nexto"] % 20 == 0:
+        trends["windows"] = (trends["windows"]+[_nexto_window(row, generation)])[-64:]
 
 
 def _exercise(start, source, rival, standard, actor):
@@ -105,6 +128,11 @@ class Competition:
                     "attacksFound", "attacksTried", "attacksImproved"):
             self.report["review"].setdefault(key, 0)
         self.report.setdefault("priorities", dict(version=1, started=generation, **dict.fromkeys(METRICS, 0)))
+        for name in DRIVERS:
+            row = self.report[name]
+            if "trends" not in row:
+                windows = [_nexto_window(row, generation)] if row["recentNexto"] else []
+                row["trends"] = dict(version=1, started=generation, games=[], windows=windows)
         self.clear()
 
     def clear(self):
@@ -156,6 +184,7 @@ class Competition:
         while wait(pending, timeout=5).not_done:
             heartbeat()
         batches = []
+        completed = []
         for i, name in enumerate(DRIVERS):
             jobs, bank, row = [], self.banks[name], self.report[name]
             row["liveGames"] = []
@@ -167,6 +196,8 @@ class Competition:
                 spec = self.running[slot]
                 _check(game, spec)
                 _record_game(row, game)
+                if game["complete"]:
+                    completed.append((row, game))
                 if name == "autonomous":
                     review["stalled"] += game["counts"].get("stalledKickoffs", 0)
                     if j == 0 and "observations" in game:
@@ -197,6 +228,10 @@ class Competition:
                 review["pending"] = len(bank)
             batches.append(jobs)
         self.jobs.clear()
+        # A heartbeat during instructor retries still publishes the previous
+        # generation. Commit all new chart points after the last heartbeat.
+        for row, game in completed:
+            _record_trend(row, game, self.generation)
         return batches
 
     def _practice(self, submit, name, index, review, heartbeat):

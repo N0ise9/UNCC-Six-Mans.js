@@ -1771,6 +1771,52 @@ async function verify(firstVisit, skills) {
     check(["LAN champion · Assisted G85", "4 of 24 full games complete",
       "Independent button timing · G96", "5 offered · 3 started · 2 finished"].every(v=>freedom.textContent.includes(v)),
       "Missing frozen LAN comparison or button diagnostics");
+    check(!shown("performanceTrends"), "Older snapshot invented trend history");
+    const play = window.matchLesson.freedom.matchPlay;
+    const tracked = Array.from({length:10}, (_,i)=>[110+i,2,"Nexto",i<5?1:3,2,5,4,0,8,0,9,3,1,2,1,4]);
+    const past = (g,end,allowed)=>[g,end,Array.from({length:20},()=>[0,allowed])];
+    for (const branch of [play.autonomous,play.assisted]) {
+      branch.trends = {started:109, games:tracked, windows:[past(109,41,4)]};
+      branch.opponents = {...branch.opponents,Nexto:51};
+    }
+    window.matchLesson.baselines = {autonomous:[past(60,20,6),past(89,40,5)]};
+    autonomous.promotion.trial.completed = 3;
+    autonomous.promotion.trial.results = [1,3,99].map((n,i)=>({
+      driver:i===1?"challenger":"incumbent",mode:1,rival:"protected",side:0,
+      stats:{wins:1,draws:0,losses:0,goalsFor:n,goalsAgainst:0,shots:n,saves:0,openTouches:n}
+    }));
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>shown("performanceTrends"), "Missing performance trends");
+    const changeTrend = (id,value)=>{
+      byId(id).value=value;
+      byId(id).dispatchEvent(new Event("change"));
+    };
+    const headline=()=>byId("trendReadout").textContent;
+    check(headline().includes("-2") && headline().includes("+4 vs G60") &&
+      byId("trendBase").options.length===2,"Overlapping score windows or lost checkpoint history");
+    check(byId("trendExam").textContent.includes("Goals1–03–0") &&
+      !byId("trendExam").textContent.includes("99") && byId("trendExam").textContent.includes("waiting for its pair"),
+      "Unpaired games leaked into comparison");
+    byId("trendByOpponent").open=true;
+    layout();
+    changeTrend("trendWindow","5");
+    changeTrend("trendMode","2");
+    check(headline().includes("+2 vs G114") && byId("trendGraph").querySelector("svg"),
+      "Selected mode included earlier unlabeled scores");
+    const graph=byId("trendGraph").querySelector("svg");
+    graph.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft"}));
+    check(byId("trendCursor").textContent.includes("G118"),"Cannot inspect generations by keyboard");
+    changeTrend("trendMetric","conversion");
+    check(headline().includes("25%"),"Shot conversion used goals instead of tracked shots");
+    changeTrend("trendMetric","possession");
+    check(headline().includes("75%"),"Inaccurate possession share");
+    changeTrend("trendDriver","assisted");
+    check(byId("trendMetric").value==="net","Missing assisted possession presented as measured");
+    changeTrend("trendRival","self");
+    check(!byId("trendGraph").querySelector("svg")&&headline().includes("0 of 5"),
+      "Empty opponent selection left stale scores");
+    layout();
     delete autonomous.buttons;
     delete autonomous.promotion;
     delete window.matchLesson.freedom.matchPlay.priorities;
@@ -1781,6 +1827,8 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(() => !board.querySelector(".scoreline") && board.textContent.includes("Last 1v1 vs Standard"),
       "Stale game clocks shown while paused");
+    check(byId("trendRival").value==="self" && byId("trendByOpponent").open &&
+      !byId("trendExam").querySelector("table"),"Refresh disturbed filters or kept stale comparison results");
     check(!freedom.textContent.includes("Autonomous priorities"), "Stale priorities shown without measurements");
     check(!board.textContent.includes("Instructor") && !freedom.textContent.includes("Saved moves") &&
       !byId("matchUsage").textContent.includes("LAN positions"), "Stale coaching details");
@@ -1794,7 +1842,7 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => scores.querySelectorAll("table").length === 1, "Stale Nexto score");
-    check(!shown("matchFull") && !board.childElementCount && !freedom.textContent.includes("Kickoffs against simulated Nexto"),
+    check(!shown("performanceTrends") && !shown("matchFull") && !board.childElementCount && !freedom.textContent.includes("Kickoffs against simulated Nexto"),
       "Stale full matches or kickoffs after refresh");
     check(shown("matchFreedom") && shown("matchForm") && !shown("matchRegulation") && !byId("matchTeams").open,
       "Auto-refresh changed the user's disclosures");

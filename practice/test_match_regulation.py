@@ -1,5 +1,7 @@
 """Full-game timing and per-seat credit, with no trainer, checkpoint or live process."""
+from contextlib import closing
 from dataclasses import replace
+from math import pi
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
@@ -7,6 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from arena import Controls
 from match_exchange import Exercise
 import match_free_play as field
 import match_freedom
@@ -93,6 +96,54 @@ class MatchClock(TestCase):
 
 
 class RegulationPlay(TestCase):
+    def test_final_stats_span_windows_and_only_uninterrupted_open_shots_convert(self):
+        class Game(Simulation):
+            def reset(self, drill):
+                # One clean shot, one deflected into the net by Orange,
+                # then a kickoff goal. All three use RocketSim collisions.
+                kickoff = clock.kickoffs == 3
+                self._begin(kickoff)
+                y = 0 if kickoff else 4300
+                x = 130 if clock.kickoffs == 2 else 3000
+                self._arena.ball.set_state(rs.BallState(pos=rs.Vec(0, y, 93)))
+                self._cars[0].set_state(rs.CarState(pos=rs.Vec(0, y-160, 17), vel=rs.Vec(0, 1550, 0),
+                                                    rot_mat=rs.Angle(yaw=pi/2).as_rot_mat()))
+                self._cars[1].set_state(rs.CarState(pos=rs.Vec(x, 5100, 340)))
+                self._observe()
+
+            def step_neural(self, *args, **kwargs):
+                # Both cars coast so the policies see identical trajectories.
+                inputs = [Controls(), Controls()]
+                return super().step_neural(*inputs, refine=lambda *_: inputs)
+
+        for direct in (True, False):
+            actor = zeros(match_freedom.SHAPES)
+            if direct:
+                actor = match_freedom.Direct(actor)
+            args = Path(), zeros(SHAPES), actor, 1, 0
+            for exam in (True, False):
+                clock = Regulation(15)
+                clock.left = 45
+                game = Exercise("kickoff", "regulation", "protected")
+                run = field.exam(*args, "protected", 35, 2) if exam else field.stream(*args, game, 35, 2)
+                with self.subTest(direct=direct, exam=exam), closing(run), motors(1), \
+                        patch.object(field, "Simulation", Game), patch.object(field, "Regulation", return_value=clock):
+                    result = next(run)
+                    self.assertIn("remaining", result)
+                    while "remaining" in result and not result.get("complete"):
+                        self.assertNotIn("finalStats", result)
+                        result = next(run) if exam else run.send(actor)
+                    if exam:
+                        self.assertEqual(result["counts"]["goalsFor"], 3)
+                    else:
+                        self.assertEqual(result["score"], (3, 0))
+                        self.assertEqual(result["counts"]["shots"], 0)
+                    expected = dict(openTouches=2, shots=2, saves=0, pressureWins=0, ownGoalTouches=0,
+                                    kickoffWins=1, kickoffAttempts=1, trackedShots=2, shotGoals=1)
+                    if direct:
+                        expected.update(ourPossessions=3, theirPossessions=1)
+                    self.assertEqual(result["finalStats"], expected)
+
     def test_promotion_accepts_real_final_results_on_both_teams(self):
         # Start at the final decision. Use the real exam generator, physics
         # and scoring so a hand-built result cannot hide missing metadata.

@@ -41,8 +41,14 @@ class ExamTests(TestCase):
                 self.assertEqual(self.report["promotion"]["generation"], 100)
                 if resume and i == 5:
                     self.report = deepcopy(self.report)
+                    # Legacy checkpoints kept these only in the exam state.
+                    trial = self.report["promotion"]["trial"]
+                    self.assertEqual(len(trial.pop("results")), 5)
                     self.p = Promotion(self.report, self.p.state())
                     self.assertEqual(len(self.p.games), 5)
+                    self.assertEqual(trial["results"], self.p.games)
+                    self.assertNotIn("current", trial)
+                    self.assertIsNot(trial["results"][0]["stats"], self.p.games[0]["stats"])
                     self.p.advance(None, (), 205, True)
                     self.assertEqual(seen[-1], seen.pop(-2))
                 self.p.advance(None, (), 200+i, True)
@@ -50,6 +56,10 @@ class ExamTests(TestCase):
         self.assertEqual(len({s[-1] for s in seen}), 6)
         self.assertEqual(self.report["promotion"]["rounds"], 1)
         self.assertEqual(self.report["promotion"]["last"]["incumbent"]["games"], 12)
+        last = self.report["promotion"]["last"]
+        self.assertEqual(len(last["results"]), 24)
+        self.assertEqual(self.report["promotion"]["history"], [
+            {k: v for k, v in last.items() if k != "results"}])
 
     def test_frozen_challenger_can_win_after_interrupted_exam(self):
         self.run_exam(lambda candidate, mode, rival: (int(candidate), 0))
@@ -96,6 +106,32 @@ class ExamTests(TestCase):
         self.assertIsNone(self.p.challenger)
         self.assertEqual(self.report["promotion"]["rounds"], 0)
         self.assertFalse(self.report["selected"])
+
+    def test_completed_history_is_bounded_and_resume_keeps_only_known_results(self):
+        self.p.advance(None, (), 200, False)  # Cancel the initial nomination.
+
+        def tied(home, ref, actor, mode, side, rival, seed):
+            yield dict(counts=dict(games=1, draws=1, shots=2, openTouches=11), paths=[],
+                       regulation=dict(seconds=300, ticks=4600, overtimeTicks=0),
+                       mode=mode, side=side, rival=rival)
+
+        p = self.report["promotion"]
+        with patch("match_free_play.exam", tied):
+            for i in range(33):
+                g = 201 + i*32
+                self.p.nominate(g, g-100, self.a, False)
+                for j in range(12):
+                    self.p.advance(None, (), g+j, False)
+        self.p = Promotion(self.report, self.p.state())
+        self.assertEqual([item["generation"] for item in p["history"]], [201+i*32 for i in range(1, 33)])
+        self.assertFalse(any("results" in item for item in p["history"]))
+        self.assertEqual(len(p["last"]["results"]), 12)
+        self.assertEqual(p["history"][-1]["challenger"]["openTouches"], 66)
+        del p["history"], p["last"]["results"]
+        self.p = Promotion(self.report, self.p.state())
+        self.assertEqual(p["history"], [p["last"]])
+        self.assertNotIn("results", p["last"])
+        self.assertEqual(p["rounds"], 33)
 
 
 class TimingTests(TestCase):

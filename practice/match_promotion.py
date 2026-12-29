@@ -1,11 +1,13 @@
 """A frozen LAN incumbent and challenger, independent of training games and PPO."""
 from collections import Counter
+from copy import deepcopy
 
 from match_freedom import Direct
 from match_controls import _moves, _validate
 
 SIDES = ("incumbent", "challenger")
 STATS = ("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "shots", "saves", "openTouches")
+HISTORY = 32
 
 
 def _store(actor):
@@ -69,6 +71,22 @@ def verdict(games):
     return (_compare(games) > 0 and modes.count(1) >= 2 and competitive >= 0), modes, competitive
 
 
+def _remember(p):
+    """Keep summaries only. Older checkpoints may have just the last verdict."""
+    history = p.get("history")
+    if not isinstance(history, list):
+        history = []
+    last = p.get("last")
+    if not isinstance(last, dict):
+        p["history"] = history[-HISTORY:]
+        return
+    # Refreshing on resume must not count the most recent verdict twice.
+    older = [row for row in history[-HISTORY:] if isinstance(row, dict)
+             and row.get("generation") != last.get("generation")]
+    summary = {k: v for k, v in last.items() if k != "results"}
+    p["history"] = (older + [summary])[-HISTORY:]
+
+
 class Promotion:
     """Each checkpoint keeps finished games and both policies. Restart just the unfinished game."""
     def __init__(self, report, saved):
@@ -98,8 +116,12 @@ class Promotion:
                            for i, g in enumerate(self.games))):
                 raise ValueError("Inconsistent LAN comparison")
             t.pop("current", None)
+            # The checkpoint's adjudicated games are authoritative, even
+            # when restoring an exam started before the dashboard tracked it.
+            t["results"] = deepcopy(self.games)
         elif self.games:
             raise ValueError("Orphaned LAN results")
+        _remember(p)
 
     def state(self):
         if self.incumbent is None:
@@ -111,7 +133,7 @@ class Promotion:
         if self.incumbent is None:
             self.incumbent = actor
             self.report["promotion"] = dict(version=1, generation=generation, updates=updates,
-                nominee=isinstance(actor, Direct), rounds=0, promotions=0)
+                nominee=isinstance(actor, Direct), rounds=0, promotions=0, history=[])
 
     def nominate(self, generation, updates, actor, nexto):
         p = self.report["promotion"]
@@ -119,7 +141,7 @@ class Promotion:
             return
         self.challenger = actor
         p["trial"] = dict(generation=generation, updates=updates, autonomous=isinstance(actor, Direct),
-                          nexto=nexto, completed=0, total=len(list(schedule(generation, nexto))))
+                          nexto=nexto, completed=0, total=len(list(schedule(generation, nexto))), results=[])
 
     def advance(self, home, foundation, generation, nexto):
         if self.challenger is None:
@@ -154,12 +176,14 @@ class Promotion:
                                stats={k: int(row.get(k, 0)) for k in STATS}))
         t.pop("current", None)
         t["completed"] = len(self.games)
+        t["results"] = deepcopy(self.games)
         if len(self.games) != len(plan):
             return
         improved, modes, competitive = verdict(self.games)
         p["last"] = dict(t, finished=generation, previous=p["generation"], promoted=improved,
                          modes=modes, competitive=competitive,
                          **{name: _score(self.games, name) for name in SIDES})
+        _remember(p)
         p["rounds"] += 1
         if improved:
             self.incumbent = self.challenger

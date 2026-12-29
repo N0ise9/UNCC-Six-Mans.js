@@ -257,6 +257,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
     sim._arena.set_boost_pickup_callback(_pickup, picked)
     score = [0, 0]
     kickoffs = Counter()
+    shot_goals = 0
     review = None
     if window:
         from match_self_review import Review
@@ -353,6 +354,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             outcomes = Objectives(side) if direct else Outcomes(side)
             outlets = set()
             last_touch = tick-43
+            last_contact, shot_in_flight = None, False
             rotation.clear()
             drivers = [Adapter(weights, rng, home=home, foundation=foundation) for _ in slots]
             if mentor:
@@ -490,7 +492,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             verified = outcomes.verified
             shared = 0.
         else:
-            verified = Verified() if collect else None
+            verified = Verified() if collect or exam_interval else None
             bonuses = outcomes.step(frames, after, keys, tick, counts, original=credit, receive=receive,
                                     verified=verified)
             shared = 4.*(end.scores[side]-end.scores[1-side]) - _potential(first)
@@ -498,6 +500,15 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
                 shared += _potential(end)
             if finished:
                 shared += 1.25*((score[side] > score[1-side]) - (score[side] < score[1-side]))
+        if window or exam_interval:
+            # Confirmation may arrive after release, even on the frame a
+            # defender blocks the shot. Only the uninterrupted flight counts.
+            if any(f.touched for f in after):
+                last_contact, shot_in_flight = tick, False
+            if verified.shot is not None:
+                shot_in_flight = last_contact == verified.shot[1]
+            if shot_in_flight and end.scores[side]:
+                shot_goals += 1
         if mentor:
             witnessed = Verified()
             mentor_checks.step(frames, after, [None]*size, tick, mentor_counts, verified=witnessed)
@@ -584,4 +595,15 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         result.update(commands=issued_controls, events=events)
     if labels is not None:
         result["bootstrap"] = labels
-    yield chunk(True) if window else result
+    if window:
+        result = chunk(True)
+    if window or exam_interval:
+        # Use cumulative team counters, not the final training window's delta.
+        keys = ("openTouches", "shots", "saves", "pressureWins", "ownGoalTouches")
+        if direct:
+            keys += ("ourPossessions", "theirPossessions")
+        stats = {key: int(counts[key]) for key in keys}
+        stats.update(kickoffWins=int(kickoffs["wins"]), kickoffAttempts=int(kickoffs["games"]),
+                     trackedShots=stats["shots"], shotGoals=shot_goals)
+        result["finalStats"] = stats
+    yield result

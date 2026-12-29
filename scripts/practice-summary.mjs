@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { builds, runtimeReceipt } from "./practice-versions.mjs";
+import { historicWindows } from "./practice-trends.mjs";
 import { academyPractice, academySnapshot } from "./practice-academy.mjs";
 import { completedAcademy, matchPlaySnapshot, matchTraining, matchSnapshot } from "./practice-match.mjs";
 import { neuralDrills, neuralSkills } from "./practice-skills.mjs";
@@ -1026,8 +1027,12 @@ export function practiceReader(studyRoot, alive) {
             play = { ...play, controlMode: driver.controlMode, controlUpdates: driver.controlUpdates,
               foundationGeneration: driver.foundationGeneration, autonomous: driver.autonomous };
         }
-        return matchTraining(archive, read("match/status", matchSnapshot),
+        const training = matchTraining(archive, read("match/status", matchSnapshot),
           fs.existsSync(path.join(folder, "match", "paused")), alive, play);
+        const saved = historicWindows(read("match/performance-baselines", row => row),
+          training.match.freedom?.matchPlay);
+        if (saved) training.match.baselines = saved;
+        return training;
       }
       return archive;
     }

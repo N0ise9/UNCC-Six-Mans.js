@@ -2,6 +2,7 @@
 // replay contents, internal errors and filesystem paths off the local page.
 import { watchSkills } from "./practice-skills.mjs";
 import { drivingLevels } from "./practice-academy.mjs";
+import { projectTrends } from "./practice-trends.mjs";
 
 const skillIds = new Set(["driving", ...watchSkills]);
 const count = n => Number.isSafeInteger(n) && n >= 0;
@@ -169,6 +170,8 @@ function matchPractice(p, generation) {
       record.liveGames = row.liveGames.map(game => fullGame(game, true)).filter(Boolean);
     if (last && opponents[last.rival] && last.decisions <= row.fullDecisions) record.last = last;
     if (nexto && nexto.games === Math.min(20, opponents.Nexto)) record.nexto = nexto;
+    const trends = projectTrends(row, p.started, generation);
+    if (trends) record.trends = trends;
     result[key] = record;
   }
   const review = counts(p.review, ["pending", "found", "tried", "improved"]);
@@ -253,31 +256,88 @@ function retainedControls(row, generation, decisions) {
   return result;
 }
 
+function examRecord(row) {
+  const score = matchRecord(row);
+  if (!score || !Object.values(score).every(bounded)) return;
+  const extra = counts(row, ["openTouches", "shots", "saves"]);
+  if (Object.keys(extra).length === 3 && Object.values(extra).every(bounded)) Object.assign(score, extra);
+  return score;
+}
+
+function examResults(rows, item) {
+  if (!Array.isArray(rows) || rows.length !== item.completed) return;
+  const results = [];
+  for (const [i, row] of rows.entries()) {
+    // Mirror the frozen schedule. A missing or duplicate seat would skew a paired comparison.
+    const mode = 1 + Math.floor(i / (item.nexto ? 8 : 4)), side = Math.floor(i / 2) % 2;
+    const driver = i % 2 ? "challenger" : "incumbent";
+    const rival = item.nexto && i % 8 >= 4 ? "Nexto" : "protected";
+    const stats = examRecord(row?.stats);
+    if (row?.driver !== driver || row.mode !== mode || row.side !== side || row.rival !== rival ||
+        stats?.games !== 1 || stats.openTouches === undefined ||
+        Math.sign(stats.goalsFor - stats.goalsAgainst) !== stats.wins - stats.losses) return;
+    results.push({ driver, mode, side, rival, stats });
+  }
+  if (item.completed === item.total) {
+    for (const driver of ["incumbent", "challenger"]) {
+      const games = results.filter(r => r.driver === driver);
+      for (const [key, value] of Object.entries(item[driver]))
+        if (games.reduce((sum, r) => sum + r.stats[key], 0) !== value) return;
+    }
+  }
+  return results;
+}
+
+function examSummary(t, generation, champion) {
+  if (!t || !count(t.generation) || t.generation > generation ||
+      typeof t.autonomous !== "boolean" || typeof t.nexto !== "boolean" ||
+      t.total !== (t.nexto ? 24 : 12) || !count(t.completed) || t.completed > t.total) return;
+  const item = { generation: t.generation, autonomous: t.autonomous, nexto: t.nexto,
+    completed: t.completed, total: t.total };
+  if (champion !== undefined) {
+    const c = t.current;
+    if (t.completed >= t.total || t.generation <= champion) return;
+    if (mode(c?.mode) && ["Nexto", "protected"].includes(c.rival) &&
+        ["incumbent", "challenger"].includes(c.driver) && bounded(c.remaining) &&
+        c.remaining >= 0 && c.remaining <= 300)
+      item.current = { mode: c.mode, rival: c.rival, driver: c.driver, remaining: c.remaining };
+  } else {
+    const old = examRecord(t.incumbent), challenger = examRecord(t.challenger);
+    if (t.completed !== t.total || !count(t.previous) || t.previous >= t.generation ||
+        typeof t.promoted !== "boolean" || old?.games !== t.total/2 || challenger?.games !== old.games) return;
+    Object.assign(item, { previous: t.previous, promoted: t.promoted, incumbent: old, challenger });
+    if (count(t.finished) && t.finished >= t.generation && t.finished <= generation) item.finished = t.finished;
+  }
+  return item;
+}
+
 function lanComparison(p, generation) {
   if (p?.version !== 1 || !count(p.generation) || p.generation > generation ||
       !count(p.rounds) || !count(p.promotions) || p.promotions > p.rounds) return;
   const result = counts(p, ["generation", "rounds", "promotions"]);
   for (const key of ["trial", "last"]) {
-    const t = p[key];
-    if (!t || !count(t.generation) || t.generation > generation ||
-        typeof t.autonomous !== "boolean" || typeof t.nexto !== "boolean" ||
-        t.total !== (t.nexto ? 24 : 12) || !count(t.completed) || t.completed > t.total) continue;
-    const item = { generation: t.generation, autonomous: t.autonomous, nexto: t.nexto,
-      completed: t.completed, total: t.total };
-    if (key === "trial") {
-      const c = t.current;
-      if (t.completed >= t.total || t.generation <= p.generation) continue;
-      if (mode(c?.mode) && ["Nexto", "protected"].includes(c.rival) &&
-          ["incumbent", "challenger"].includes(c.driver) && bounded(c.remaining) &&
-          c.remaining >= 0 && c.remaining <= 300)
-        item.current = { mode: c.mode, rival: c.rival, driver: c.driver, remaining: c.remaining };
-    } else {
-      const old = matchRecord(t.incumbent), challenger = matchRecord(t.challenger);
-      if (t.completed !== t.total || !count(t.previous) || t.previous >= t.generation ||
-          typeof t.promoted !== "boolean" || old?.games !== t.total/2 || challenger?.games !== old.games) continue;
-      Object.assign(item, { previous: t.previous, promoted: t.promoted, incumbent: old, challenger });
+    const item = examSummary(p[key], generation, key === "trial" ? p.generation : undefined);
+    if (!item) continue;
+    const results = examResults(p[key].results, item);
+    result[key] = results ? { ...item, results } : item;
+  }
+  if (Array.isArray(p.history) && p.history.length <= Math.min(32, p.rounds)) {
+    const history = [];
+    for (const row of p.history) {
+      const item = examSummary(row, generation), prev = history.at(-1);
+      if (!item?.finished || (prev && (item.generation <= prev.finished ||
+          item.previous !== (prev.promoted ? prev.generation : prev.previous)))) return result;
+      history.push(item);
     }
-    result[key] = item;
+    const last = history.at(-1);
+    if (last) {
+      // Both are projections with a fixed field order. Reject a stale or
+      // conflicting verdict rather than showing it beside the latest one.
+      const latest = examSummary(p.last, generation);
+      if (JSON.stringify(last) !== JSON.stringify(latest) ||
+          (last.promoted ? last.generation : last.previous) !== p.generation) return result;
+    }
+    result.history = history;
   }
   return result;
 }
