@@ -176,9 +176,15 @@ class Review(TestCase):
         self.assertEqual(t.s["planned"], 24)
         t.s.update(trained=444, waves=60)
         t.test["scores"] = dict.fromkeys(range(24), (0, 1))
-        t.test["done"] = True
+        t.test.update(done=True, activeSeconds=137.75)
         with patch.object(t, "promote") as promote:
             t.confirmation()
+            row, = t.s["championHistory"]
+            self.assertEqual((row["candidateUpdate"], row["championUpdate"], row["phase"]), (584, 91, "screen"))
+            self.assertEqual(row["activeSeconds"], 137)
+            self.assertFalse(row["promote"])
+            self.assertEqual(row["headToHead"]["losses"], 24)
+            self.assertEqual(row["reason"], t.s["lastDecision"])
             self.assertEqual(t.s["planned"], 12)
             self.assertEqual(t.s["stage"], "assessment")
             self.assertEqual(t.trial["candidate"]["update"], 584)
@@ -188,6 +194,7 @@ class Review(TestCase):
             t.assess()
             promote.assert_not_called()
         self.assertEqual(t.s["nexto"]["wins"], 12)
+        self.assertEqual(t.s["championHistory"], [row])
         self.assertEqual(t.rows["large"]["match"]["losses"], 24)
         self.assertEqual(t.s["champion"], 91)
         self.assertEqual(t.s["stage"], "practice")
@@ -206,8 +213,13 @@ class Review(TestCase):
             self.assertEqual(t.s["champion"], 584)
             self.assertEqual(t.s["challengedChampion"], 91)
             decision = t.s["lastDecision"]
+            history = t.s.pop("championHistory")
             t.trial["scores"] = dict.fromkeys(range(7), (0, 12))
             t.restore_review()
+            self.assertEqual(t.s["championHistory"], history)
+            row, = history
+            self.assertTrue(row["promote"])
+            self.assertEqual((row["championUpdate"], row["headToHead"]["wins"]), (91, 72))
             self.assertEqual(t.s["nexto"]["losses"], 7)
             t.trial.update(scores=dict.fromkeys(range(12), (0, 12)), done=True)
             t.assess()
@@ -260,9 +272,28 @@ class Review(TestCase):
         with patch.object(t, "promote"):
             t.confirmation()
         self.assertTrue(t.trial["done"])
+        self.assertNotIn("activeSeconds", t.s["championHistory"][0])
         t.assess()
         self.assertEqual(t.s["nexto"]["wins"], 12)
         self.assertEqual(t.s["trained"], 455)
+
+    def test_history_is_five_completed_checks_and_excludes_mixed_timers_and_private_details(self):
+        exam = training.league_exam
+        ledger = []
+        for update in range(100, 106):
+            state = exam.begin(dict(update=update), self.t.champion, seed=41)
+            state.update(scores=dict.fromkeys(range(exam.TOTAL), (0, 1)), done=True, activeSeconds=982)
+            report = exam.summary(state)
+            report["headToHead"]["private"] = "omit"
+            ledger.extend([dict(confirmation=report), dict(benchmark=report)])
+        for extra in (dict(completed=71), dict(promote=None), dict(kind="nexto"),
+                      dict(headToHead=dict(report["headToHead"], draws=2))):
+            ledger.append(dict(confirmation=dict(report, candidateUpdate=106, **extra)))
+        rows = training.champion_history(ledger)
+        self.assertEqual([row["candidateUpdate"] for row in rows], [105, 104, 103, 102, 101])
+        for row in rows:
+            self.assertEqual(set(row), {"candidateUpdate", "championUpdate", "phase", "headToHead", "reason", "promote"})
+            self.assertEqual(row["headToHead"], dict(games=24, wins=0, draws=0, losses=24, goalsFor=0, goalsAgainst=24))
 
     def test_rejects_missing_reinforcement_and_validation(self):
         t = self.t

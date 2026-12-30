@@ -506,12 +506,18 @@ async function verify(firstVisit, skills) {
       ()=>nexto()&&contest.innerText.includes("15 / 24 games"),"Missing champion-only progress");
     check(contest.innerText.includes("G700 vs G293") && contest.innerText.includes("12 wins") &&
       !contest.innerText.includes("Champion retained") && !byId("leagueSearchDecision").textContent &&
+      !visible("leagueChampionHistory") &&
       !nexto().querySelector(".track") && nexto().innerText.includes("Follows the champion check") &&
       byId("leagueDesignScope").textContent.includes("Only games against the champion decide promotion"),
       "Champion screen attributed an earlier decision or future benchmark to the candidate");
     s.designs[0].match=combined(16,8);
+    const decision={candidateUpdate:700,championUpdate:293,phase:"confirmation",promote:true,
+      headToHead:result(48,24),activeSeconds:384,reason:"Promoted."};
+    const championHistory=[decision,...[608,576,544,512].map(candidateUpdate=>({
+      candidateUpdate,championUpdate:293,phase:"screen",promote:false,headToHead:result(10,14),
+      reason:"Champion retained. No head-to-head lead worth confirming."}))];
     await publish({stage:"assessment",champion:700,games:6,planned:12,nexto:combined(0,2),
-        lastDecision:"Promoted."},
+        lastDecision:"Promoted.",championHistory},
       ()=>byId("competitiveState").textContent==="Benchmarking against Nexto","Nexto benchmark did not start");
     check(contest.innerText.includes("G700 vs G293") && contest.innerText.includes("Promoted.") &&
       contest.innerText.includes("48 wins") && nexto().innerText.includes("6 losses") &&
@@ -520,12 +526,25 @@ async function verify(firstVisit, skills) {
       matches.textContent.includes("Champion G293") && matches.textContent.includes("48–0–24") &&
       matches.textContent.includes("Nexto benchmark") && matches.textContent.includes("0–0–6"),
       "Nexto changed the promotion decision or overwrote the original champion");
+    const history=byId("leagueChampionDecisions"), rows=history.children;
+    check(visible("leagueChampionHistory") && contest.contains(history) && rows.length===5 &&
+      rows[0].innerText.includes("Update 700") && rows[0].innerText.includes("Promoted over 293") &&
+      rows[0].innerText.includes("Active time 6m 24s") && rows[0].innerText.includes("48–0–24 W–D–L vs champion · Both rounds") &&
+      rows[4].innerText.includes("Update 512") && rows[4].innerText.includes("Retained 293") &&
+      rows[4].innerText.includes("10–0–14 W–D–L vs champion · Initial round") &&
+      rows[4].innerText.includes("No head-to-head lead") && !rows[4].innerText.includes("Active time") &&
+      !history.innerText.includes("Nexto") && !byId("leagueTechnical").open, "Champion history lost timing or used a separate benchmark");
     if (window.parent !== window) {
-      for (const width of [2560,1100,760,360]) {
+      for (const width of [2560,1800,1440,1100,760,360]) {
         window.parent.postMessage({width},"*");
         await until(()=>innerWidth===width,"Unable to resize the independent benchmark");
         const score=contest.querySelector(".checkScore").getBoundingClientRect();
         const bench=nexto().getBoundingClientRect(), driving=byId("leagueDrivingSignals").getBoundingClientRect();
+        const recent=history.getBoundingClientRect();
+        check(recent.width>0 && recent.right<=innerWidth && history.scrollWidth<=history.clientWidth+1 &&
+          (width>=1800 ? bench.right<recent.left && recent.right<driving.left :
+            width>=1100 ? recent.top>Math.max(bench.bottom,driving.bottom) :
+            recent.top>bench.bottom && recent.bottom<driving.top), "Champion history overlaps another card at "+width);
         check(score.bottom<bench.top && bench.right<=innerWidth &&
           (width>=1100?bench.right<driving.left:bench.bottom<driving.top),
           "Independent Nexto score overlaps other checks at "+width);
@@ -536,7 +555,7 @@ async function verify(firstVisit, skills) {
     await publish({stage:"practice",parallel:false,games:0,planned:0,nexto:combined(0,4)},
       ()=>nexto()?.innerText.includes("12 losses"),"Lost a completed benchmark");
     check(!contest.querySelector(".track") && contest.innerText.includes("48 wins") &&
-      contest.innerText.includes("Promoted.") && !byId("leagueTechnical").open,
+      contest.innerText.includes("Promoted.") && rows.length===5 && !byId("leagueTechnical").open,
       "Completed benchmark hid the champion record or kept a live progress bar");
     await publish({nexto:combined(0,2),nextoUnavailable:true},
       ()=>nexto()?.innerText.includes("6 / 12 games saved"),"Partial benchmark claimed a complete result");
@@ -545,6 +564,8 @@ async function verify(firstVisit, skills) {
       "Missing benchmark still marked pending");
     check(!nexto().innerText.includes("Waiting") && !nexto().innerText.includes("12 losses") &&
       contest.innerText.includes("Promoted."),"Unavailable benchmark showed a stale score or blocked promotion");
+    await publish({championHistory:undefined},()=>!visible("leagueChampionHistory")&&!rows.length,
+      "An older snapshot kept another learner's history");
   }
   async function learningInsights() {
     const ids = ["leagueTiming","leagueAnticipation","leagueAerial","leagueLearningOverview"];

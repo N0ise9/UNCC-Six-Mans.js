@@ -157,6 +157,31 @@ test("large network keeps mirrored games apart from confirmation while GPU pract
   assert.equal(project(), undefined);
 });
 
+test("the current learner exposes only its latest completed champion decisions", () => {
+  const row = { candidateUpdate:600, championUpdate:420, promote:false, phase:"screen",
+    headToHead:{ games:24, wins:8, losses:15, draws:1, goalsFor:20, goalsAgainst:41 },
+    activeSeconds:231, reason:"Champion retained." };
+  const promoted = { ...row, candidateUpdate:720, phase:"confirmation", promote:true,
+    headToHead:{ games:72, wins:47, draws:0, losses:25, goalsFor:92, goalsAgainst:70 },
+    reason:"Promoted." };
+  const architecture = { version:1, large:true, independentNexto:true, cycle:1, rung:1, rungs:1,
+    trained:120, validation:5, index:125, total:290, skipped:0, waves:5, target:1024, champion:720,
+    stage:"confirmation", games:3, planned:24, challengedChampion:720, candidate:900, offset:800,
+    designs:[{ name:"large", active:true, params:100, updates:32, examples:25000, simSteps:490 }] };
+  const history = championHistory => competitiveSnapshot({ ...leagueReport(),
+    architecture:{ ...architecture, championHistory } }).metrics.architecture.championHistory;
+  assert.deepEqual(history([{ ...row, private:"private", headToHead:{ ...row.headToHead, seed:81 } },
+    { ...promoted, candidateNexto:{ private:"private" } }, row]), [promoted, row]);
+  assert.equal(history([null, { ...row, promote:null }, { ...row, candidateUpdate:900 },
+    { ...row, candidateUpdate:921 }, { ...promoted, phase:"benchmark" }]), undefined);
+  assert.equal(history([{ ...row, phase:"confirmation" },{ ...row, promote:true },
+    { ...row, headToHead:{ ...row.headToHead, wins:9 } }]), undefined);
+  const [clean] = history([{ ...row, reason:"private/file", activeSeconds:-1 }]);
+  assert.equal(clean.reason, undefined);
+  assert.equal(clean.activeSeconds, undefined);
+  assert.equal(history(Array.from({length:7},(_,i)=>({ ...row, candidateUpdate:600-i }))).length, 5);
+});
+
 test("large champion qualification and the independent Nexto benchmark keep separate scores", () => {
   function games(counts, win = true) {
     const game = n => ({ games:n, wins:win ? n : 0, draws:0, losses:win ? 0 : n,

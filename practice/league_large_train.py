@@ -26,6 +26,46 @@ ENABLED = "large.enabled"
 FIRST, BLOCK = 384, 1024
 
 
+def champion_history(ledger):
+    """Recent final decisions, including direct results from older mixed exams."""
+    split = {item["candidate"] for item in ledger if "retiredMixed" in item}
+    rows = []
+    for item in reversed(ledger):
+        result = item.get("confirmation")
+        if not isinstance(result, dict):
+            continue
+        kind, phase = result.get("kind", "legacy"), result.get("phase")
+        if kind not in ("champion", "legacy") or phase not in ("screen", "confirmation"):
+            continue
+        direct = kind == "champion"
+        games = league_exam.CHAMPION_TOTAL if phase == "screen" else league_exam.CHAMPION_CONFIRMED
+        total = games if direct else (league_exam.TOTAL if phase == "screen" else league_exam.CONFIRMED)
+        update, champion = result.get("candidateUpdate"), result.get("championUpdate")
+        promote, reason = result.get("promote"), result.get("reason")
+        score = result.get("headToHead")
+        if (type(update) is not int or type(champion) is not int or not 0 <= champion < update
+                or rows and update >= rows[-1]["candidateUpdate"]
+                or result.get("completed") != total or result.get("total") != total
+                or type(promote) is not bool or promote and phase == "screen"
+                or not isinstance(reason, str) or not reason or not isinstance(score, dict)):
+            continue
+        counts = {k: score.get(k) for k in ("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst")}
+        if (any(type(v) is not int or v < 0 for v in counts.values()) or counts["games"] != games
+                or counts["wins"]+counts["draws"]+counts["losses"] != games):
+            continue
+        row = dict(candidateUpdate=update, championUpdate=champion, promote=promote,
+                   phase=phase, reason=reason, headToHead=counts)
+        # A mixed exam timed both opponents together. When a legacy check
+        # resumed under the split schedule, only the remaining games were timed.
+        seconds = result.get("activeSeconds")
+        if direct and update not in split and type(seconds) is int and seconds >= 0:
+            row["activeSeconds"] = seconds
+        rows.append(row)
+        if len(rows) == 5:
+            break
+    return rows
+
+
 def planning_state():
     counts = dict.fromkeys(("replay", "regulation", "alternatives", "targeted", "unavailable",
                             "groups", "diverged", "opportunities", "attempts", "completed",
@@ -272,6 +312,7 @@ class LargeTraining(Search):
                 last = next((r["confirmation"] for r in reversed(self.ledger) if "confirmation" in r), None)
                 if last and last["candidateUpdate"] == s.get("candidate"):
                     s["challengedChampion"] = last["championUpdate"]
+        s["championHistory"] = champion_history(self.ledger)
         review = self.test if self.test is not None else self.trial
         if review is not None:
             if (review.get("kind") != ("champion" if self.test is not None else "nexto")
@@ -307,6 +348,7 @@ class LargeTraining(Search):
         if not test["done"]:
             return
         self.remember(dict(cycle=s["cycle"], confirmation=result, overlap=s["waves"]))
+        s["championHistory"] = champion_history(self.ledger)
         if result["promote"]:
             self.champion = test["candidate"]
             s["champion"] = self.champion["update"]

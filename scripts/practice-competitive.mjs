@@ -380,6 +380,26 @@ function designMatch(row) {
   return { ...combined, byMode };
 }
 
+function championDecisions(rows, learner, activeCandidate) {
+  if (!Array.isArray(rows) || !count(learner)) return [];
+  const decisions = [];
+  for (const row of rows.slice(0, 5)) {
+    if (!record(row)) continue;
+    const { candidateUpdate, championUpdate, promote, phase, reason, activeSeconds } = row;
+    const headToHead = result(row.headToHead);
+    if (!count(candidateUpdate) || !count(championUpdate) || championUpdate >= candidateUpdate ||
+        candidateUpdate > learner || candidateUpdate === activeCandidate ||
+        decisions.some(d => d.candidateUpdate === candidateUpdate) || typeof promote !== "boolean" ||
+        !headToHead || !(phase === "screen" && headToHead.games === 24 && !promote ||
+                          phase === "confirmation" && headToHead.games === 72)) continue;
+    const decision = { candidateUpdate, championUpdate, promote, phase, headToHead };
+    if (label(reason)) decision.reason = reason;
+    if (points(activeSeconds)) decision.activeSeconds = activeSeconds;
+    decisions.push(decision);
+  }
+  return decisions.sort((a, b) => b.candidateUpdate - a.candidateUpdate);
+}
+
 function independentMatches(row, output) {
   const {stage, games, planned, candidate, champion} = output;
   const qualifying = stage === "confirmation", benchmark = stage === "assessment";
@@ -606,6 +626,9 @@ function architectureSearch(row) {
   }
   if (large) {
     if (output.designs.length !== 1) return;
+    const history = championDecisions(row.championHistory, output.learner,
+      output.stage === "confirmation" ? output.candidate : undefined);
+    if (history.length) output.championHistory = history;
     if (row.independentNexto === true) independentMatches(row, output);
     if (count(row.actorParams) && row.actorParams > 0 && row.actorParams <= output.designs[0].params)
       output.actorParams = row.actorParams;

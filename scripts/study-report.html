@@ -771,6 +771,22 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueReport #leaguePanels article{padding:clamp(15px,1.5vw,30px)}
 #leaguePanels h2{font-size:clamp(18px,1.4vw,22px)}
 #leaguePanels .row{min-height:34px}
+#leagueContest{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}
+#leagueChampionHistory h2{margin-bottom:10px}
+#leagueChampionHistory ol{margin:0}
+#leagueChampionHistory li{padding:9px 0;gap:3px 14px}
+#leagueChampionHistory li:last-child{padding-bottom:0}
+#leagueChampionHistory li>p{flex-basis:100%;font-size:13px}
+#leagueSearch #leagueChampionHistory li>p{margin:0}
+@media(min-width:1800px){
+  #leaguePanels:has(#leagueChampionHistory:not([hidden])){grid-template-columns:minmax(0,2.35fr) minmax(0,1fr)}
+  #leagueContest:has(#leagueChampionHistory:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)}
+}
+@media(min-width:1100px) and (max-width:1799px){
+  #leagueContest:has(#leagueChampionHistory:not([hidden])){display:contents}
+  #leagueChampionHistory{grid-column:1/-1;grid-row:2}
+  #leagueChampionHistory li>p{flex-basis:340px;text-align:right}
+}
 #leagueOpenProgress{font-size:13px;padding:5px 10px;min-height:32px}
 #leagueContest .checkScore{display:flex;gap:5px 18px;flex-wrap:wrap;align-items:baseline;margin-top:12px;font-size:clamp(17px,1.45vw,25px);font-weight:600}
 #leagueContest .checkScore small{margin-left:auto;font-weight:400}
@@ -952,11 +968,11 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueReport :is(td,th):last-child{padding-right:0}
 #leagueReport .track{height:7px;background:#283747;border-radius:6px;overflow:hidden;margin:9px 0}
 #leagueReport .track i{display:block;height:100%;background:var(--mint)}
-#leagueHistory{list-style:none;padding:0;margin-bottom:0}
-#leagueHistory li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;border-top:1px solid var(--line);padding:11px 0}
-#leagueHistory li:last-child{padding-bottom:0}
-#leagueHistory li>p{flex:1 1 280px}
-#leagueHistory li>strong{font-size:14px}
+.championHistory{list-style:none;padding:0;margin-bottom:0}
+.championHistory li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;border-top:1px solid var(--line);padding:11px 0}
+.championHistory li:last-child{padding-bottom:0}
+.championHistory li>p{flex:1 1 280px}
+.championHistory li>strong{font-size:14px}
 @media(max-width:1080px){
   .leagueSplit{grid-template-columns:minmax(0,1fr)}
   #leagueSignalTable td small{display:block;margin-left:0}
@@ -1587,7 +1603,13 @@ header>.right{max-width:490px}
           <div id="leagueOverview" hidden>
             <dl id="leaguePace"></dl>
             <div id="leaguePanels">
-              <article id="leagueContest"></article>
+              <div id="leagueContest" role="group" aria-label="Champion checks">
+                <article id="leagueCurrentCheck"></article>
+                <article id="leagueChampionHistory" aria-labelledby="leagueChampionHistoryTitle" hidden>
+                  <h2 id="leagueChampionHistoryTitle">Champion history</h2>
+                  <ol class="championHistory" id="leagueChampionDecisions"></ol>
+                </article>
+              </div>
               <article id="leagueDrivingSignals">
                 <div class="row"><h2>Driving progress</h2><button type="button" id="leagueOpenProgress">All skills →</button></div>
                 <div id="leagueDrivingRows"></div>
@@ -1833,7 +1855,7 @@ header>.right{max-width:490px}
             <p>The second round adds 48 direct games from fresh mirrored starts. Norm needs at least four more wins than losses in this round and a positive goal difference both here and overall. The advantage must hold across at least six decisive mirrored pairs with a one-sided sign test of 10% or less.</p>
             <p>A mode blocks promotion if losses exceed wins by at least two games in the first round and four in the second.</p>
           </details>
-          <ol id="leagueHistory" aria-label="Recent champion decisions"></ol>
+          <ol class="championHistory" id="leagueHistory" aria-label="Recent champion decisions"></ol>
         </section>
       </div>
     </div>
@@ -7545,12 +7567,15 @@ header>.right{max-width:490px}
     }
     const recent=(c.examHistory??[]).slice().reverse();
     if(latest&&recent[0]?.candidateUpdate!==latest.candidateUpdate)recent.unshift(latest);
+    championHistory(history,recent,leagueMode);
+  }
+  function championHistory(history,recent,mode){
     for(const row of recent.slice(0,5)){
       if(typeof row.promote!=='boolean')continue;
       const li=el('li');
       li.append(el('strong','Update '+fmt(row.candidateUpdate)),
-        el('small',(row.promote?'Promoted':'Retained '+fmt(row.championUpdate))+checkTime(row),row.promote?'mint':'sub'));
-      const score=leagueMode?row.modes?.[leagueMode]?.headToHead:row.headToHead;
+        el('small',(row.promote?'Promoted over ':'Retained ')+fmt(row.championUpdate)+checkTime(row),row.promote?'mint':'sub'));
+      const score=mode?row.modes?.[mode]?.headToHead:row.headToHead;
       if(score?.games)li.append(el('small',leagueRecord(score)+' W–D–L vs champion'+
         (row.phase==='confirmation'?' · Both rounds':row.phase==='screen'?' · Initial round':'')));
       if(row.reason)li.append(el('p',row.reason));
@@ -7900,7 +7925,10 @@ header>.right{max-width:490px}
     return score;
   }
   function overviewContest(s){
-    const panel=list('leagueContest'),legacyCheck=!s.independentNexto&&s.stage==='assessment';
+    const panel=list('leagueCurrentCheck'),legacyCheck=!s.independentNexto&&s.stage==='assessment';
+    const history=list('leagueChampionDecisions');
+    championHistory(history,s.championHistory??[]);
+    $('leagueChampionHistory').hidden=history.hidden;
     const checking=s.stage==='confirmation',active=legacyCheck||checking;
     // In older snapshots the assessment came first, with the previous candidate's champion result.
     const match=legacyCheck?s.comparison:s.designs[0].match;
