@@ -36,6 +36,7 @@ function fixture() {
   window.calls = [];
   window.traces = { training: null, lan: null };
   window.fetch = async (url, options) => {
+    if (new URL(url).pathname === "/resources") return { ok:true, json:async () => ({ sampledAt:Date.now() }) };
     const source = new URL(url).pathname.split("/").pop();
     window.calls.push({ url, options, endpoint: window.endpoint });
     if (window.offline) throw Error("Offline fixture");

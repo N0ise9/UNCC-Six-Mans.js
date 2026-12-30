@@ -10,7 +10,7 @@
 *{box-sizing:border-box}
 :root{--base:#0a1017;--panel:#121d28;--line:#2a394a;--text:#edf4fb;--muted:#acbecf;--mint:#7be8c1;--blue:#83c8ff;--amber:#ffbb76;--violet:#c8b0ff}
 body{margin:0;min-height:100vh;background:radial-gradient(ellipse 58rem 31rem at 74% -13rem,#19443d,transparent),var(--base);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
-main{width:min(95%,1320px);margin:auto;padding:26px 0 50px}
+main{width:calc(100% - 2 * clamp(16px,2.2vw,84px));margin:auto;padding:clamp(18px,1.6vw,34px) 0 50px}
 header,.row,.inline,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,.row{justify-content:space-between}
 header>div:first-child{flex:1 1 445px}
@@ -712,6 +712,23 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueLearning dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px;margin:0}
 #leagueLearning dd{font-size:17px;font-weight:650;overflow-wrap:anywhere}
 #leagueLearning p{margin:6px 0 0}
+#leagueReplay{margin-top:14px;border-top:1px solid var(--line);padding-top:14px}
+#leagueReplay .leagueTable{font-variant-numeric:tabular-nums}
+#leagueReplay h3{font-size:16px}
+#leagueReplay p{margin:7px 0}
+#leagueReplay .replayMix{margin:17px 0 20px}
+.replayMix dl{margin-top:8px;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:9px 16px;align-items:center}
+.replayMix dt{letter-spacing:0;text-transform:none;font-size:14px;font-weight:500;color:var(--text)}
+.replayMix dd{display:grid;grid-template-columns:minmax(0,1fr) 6em 4.3em;align-items:center;text-align:right;font-size:14px;font-weight:600}
+.replayMix .ticks{height:6px;margin:0}
+.replayMix .ticks i{height:100%;background:var(--blue)}
+.replayMix:last-of-type .ticks i{background:var(--violet)}
+.leagueMeta small+small{border-left:1px solid #456078;padding-left:12px}
+@media(max-width:580px){
+  .leagueMeta small+small{border:0;padding:0}
+  .replayMix dd{font-size:13px;grid-template-columns:minmax(0,1fr) 5.5em 4em}
+  .replayMix dt{font-size:13px}
+}
 #leagueRewards summary small{display:inline-block;color:var(--muted);font-weight:500;margin-left:10px}
 #leagueRewards .leagueTable{max-height:min(55vh,510px);margin-top:10px;overscroll-behavior:contain}
 #leagueReport #leagueRewards thead th{position:sticky;top:0;background:var(--panel);z-index:1}
@@ -1040,6 +1057,81 @@ footer{margin:20px 3px;max-width:1030px}
   #brainButtons div{flex-direction:column;padding:6px 1px}
   .brainLegend{gap:3px 8px}
 }
+/* Keep the system meters in the shared heading, including on LAN and Brain. */
+header{display:grid;grid-template-columns:minmax(0,1fr) auto clamp(585px,32vw,800px);gap:12px clamp(18px,2vw,42px)}
+header>div:first-child{min-width:0;overflow-wrap:anywhere}
+header>.right{max-width:490px}
+#systemUsage{display:grid;grid-template-columns:1fr 1fr 1.65fr 1.65fr;gap:0;background:#0e1b25;border:1px solid #2b414f;border-radius:13px;padding:13px 0}
+#systemUsage>div{min-width:0;padding-inline:clamp(13px,.84vw,22px);--ink:var(--mint)}
+#systemUsage>div:nth-child(even){--ink:var(--blue)}
+#systemUsage>div+div{border-left:1px solid var(--line)}
+#systemUsage dd{font-size:clamp(17px,.92vw,22px);font-weight:650;letter-spacing:-.015em;line-height:1.35;margin:3px 0 7px}
+#systemUsage dd small{font-size:.7em;letter-spacing:0;font-weight:500;white-space:nowrap}
+#systemUsage .ticks{height:4px;margin:0;background:#2b3e4c}
+#systemUsage i{height:100%;width:0;background:var(--ink)}
+#systemUsage [data-missing] dd{color:var(--muted)}
+@media(prefers-reduced-motion:no-preference){#systemUsage i{transition:width .35s ease}}
+@media(max-width:1599px){
+  header{grid-template-columns:minmax(0,1fr) minmax(530px,46%)}
+  #systemUsage{grid-column:2;grid-row:1}
+  header>.right{grid-column:1/-1;display:flex;align-items:center;gap:4px 14px;flex-wrap:wrap;max-width:none;text-align:left}
+  header>.right .inline{margin-right:auto;justify-content:flex-start}
+  #systemUsage>div{padding-inline:12px}
+}
+@media(max-width:960px){
+  header{grid-template-columns:minmax(0,1fr)}
+  #systemUsage{grid-column:1;grid-row:2}
+}
+@media(max-width:560px){
+  #systemUsage{grid-template-columns:1fr 1fr;row-gap:13px}
+  #systemUsage>div:nth-child(3){border-left:0}
+  #systemUsage dd{font-size:16px;margin:1px 0 5px}
+}
+/* Let the upper pair of cards share a row when both tables fit. */
+@media(min-width:1440px){
+  #leagueReport{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:clamp(14px,1vw,24px);margin-top:16px}
+  #leagueReport>section{margin-top:0}
+  #leagueBenchmarks{grid-column:1/-1;grid-row:2}
+  #leagueExams{grid-column:2;grid-row:1}
+  #leagueTraining{grid-column:1;grid-row:1}
+  #leagueStrength svg{height:clamp(140px,8vw,200px)}
+  #leagueStrength .leagueSplit{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);column-gap:clamp(24px,3vw,80px)}
+  #leagueHistory li{padding-block:9px}
+  #leagueHistory li>p{flex-basis:100%}
+  #leagueReplay{column-gap:clamp(16px,1.5vw,35px);grid-template-columns:minmax(0,1fr) minmax(0,1.12fr)}
+  #leagueReplay>div+div{padding-left:clamp(15px,1.5vw,35px);border-left:1px solid var(--line)}
+  #leagueReport .metrics{gap:clamp(9px,.7vw,18px)}
+  #leagueReport .metrics>div{padding:clamp(11px,.8vw,20px)}
+  #leagueReport .metrics small{display:block}
+  #watch{grid-template-columns:minmax(290px,20%) minmax(0,1fr)}
+  #watchStage{display:grid;grid-template-columns:minmax(305px,30%) minmax(0,1fr);gap:16px;align-items:start}
+  #watchPreviewBox{margin-top:0}
+  #watchField{max-height:63vh}
+  #lanSides article{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+  #lanSides :is(h3,p){grid-column:1/-1}
+  #lanSides label{min-width:0}
+}
+@media(min-width:1850px){
+  #leagueReport>section{padding:clamp(21px,1.15vw,30px)}
+  #leagueReport h2{font-size:22px}
+  #leagueReport h3{font-size:17px}
+  #leagueReport :is(p,small,td,tbody th){font-size:14px}
+  #leagueReport thead th{font-size:13px}
+  #leagueReplay p{margin-block:10px}
+  #leagueHistory li{padding-block:12px}
+  #overview,#readiness{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:20px;align-items:start}
+  #overview :is(#totals,#coverage,#learning,.grid),#readiness>section:first-child,#readiness>section:last-child{grid-column:1/-1}
+  #academy{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1fr);gap:20px;grid-auto-flow:row dense}
+  #academy #driveProgress{grid-column:1}
+  #academy :is(#driveReplay,#mechanicReplay){grid-column:2;grid-row:span 2}
+  #academy #driveQuality,#academy.mechanic #driveQuality{grid-column:3;grid-row:span 2}
+  #academy #driveCompute,#academy.mechanic #driveCompute{grid-column:1/-1}
+  #academy.mechanic #driveCompute dl{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .brainGrid,.brainAside{gap:22px}
+  #brainPanel h2{font-size:21px}
+  #brainAxes>div{min-height:32px;font-size:15px}
+  .brainRead b,.brainEstimates b{font-size:23px}
+}
 </style>
 </head>
 <body>
@@ -1069,6 +1161,12 @@ footer{margin:20px 3px;max-width:1030px}
     <small id="updated"></small>
     <small id="checked"></small>
   </div>
+  <dl id="systemUsage" aria-label="Live resource usage on this PC">
+    <div><dt>CPU</dt><dd id="systemCpu">—</dd><span class="ticks" aria-hidden="true"><i></i></span></div>
+    <div><dt>GPU</dt><dd id="systemGpu">—</dd><span class="ticks" aria-hidden="true"><i></i></span></div>
+    <div><dt>RAM</dt><dd id="systemRam">—</dd><span class="ticks" aria-hidden="true"><i></i></span></div>
+    <div><dt>GPU VRAM</dt><dd id="systemVram">—</dd><span class="ticks" aria-hidden="true"><i></i></span></div>
+  </dl>
 </header>
 <noscript>Enable JavaScript to open this local report.</noscript>
 <p id="notice" role="status" hidden></p>
@@ -1219,10 +1317,11 @@ footer{margin:20px 3px;max-width:1030px}
         </div>
       </section>
       <div id="leagueReport" hidden>
-        <section class="block">
-          <div class="row"><h2>Full matches on the GPU</h2><span id="leagueDevice" class="tag"></span></div>
+        <section class="block" id="leagueTraining">
+          <div class="row"><h2 id="leagueTrainingTitle">Full matches on the GPU</h2><span id="leagueDevice" class="tag"></span></div>
           <dl class="metrics" id="leagueMetrics"></dl>
           <div id="leagueMeta" class="inline leagueMeta"></div>
+          <div id="leagueReplay" class="leagueSplit" hidden></div>
           <div id="leagueLearning" hidden>
             <div id="leagueLearningSummary"></div>
             <details id="leagueRewards" hidden>
@@ -1236,7 +1335,7 @@ footer{margin:20px 3px;max-width:1030px}
             </details>
           </div>
         </section>
-        <section class="block">
+        <section class="block" id="leagueBenchmarks">
           <div class="row">
             <h2 id="leagueResultsTitle">Practice results</h2>
             <div id="leagueModes" role="group" aria-label="League results by mode">
@@ -1277,6 +1376,7 @@ footer{margin:20px 3px;max-width:1030px}
             <div id="leagueSkillTable" class="leagueTable"></div>
             <p>Rates for shots and goals are per five minutes. Fewer goals conceded is better. Norm can practice against the full driver behind a record, even if that candidate never became champion.</p>
           </details>
+          <div id="leaguePracticeData">
           <h2 id="leaguePracticeTitle" hidden>Practice results</h2>
           <p id="leagueGuide"></p>
           <div id="leagueBreakdown"></div>
@@ -1350,8 +1450,9 @@ footer{margin:20px 3px;max-width:1030px}
               </div>
             </details>
           </div>
+          </div>
         </section>
-        <section class="block">
+        <section class="block" id="leagueExams">
           <div class="row"><h2>Champion checks</h2><b id="leagueCheckStatus" class="blue"></b></div>
           <p id="leagueCheckHelp"></p>
           <div id="leagueCheck"></div>
@@ -5182,11 +5283,11 @@ footer{margin:20px 3px;max-width:1030px}
   }
   // A restarted watcher gets a new port and token. Read them for each local
   // request and never follow a redirect with the local credential.
-  function trainingEndpoint(){
+  function trainingEndpoint(purpose='check'){
     return new Promise((resolve,reject)=>{
       const file=document.createElement('script');
       window.NORM_TRAINING=null;
-      file.src='training-controls.js?check='+Date.now();
+      file.src='training-controls.js?'+purpose+'='+Date.now();
       file.onload=file.onerror=()=>{
         file.remove();
         const endpoint=window.NORM_TRAINING;
@@ -5205,6 +5306,53 @@ footer{margin:20px 3px;max-width:1030px}
       method:'POST',headers:{'X-Norm-Token':token},credentials:'omit',redirect:'error',
       referrerPolicy:'no-referrer',signal:AbortSignal.timeout(timeout)
     });
+  }
+  // Host readings belong to the PC, independent of the selected driver,
+  // trainer pause state, or refresh schedule for the study report.
+  function monitorResources(){
+    const usage=$('systemUsage');
+    let timer,endpoint,busy=false;
+    function meter(id,percent,value,total){
+      const dd=$(id),box=dd.parentElement;
+      const ready=number(percent)&&percent>=0&&percent<=100;
+      box.toggleAttribute('data-missing',!ready);
+      dd.textContent=ready?value:'—';
+      if(ready&&total)dd.append(el('small',' / '+total+' GiB'));
+      box.querySelector('i').style.width=(ready?percent:0)+'%';
+    }
+    function memory(id,used,total){
+      const valid=number(used)&&number(total)&&total>0&&used>=0&&used<=total;
+      meter(id,valid?100*used/total:null,valid?fmt(used/2**30,1):null,valid?fmt(total/2**30,1):null);
+    }
+    function show(row){
+      const age=Date.now()-row?.sampledAt;
+      if(!number(row?.sampledAt)||age>8000||age< -1000)row=null;
+      usage.title=row?'System usage · '+new Date(row.sampledAt).toLocaleTimeString()+
+        ' · Memory shows used / total':'Live readings unavailable. Start the local study watcher to reconnect.';
+      meter('systemCpu',row?.cpuPercent,num(row?.cpuPercent,'%',1));
+      meter('systemGpu',row?.gpuPercent,num(row?.gpuPercent,'%',1));
+      memory('systemRam',row?.ramUsedBytes,row?.ramTotalBytes);
+      memory('systemVram',row?.vramUsedBytes,row?.vramTotalBytes);
+    }
+    async function poll(){
+      clearTimeout(timer);
+      if(document.hidden||busy||location.protocol!=='file:')return;
+      busy=true;
+      try{
+        endpoint??=await trainingEndpoint('resources');
+        const response=await localPost('resources',3500,endpoint);
+        if(!response.ok)throw Error();
+        show(await response.json());
+      }catch{
+        endpoint=null;
+        show(null);
+      }finally{
+        busy=false;
+        if(!document.hidden)timer=setTimeout(poll,2000);
+      }
+    }
+    document.addEventListener('visibilitychange',poll);
+    poll();
   }
   async function changeTraining(action,competitive=false){
     if(trainingRequest)return;
@@ -5336,9 +5484,10 @@ footer{margin:20px 3px;max-width:1030px}
     const automatic=()=>$('autoRefresh').checked;
     function status(){
       const lan=source==='lan',old=stale(),gpu=!lan&&(league||leagueTrace(sample));
+      const studying=!lan&&league?.replayStudy?.replayPct===100;
       const text=paused?'Paused':offline?'Feed offline':!sample?
-        (lan?'Waiting for LAN':gpu?league?.paused?'League paused':'Waiting for league training':'Waiting for training'):
-        old||!automatic()?'Last sample':lan?'Live LAN':gpu?'Following league training':'Following training';
+        (lan?'Waiting for LAN':gpu?league?.paused?'League paused':studying?'Replay study':'Waiting for league training':'Waiting for training'):
+        old||!automatic()||studying?'Last sample':lan?'Live LAN':gpu?'Following league training':'Following training';
       show('brainStatus',text);
       $('brainStatus').className=offline||old?'amber':paused||!sample||!automatic()?'':'mint';
       const ms=sample&&ageMs();
@@ -5347,6 +5496,7 @@ footer{margin:20px 3px;max-width:1030px}
         lan?(!sample||old?'Waiting for Norm in a balanced, bot-only LAN match.':
           'One Norm in a bot-only match. '+(sample.precision?'The feed shows up to 15 main decisions per second. Direct controls can update at 30 Hz.':
             'Up to 15 decisions per second. Pause to review recent inputs.')):
+        studying?'Replay study pauses simulated practice clips. Follow prediction scores on the Autonomous League tab.':
         gpu?(league&&(!league.running||league.stopping)?'Start or resume the Autonomous League for new training clips.':
           !sample||old?'Waiting for a new clip from league training.':
           (sample.rival==='Champion'?'Watch Norm practice against the league champion. ':
@@ -5732,7 +5882,8 @@ footer{margin:20px 3px;max-width:1030px}
     const stale=c.running&&Date.now()-Date.parse(c.updatedAt)>=120000;
     state.textContent=pending?$('aiTrainingState').textContent:c.stopping?'Saving checkpoint…':
       stale?'Training status out of date':c.running&&!c.league?'Previous trainer still running':
-      c.running?c.phase==='starting'?'Starting league…':'Playing full matches':
+      c.running?c.phase==='starting'?'Starting league…':c.replayStudy?
+        c.replayStudy.replayPct===100?'Learning from replays':'Learning from replays and matches':'Playing full matches':
       c.phase==='error'?'Training interrupted':!c.league?'Ready to start':c.paused?'Paused':'Offline';
     state.className=c.phase==='error'||c.stopping||stale?'amber':c.running?'mint':'';
     $('competitiveHelp').textContent=c.phase==='error'?'Check the local training log before restarting.':
@@ -5741,6 +5892,7 @@ footer{margin:20px 3px;max-width:1030px}
         'Pause the previous trainer to start the league.':
       busy?'Stop match training on the Match training tab before starting the league.':
       !ready?'League training unlocks with the stage 7 autonomous driver.':
+      c.replayStudy?'Resume replay study from the last saved update.':
       c.league?'Resume from the last saved update. New matches start with the saved learner and champion.':
       'Start full GPU matches against Norm and Nexto. Existing Academy progress and the LAN driver stay protected.';
     start.disabled=!!trainingRequest||c.running||busy||!ready;
@@ -5962,9 +6114,10 @@ footer{margin:20px 3px;max-width:1030px}
   function leagueStrength(c){
     const points=c.strengthHistory??[],select=$('leagueBaseline');
     // Leave the chart, score table and selector in place between completed tests.
-    const key=JSON.stringify([points,leagueMode,select.value]);
+    const key=JSON.stringify([points,leagueMode,select.value,c.replayStudy?.replayPct]);
     if(lastStrength===key)return;
-    $('leagueResultsTitle').textContent=points.length?'Strength against the champion':'Practice results';
+    $('leagueResultsTitle').textContent=points.length?'Strength against the champion':
+      c.replayStudy?.replayPct===100?'Match benchmarks':'Practice results';
     $('leagueStrength').hidden=!points.length;
     $('leaguePracticeTitle').hidden=!points.length;
     if(!points.length){
@@ -6191,9 +6344,9 @@ footer{margin:20px 3px;max-width:1030px}
       (exam.phase==='confirmation'?'Confirmation round. The same candidate faces champion ':
         exam.phase==='screen'?'Initial round. A frozen copy faces champion ':'A frozen copy faces champion ')+
         fmt(exam.championUpdate)+'. Both copies also face Nexto.'+
-        (running?' The learner keeps playing.':''):
+        (running?(c.replayStudy?' Replay study continues during the check.':' The learner keeps playing.'):''):
       'Frozen copies play complete games from mirrored starts.'+
-      (number(c.nextExam)?' The next check requires update '+fmt(c.nextExam)+' and a finished match in each mode.':'');
+      (number(c.nextExam)?' The next check requires update '+fmt(c.nextExam)+(c.replayStudy?' or later.':' and a finished match in each mode.'):'');
     if(exam){
       const bar=el('div',null,'track'),fill=el('i');
       fill.style.width=(100*exam.completed/exam.total)+'%';
@@ -6386,6 +6539,62 @@ footer{margin:20px 3px;max-width:1030px}
     if(c.explorationReason)panel.append(el('p',c.explorationReason,'sub'));
     if(m?.sequences)panel.append(el('p',memoryKinds(m.byKind),'sub'));
   }
+  function replayMix(title,rows){
+    const section=el('div',null,'replayMix'),items=el('dl'),total=sum(rows,entry=>entry[1]);
+    for(const [name,n] of rows){
+      const value=el('dd'),track=el('span',null,'ticks'),bar=el('i');
+      track.setAttribute('aria-hidden','true');
+      bar.style.width=(total?100*n/total:0)+'%';
+      track.append(bar);
+      value.append(track,el('span',' '+fmt(n)),el('small',pc(n,total)));
+      items.append(el('dt',name),value);
+    }
+    section.append(el('div',title,'label'),items);
+    return section;
+  }
+  function leagueReplayStudy(c,panel,metrics,meta){
+    const r=c.replayStudy,{heldOut,baseline,noHistory,noHistoryBaseline}=r;
+    const change=heldOut&&baseline?Math.round(100*(heldOut.score-baseline.score))/100:null;
+    metrics.append(desc('Training replays',fmt(r.trained),'Since update '+fmt(r.since)),
+      desc('Held-out score',num(heldOut?.score,'%',2),change===null?'Waiting for test examples':
+        (change>0?'+':'')+fmt(change,2)+' percentage points vs starting driver',change===null||!change?'':change>0?'mint':'amber'));
+    meta.append(el('small',fmt(r.frames)+' replay frames'),el('small',fmt(r.examples)+' player examples before repeat passes'),
+      el('small',fmt(r.passes)+' total passes over individual games'),el('small',fmt(r.batches)+' optimizer batches'));
+    if(c.hostMemory)meta.append(el('small','Trainer memory '+fmt(c.hostMemory.privateMiB/1024,2)+' / '+
+      fmt(c.hostMemory.limitMiB/1024,2)+' GiB'));
+    const library=el('div'),quality=el('div'),bar=el('div',null,'track'),fill=el('i');
+    fill.style.width=(r.total?100*r.index/r.total:0)+'%';
+    bar.append(fill);
+    library.append(el('h3','Replay library · Epoch '+fmt(r.epoch)),
+      el('p',r.total?fmt(r.index)+' of '+fmt(r.total)+' files reviewed · '+num(100*r.index/r.total,'%',3):
+        'Indexing replay sources…'),bar,
+      el('p',fmt(r.replayPct)+'% of training batches use replays. '+(r.replayPct===100?
+        'Full-match practice is paused.':'The remaining batches use simulated matches.')),
+      replayMix('Training by mode',[1,2,3].map(m=>[format(m),r.byMode[m]])),
+      replayMix('Training by source',[['Pro',r.bySource.pro],['SSL',r.bySource.ssl],['Other high-level',r.bySource.elite]]),
+      el('p',fmt(r.validation)+' held out for testing · '+fmt(r.duplicates)+' duplicates · '+fmt(r.skipped)+' skipped','sub'),
+      el('p','Each example covers one player at one recorded moment. Counts include all epochs.','sub'));
+    quality.append(el('h3','Control predictions on held-out games'));
+    if(r.validation)quality.append(el('p','Both drivers face the same '+(r.validation===1?'held-out game.':
+      'set of '+fmt(Math.min(32,r.validation))+' recent held-out games.'),'sub'));
+    if(heldOut||baseline||noHistory||noHistoryBaseline){
+      const table=el('div',null,'leagueTable');
+      const rows=[['score','Overall score'],['steer','Steering error'],['throttle','Throttle error'],
+        ['jumpF1','Jump F1'],['boostF1','Boost F1'],['slideF1','Powerslide F1']].map(([key,label])=>{
+        const error=key==='steer'||key==='throttle';
+        const show=row=>error?fmt(row?.[key],4):num(row?.[key],'%',2);
+        return [label,show(baseline),show(heldOut)];
+      });
+      if(noHistory||noHistoryBaseline){
+        rows.splice(1,0,['Previous controls hidden',num(noHistoryBaseline?.score,'%',2),num(noHistory?.score,'%',2)]);
+      }
+      table.append(leagueGrid('Control predictions',['Measure','Starting driver','Learner'],rows));
+      quality.append(table,el('p','Lower average error is better. Higher F1 means fewer missed and unnecessary button presses. The score weights all five controls equally.','sub'));
+      if(noHistory||noHistoryBaseline)quality.append(el('p','The second test hides the previous controls so Norm can’t simply repeat the last input.','sub'));
+    }else quality.append(el('p','Waiting for enough recorded inputs to compare both drivers on the same unseen games.'));
+    quality.append(el('p','These games never train the driver. Champion checks measure whether closer imitation leads to stronger play.','sub'));
+    panel.append(library,quality);
+  }
   function showLeague(c){
     const scrolls=[...$('leagueBreakdown').querySelectorAll('.leagueTable')].map(table=>table.scrollLeft);
     const metrics=list('leagueMetrics'),meta=list('leagueMeta'),breakdown=list('leagueBreakdown');
@@ -6395,27 +6604,41 @@ footer{margin:20px 3px;max-width:1030px}
     const total=c.modes?sum(Object.values(c.modes),games):null;
     for(const button of $('leagueModes').children)button.setAttribute('aria-pressed',String(+button.value===leagueMode));
     $('leagueDevice').textContent=c.device??'GPU';
+    const replay=list('leagueReplay'),study=!!c.replayStudy,onlyReplays=c.replayStudy?.replayPct===100;
+    $('leagueTrainingTitle').textContent=onlyReplays?'Replay imitation':study?'Replay imitation and full matches':'Full matches on the GPU';
+    replay.hidden=!study;
+    $('leaguePracticeData').hidden=onlyReplays;
     metrics.append(
-      desc('Learner update',fmt(c.updates),'Autonomous driver'),
+      desc('Learner update',fmt(c.updates),study?'Replay study':'Autonomous driver'),
       desc('Champion update',fmt(c.championUpdate),c.championUpdate===0?'Starting driver':
-        number(c.promotions)?fmt(c.promotions)+(c.promotions===1?' promotion':' promotions'):'Frozen copy'),
+        number(c.promotions)?fmt(c.promotions)+(c.promotions===1?' promotion':' promotions'):'Frozen copy'));
+    leagueStrength(c);
+    leagueFundamentals(c);
+    leagueSkills(c.skillRecords);
+    leagueChecks(c);
+    if(study){
+      $('leagueLearning').hidden=true;
+      $('leagueTurnPractice').hidden=true;
+      leagueReplayStudy(c,replay,metrics,meta);
+      if(onlyReplays)return;
+    }else{
+      leagueLearning(c);
+    }
+    if(!study)metrics.append(
       desc('Completed games',fmt(total),'All modes · practice'),
       desc('Simulated hours',number(c.fieldSeconds)?fmt(c.fieldSeconds/3600,1):'—',
         running&&number(c.fieldSecondsPerSecond)?num(c.fieldSecondsPerSecond/60,' simulated min/s',1):'Across all fields'));
     const notes=[];
     if(c.fields)notes.push(fmt(c.fields)+' fields per mode');
-    if(c.mode)notes.push((running?'Latest batch · ':'Last batch · ')+format(c.mode));
-    if(number(c.decisions))notes.push(fmt(c.decisions)+' decisions');
+    if(c.mode)notes.push((study?'Last match batch · ':running?'Latest batch · ':'Last batch · ')+format(c.mode));
+    if(number(c.decisions))notes.push(fmt(c.decisions)+(study?' match decisions':' decisions'));
     if(number(c.moveUpdates))notes.push(fmt(c.moveUpdates)+' movement updates');
     if(number(c.parentGeneration))notes.push('Starting generation '+fmt(c.parentGeneration));
     for(const text of notes)meta.append(el('small',text));
-    leagueLearning(c);
-    leagueStrength(c);
-    leagueFundamentals(c);
-    leagueSkills(c.skillRecords);
     leagueMemory(c);
     $('leagueRules').hidden=!c.allocation;
-    $('leagueGuide').textContent=c.allocation&&leagueMode?
+    $('leagueGuide').textContent=study?'Simulated matches only. Practice totals include games played before replay study.':
+      c.allocation&&leagueMode?
       'Norm reviews the mix after three practice intervals. A review can shift five percentage points between opponents as games finish.':
       'Each game lasts five minutes plus overtime if tied. '+(c.allocation?
         'Fields show the current mix. Arrows point to targets. Choose a mode for the decision share and performance by opponent.':
@@ -6450,7 +6673,6 @@ footer{margin:20px 3px;max-width:1030px}
     leagueTransfer(c);
     leagueBoost(c);
     leagueSignals(leagueMode&&c.modes?c.allocation?.[leagueMode]:null);
-    leagueChecks(c);
   }
   function matchRecord(container,row){
     const labels=el('div',null,'row'),bar=el('div',null,'formBar');
@@ -8256,6 +8478,7 @@ footer{margin:20px 3px;max-width:1030px}
   });
   applyData(window.STUDY);
   refreshPreference();
+  monitorResources();
 })();
 </script>
 </body>

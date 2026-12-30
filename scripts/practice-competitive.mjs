@@ -294,6 +294,28 @@ function fundamentals(rows, updates) {
   return checks;
 }
 
+function imitationScores(row) {
+  const analog = ["steer", "throttle"], percent = ["jumpF1", "boostF1", "slideF1", "score"];
+  if (!record(row) || analog.some(k => !points(row[k]) || row[k] > 2) ||
+      percent.some(k => !points(row[k]) || row[k] > 100)) return null;
+  return Object.fromEntries([...analog, ...percent].map(k => [k, row[k]]));
+}
+
+function replayStudy(row, updates) {
+  const fields = ["since", "epoch", "index", "total", "trained", "validation", "skipped",
+    "duplicates", "frames", "examples", "passes", "batches", "replayPct"];
+  if (!record(row) || !fields.every(k => count(row[k])) || row.since > updates ||
+      !row.epoch || row.index > row.total || row.replayPct > 100) return;
+  const result = Object.fromEntries(fields.map(k => [k, row[k]]));
+  for (const [key, names] of [["bySource", ["pro", "ssl", "elite"]], ["byMode", modes]]) {
+    if (!record(row[key]) || names.some(k => !count(row[key][k]))) return;
+    result[key] = Object.fromEntries(names.map(k => [k, row[key][k]]));
+  }
+  for (const key of ["baseline", "heldOut", "noHistoryBaseline", "noHistory"])
+    result[key] = imitationScores(row[key]);
+  return result;
+}
+
 function leagueSnapshot(row) {
   const metrics = { league:true, phase:row.phase, updatedAt:row.updatedAt };
   // An incomplete first report still needs live stop controls.
@@ -314,8 +336,10 @@ function leagueSnapshot(row) {
   if (count(row.duelFocusSince) && row.duelFocusSince <= metrics.waves)
     metrics.duelFocusSince = row.duelFocusSince;
   const { passSince, maxPasses, optimizationPasses, lastPasses } = row;
-  const accepted = row.updates - passSince;
-  if (count(passSince) && passSince <= row.updates && [1, 2].includes(maxPasses) &&
+  const study = replayStudy(row.replayStudy, row.updates);
+  if (study) metrics.replayStudy = study;
+  const replayWaves = row.replayWaves ?? 0, accepted = row.updates - passSince - replayWaves;
+  if (count(passSince) && count(replayWaves) && count(accepted) && [1, 2].includes(maxPasses) &&
       count(optimizationPasses) && accepted <= optimizationPasses && optimizationPasses <= 2 * accepted) {
     Object.assign(metrics, { passSince, maxPasses, optimizationPasses });
     if (count(lastPasses) && lastPasses <= maxPasses &&

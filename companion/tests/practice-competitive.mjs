@@ -54,6 +54,31 @@ test("autonomous league reports preserve protected and live identities, separate
   assert.equal(competitiveSnapshot({ ...row, version:3 }),null);
 });
 
+test("replay study separates optimizer passes, hides replay identifiers and retains real match checks", () => {
+  const score = { steer:.23, throttle:.48, jumpF1:0, boostF1:95.2, slideF1:32, score:61.3, player:"private" };
+  const replayStudy = { since:57, epoch:1, index:20, total:300000, trained:15, validation:2, skipped:1,
+    duplicates:2, frames:65000, examples:158000, passes:30, batches:60, replayPct:100, filename:"private",
+    bySource:{ pro:5, ssl:8, elite:2, folder:"private" }, byMode:{ 1:5, 2:5, 3:5 }, heldOut:score, baseline:score,
+    noHistory:{ ...score, score:42 }, noHistoryBaseline:{ ...score, score:41 } };
+  const row = { ...leagueReport(), passSince:54, replayWaves:11, maxPasses:2, optimizationPasses:5, lastPasses:2, replayStudy };
+  const project = () => competitiveSnapshot(row).metrics;
+  assert.equal(project().optimizationPasses,5);
+  assert.equal(project().replayStudy.heldOut.jumpF1,0);
+  assert.equal(project().replayStudy.noHistory.score,42);
+  assert.equal(project().replayStudy.noHistoryBaseline.score,41);
+  assert.equal(project().replayStudy.bySource.ssl,8);
+  assert.equal(project().exam.completed,36);
+  assert.equal(JSON.stringify(project()).includes("private"),false);
+  row.replayWaves = 14;
+  assert.equal(project().optimizationPasses,undefined);
+  replayStudy.heldOut = { ...score, steer:2.01 };
+  assert.equal(project().replayStudy.heldOut,null);
+  replayStudy.heldOut = { ...score, jumpF1:101 };
+  assert.equal(project().replayStudy.heldOut,null);
+  replayStudy.index = replayStudy.total+1;
+  assert.equal(project().replayStudy,undefined);
+});
+
 test("champion checks keep measured active time for current and finished tests only when valid", () => {
   const row = leagueReport(), project = () => competitiveSnapshot(row).metrics;
   assert.equal(project().exam.activeSeconds, undefined);

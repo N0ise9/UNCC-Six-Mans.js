@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseWatchRoute } from "./study-drills.mjs";
+import { resourceReader } from "./study-resources.mjs";
 import { completedAcademy } from "./practice-match.mjs";
 
 const practice = fileURLToPath(new URL("../practice/", import.meta.url));
@@ -113,7 +114,8 @@ export function playCommands(status, run = promisify(execFile)) {
 
 // The local file dashboard gets a new capability each time the watcher
 // starts. LAN catalog scans and saves serialize independently of training.
-export async function listenForTraining(command, watch = null, lan = null, play = null, brain = null, competitive = null) {
+export async function listenForTraining(command, watch = null, lan = null, play = null, brain = null, competitive = null,
+  resources = resourceReader()) {
   const token = randomUUID();
   const busy = new Set();
   let port;
@@ -124,9 +126,10 @@ export async function listenForTraining(command, watch = null, lan = null, play 
     const lineup = lan && parseLanRoute(req.url);
     const playing = play && ["/play/start", "/play/stop"].includes(req.url);
     const reading = brain && ["/brain/training", "/brain/lan"].includes(req.url);
+    const hardware = req.url === "/resources";
     const competing = competitive && ["/competitive/start", "/competitive/stop"].includes(req.url);
     if (req.headers.host !== "127.0.0.1:" + port || req.headers.origin !== "null" ||
-        (!lineup && !drill && !playing && !reading && !competing && !["/start", "/stop"].includes(req.url)) || req.headers["transfer-encoding"] ||
+        (!lineup && !drill && !playing && !reading && !competing && !hardware && !["/start", "/stop"].includes(req.url)) || req.headers["transfer-encoding"] ||
         Number(req.headers["content-length"] ?? 0) !== 0) return end(403);
     res.setHeader("Access-Control-Allow-Origin", "null");
     if (req.method === "OPTIONS") {
@@ -138,11 +141,11 @@ export async function listenForTraining(command, watch = null, lan = null, play 
       return end(204);
     }
     if (req.method !== "POST" || req.headers["x-norm-token"] !== token) return end(403);
-    const group = reading || drill ? null : playing ? "play" : lineup ? "lan" : "training";
+    const group = reading || drill || hardware ? null : playing ? "play" : lineup ? "lan" : "training";
     if (busy.has(group)) return end(409);
     if (group) busy.add(group);
     try {
-      const result = reading ? await brain(req.url.slice("/brain/".length)) :
+      const result = hardware ? resources() : reading ? await brain(req.url.slice("/brain/".length)) :
         competing ? await competitive(req.url.slice("/competitive/".length)) :
         playing ? await play(req.url.slice("/play/".length)) :
         lineup ? await lan(lineup) : drill ? await watch(drill) : { state: await command(req.url.slice(1)) };
@@ -159,5 +162,10 @@ export async function listenForTraining(command, watch = null, lan = null, play 
     server.listen(0, "127.0.0.1", resolve);
   });
   port = server.address().port;
-  return { config: { port, token }, close() { watch?.close?.(); server.close(); server.closeAllConnections(); } };
+  return { config: { port, token }, close() {
+    resources.close?.();
+    watch?.close?.();
+    server.close();
+    server.closeAllConnections();
+  } };
 }

@@ -399,6 +399,43 @@ async function verify(firstVisit, skills) {
   }
   function layout() {
     check(document.documentElement.scrollWidth <= innerWidth + 1, "Overflow at " + innerWidth);
+    const usage = byId("systemUsage").getBoundingClientRect();
+    check(usage.width > 0 && usage.right <= innerWidth, "Missing or clipped resource meters");
+    if (innerWidth > 960) {
+      const heading = [...document.querySelectorAll("h1")].find(h => h.getClientRects().length)?.getBoundingClientRect();
+      check(heading && usage.left >= heading.right && usage.top < heading.bottom && usage.bottom > heading.top,
+        "Meters should be beside the heading at " + innerWidth);
+    }
+  }
+  async function resourceMeters() {
+    const previous = window.fetch;
+    const GiB = 2 ** 30, calls = [];
+    const descriptor = window.resourceEndpoint = { port:46464, token:"aa111111-2222-4333-8444-555555555555" };
+    let row = { cpuPercent:0,gpuPercent:95.8,ramUsedBytes:31.5*GiB,ramTotalBytes:64*GiB,
+      vramUsedBytes:8*GiB,vramTotalBytes:16*GiB };
+    window.fetch = async (url, options) => {
+      calls.push({url, options});
+      return { ok:!!row, json:()=>({ sampledAt:Date.now(), ...row }) };
+    };
+    const value = name => byId("system" + name).textContent;
+    await until(()=>value("Cpu")==="0%", "No resource reading with manual dashboard refresh");
+    check(value("Gpu")==="95.8%" && value("Ram")==="31.5 / 64 GiB" && value("Vram")==="8 / 16 GiB",
+      "Wrong memory units, zero handling or processor readings");
+    check(byId("systemVram").parentElement.querySelector("i").style.width==="50%", "Wrong VRAM fill");
+    layout();
+    Object.assign(row,{cpuPercent:51,gpuPercent:null,vramUsedBytes:17*GiB});
+    await until(()=>value("Cpu")==="51%", "Resource meter did not update independently");
+    check(value("Gpu")==="—" && value("Vram")==="—" && value("Ram")==="31.5 / 64 GiB",
+      "Invalid or unavailable GPU values should clear independently");
+    row.sampledAt = Date.now()-15000;
+    await until(()=>value("Ram")==="—", "Retained stale host telemetry");
+    window.resourceEndpoint = row = null;
+    const n = calls.length;
+    await until(()=>calls.length>n, "No resource reconnect attempt");
+    check(calls.every(({url,options})=>url==="http://127.0.0.1:46464/resources" &&
+      options.method==="POST" && options.headers["X-Norm-Token"]===descriptor.token &&
+      options.redirect==="error" && options.credentials==="omit"), "Unsafe resource request");
+    window.fetch = previous;
   }
   function preserved() {
     check(document.querySelector('#modes button[value="2"][aria-pressed="true"]'), "Lost selected mode");
@@ -1949,6 +1986,56 @@ async function verify(firstVisit, skills) {
     check(!learning.textContent.includes("Trainer private memory"),"Older report kept a stale memory limit");
     rewards.open=false;
     layout();
+    const study=window.competitiveLesson.replayStudy={since:151,epoch:1,index:20,total:300000,trained:15,
+      validation:2,skipped:1,duplicates:2,frames:65000,examples:158000,passes:30,batches:60,replayPct:100,
+      bySource:{pro:5,ssl:8,elite:2},byMode:{1:7,2:3,3:5},heldOut:null,baseline:null};
+    window.fastRevision++;
+    byId("refresh").click();
+    const library=byId("leagueReplay");
+    await until(()=>visible("leagueReplay")&&library.textContent.includes("Waiting for enough"),"Missing replay study");
+    check(!visible("leaguePracticeData")&&!visible("leagueLearning")&&visible("leagueStrength")&&visible("leagueCheck")&&
+      byId("competitiveState").textContent.includes("Learning from replays")&&
+      byId("leagueMeta").textContent.includes("158,000 player examples")&&
+      ["20 of 300,000","2 held out","2 duplicates","1 skipped","2v2 3","SSL 8"].every(s=>library.textContent.includes(s)),
+      "Replay phase used stale practice data, lost check results or counted unavailable games");
+    study.baseline={steer:.457,throttle:.2,jumpF1:0,boostF1:32,slideF1:36,score:47};
+    study.heldOut={...study.baseline,jumpF1:25,score:52};
+    study.noHistoryBaseline={...study.baseline,score:28.5};
+    study.noHistory={...study.baseline,score:31.7};
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>library.textContent.includes("Jump F10%25%"),"Missing held-out button comparison");
+    check(library.textContent.includes("Previous controls hidden28.5%31.7%"),"Missing hidden-input test");
+    check(byId("leagueMetrics").textContent.includes("+5 percentage points"),"Wrong change in imitation quality");
+    const training = byId("leagueTraining").getBoundingClientRect(), checks = byId("leagueExams").getBoundingClientRect();
+    if (innerWidth >= 1440) check(training.width+checks.width > innerWidth*.9 && training.right < checks.left &&
+      Math.abs(training.top-checks.top)<1,"Wide monitors should show study and champion checks side by side");
+    else check(training.bottom < checks.top,"Narrow league sections should stack");
+    if (window.parent !== window) {
+      for (const width of [2560,1440,1366,1024,760,360]) {
+        window.parent.postMessage({ width },"*");
+        await until(()=>innerWidth===width,"Unable to resize study viewport");
+        layout();
+        const left=byId("leagueTraining").getBoundingClientRect(),right=byId("leagueExams").getBoundingClientRect();
+        check(width>=1440?left.right<right.left:left.bottom<right.top,"Incorrect card flow after resizing to "+width);
+        check(visible("leagueReplay")&&byId("leagueModes").children[3].getAttribute("aria-pressed")==="true",
+          "Lost active report or filter on resize");
+      }
+    }
+    await resourceMeters();
+    layout();
+    Object.assign(study,{replayPct:75,validation:45});
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>visible("leaguePracticeData")&&library.textContent.includes("75% of training batches"),
+      "Mixed practice lost replay or match totals");
+    check(library.textContent.includes("32 recent held-out games")&&
+      byId("leagueGuide").textContent.includes("before replay study"),"Mixed practice merged old and new windows");
+    delete window.competitiveLesson.replayStudy;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>!visible("leagueReplay")&&visible("leaguePracticeData")&&visible("leagueLearning"),
+      "Replay study persisted after returning to match practice");
     await leagueBrain();
     byId("competitiveView").click();
     window.competitiveLesson={...window.competitiveLesson,phase:"paused",paused:true,running:false,exam:null};
@@ -3309,7 +3396,9 @@ test(
     // so the mobile layout is tested at precisely 360 CSS pixels.
     await writeFile(
       mobile,
-      "<body><script>onmessage=e=>document.body.dataset.result=e.data</script>" +
+      "<body><script>onmessage=e=>{const frame=document.querySelector('iframe');" +
+      "if(e.source!==frame.contentWindow)return;if(e.data.width)frame.width=e.data.width;" +
+      "else document.body.dataset.result=e.data}</script>" +
         '<iframe src="Study.html#readiness" width="360" height="800"></iframe></body>'
     );
     const snapshots = [games.slice(0, 2), games].map((history) => modelReport(history, fitStudy));
@@ -3317,9 +3406,11 @@ test(
     await writeFile(path.join(dir, "practice-data.js"),
       "window.polls=(window.polls||0)+1;(" + fixture + ")(null,null,window.fastRevision??window.fixtureRevision+1);");
     await writeFile(path.join(dir, "training-controls.js"),
-      "window.controlLoads=(window.controlLoads||0)+1;window.NORM_TRAINING=window.endpoint||null;");
+      "if(document.currentScript.src.includes('?resources=')){window.NORM_TRAINING=window.resourceEndpoint||null;}" +
+      "else{window.controlLoads=(window.controlLoads||0)+1;window.NORM_TRAINING=window.endpoint||null;}");
     // Start with no preference and then reopen the same link after an opt-out.
-    for (const [width, hash, firstVisit] of [[1200, "#practice", true], [1160, "#practice", false], [1440, ""], [360, ""]]) {
+    for (const [width, hash, firstVisit] of [[1200, "#practice", true], [1160, "#practice", false],
+      [2560, "#practice", false], [1440, ""], [360, ""]]) {
       await writeFile(
         page,
         source.replace("</body>", () => "<script>(" + verify + ")(" + firstVisit + "," + JSON.stringify(watchSkills) + ")</script></body>")
@@ -3334,7 +3425,7 @@ test(
           "--no-first-run",
           "--hide-scrollbars",
           "--user-data-dir=" + path.join(dir, "profile"),
-          "--window-size=" + width + ",800",
+          "--window-size=" + width + (width===2560?",1440":",800"),
           "--virtual-time-budget=185000",
           "--dump-dom",
           pathToFileURL(width === 360 ? mobile : page).href + hash,
