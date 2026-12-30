@@ -325,6 +325,17 @@ class Checkpoints(TestCase):
         self.assertEqual(u.model.optimizer.param_groups[0]["lr"], 1.5e-5)
         self.assertEqual(u.report["outcomeSince"], 0)
 
+    def test_two_pass_budget_splits_direct_rate_after_steering_warmup(self):
+        t = self.trainer
+        t.report["maxPasses"] = 2
+        selector = t.model.strategy.optimizer.param_groups[0]["lr"]
+        t.advance()
+        self.assertEqual(t.gpu.actor.optimizer.param_groups[0]["lr"], t.report["learningRate"])
+        with patch.object(league.league_exploration, "STEERING_UPDATES", 1):
+            t.advance()
+        self.assertEqual(t.gpu.actor.optimizer.param_groups[0]["lr"], t.report["learningRate"]/2)
+        self.assertEqual(t.model.strategy.optimizer.param_groups[0]["lr"], selector)
+
     def test_steering_practice_resumes_without_repeating_the_intensive_period(self):
         t = self.trainer
         t.advance()
@@ -401,7 +412,32 @@ class Checkpoints(TestCase):
                     continue
                 t.open()
                 self.assertEqual(create.call_args.kwargs["fields"], count)
+                self.assertTrue(create.call_args.kwargs["reduce_noise"])
+                self.assertEqual(create.call_args.kwargs["passes"], league.PASSES)
+                self.assertEqual(t.report["duelFocusSince"], 0)
                 self.assertEqual(t.report["fields"], count)
+
+    def test_duel_rotation_and_pass_history_continue_after_checkpoint(self):
+        from league_transfer import KEYS
+        t = self.trainer
+        t.advance()
+        league.league_modes.configure(t.report)
+        t.report.update(passSince=1, optimizationPasses=0, maxPasses=2)
+        for mode in (1, 2, 1):
+            observed = dict.fromkeys(KEYS, 0)
+            observed.update(commands=50, sampledJump=1, jumpAgreement=49,
+                            boostAgreement=50, slideAgreement=50)
+            with patch.object(t.gpu, "train", return_value=dict(wave(mode), epochs=2, transfer=observed)):
+                t.advance()
+        self.assertEqual(t.report["updates"], 4)
+        self.assertEqual(t.report["optimizationPasses"], 6)
+        self.assertEqual(t.report["transfer"]["1"]["commands"], 100)
+        t.checkpoint()
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        league.league_modes.configure(u.report)
+        self.assertEqual(u.report, t.report)
+        self.assertEqual(league.league_modes.next_mode(u.report), 3)
 
     def test_checkpoint_retains_test_driver_draw_and_partial_results_while_learning(self):
         t = self.trainer

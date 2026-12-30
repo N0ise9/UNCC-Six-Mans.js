@@ -220,7 +220,7 @@ class Actor:
                  & (dz.abs() < 270.) & ((closing > 0.) | (gap < 250.)))
         return torch.where(hold, 5., torch.where(launch, 1.2, torch.where(dodge, 1.1, 0.)))
 
-    def _distribution(self, output, trial=None, *, jump=None):
+    def _distribution(self, output, trial=None, *, jump=None, quiet=None):
         """Use the same behavior law for sampling, PPO ratios, entropy and step KL.
 
         Reduce analog noise around the original mean. Sharpen each button's
@@ -239,6 +239,13 @@ class Actor:
             press = torch.where(jump > 0., logits[..., 0] / jump.clamp_min(1.), mixed[..., 0])
             mixed = torch.cat((press[..., None], mixed[..., 1:]), -1)
         spread = axes.scale * self._scale
+        if quiet is not None:
+            # On selected champion fields reduce variation around the SAME
+            # exported controls. Both button outcomes remain possible.
+            # The mask is fixed by field, never by an action or its outcome.
+            mask = quiet[..., None]
+            spread = torch.where(mask, spread*.55, spread)
+            mixed = torch.where(mask, (1.6*mixed).clamp(-14., 14.), mixed)
         if trial is not None:
             # Only at the beginning of a sustained driving trial. The
             # identical conditional density is used for sampling and PPO.
@@ -382,9 +389,9 @@ class Actor:
         return self.driver.model(x)[..., -1]
 
     @torch.no_grad()
-    def sample(self, x, *, generator=None, trial=None):
+    def sample(self, x, *, generator=None, trial=None, quiet=None):
         output = self.driver.model(x)
-        dist = self._distribution(output, trial, jump=self._jump_temperature(x))
+        dist = self._distribution(output, trial, jump=self._jump_temperature(x), quiet=quiet)
         axes, buttons = dist
         noise = torch.randn(
             axes.loc.shape, device=x.device, dtype=x.dtype, generator=generator
@@ -415,6 +422,7 @@ class Actor:
         opponent=None,
         midpoint=None,
         trial=None,
+        quiet=None,
         symmetry_weight=0.0,
         steering=None,
         epochs=4
@@ -469,6 +477,10 @@ class Actor:
             ):
                 raise ValueError("Expected matching movement samples and control mask")
             movements = movements.reshape(n, Choices.width)
+        if quiet is not None:
+            if quiet.shape != value.shape or quiet.dtype != torch.bool or quiet.device != value.device:
+                raise ValueError("Invalid reduced exploration mask")
+            quiet = quiet.flatten()
         if trial is not None:
             if (
                 trial.shape != value.shape
@@ -540,6 +552,8 @@ class Actor:
                     opponent = select(opponent)
                 if trial is not None:
                     trial = trial.index_select(0, indices)
+                if quiet is not None:
+                    quiet = quiet.index_select(0, indices)
                 if movements is not None:
                     movements = movements.index_select(0, indices)
                 if midpoint is not None:
@@ -604,7 +618,7 @@ class Actor:
             batches = x.split(self.chunk)
             old = torch.cat([model(batch) for batch in batches])
             jump = self._jump_temperature(x)
-            previous = self._distribution(old, trial, jump=jump)
+            previous = self._distribution(old, trial, jump=jump, quiet=quiet)
             buttons = action[:, 5:]
             # Scalar norm checks avoid an observation-sized temporary.
             valid = (
@@ -632,7 +646,7 @@ class Actor:
 
                 def mid_distribution():
                     return self._distribution(
-                        torch.cat([model(t) for t in mx.split(self.chunk)]), jump=mid_jump
+                        torch.cat([model(t) for t in mx.split(self.chunk)]), jump=mid_jump, quiet=quiet
                     )
 
                 prior_mid = mid_distribution()
@@ -679,6 +693,7 @@ class Actor:
             dist = self._distribution(
                 output, trial[rows] if trial is not None else None,
                 jump=jump[rows] if jump is not None else None,
+                quiet=quiet[rows] if quiet is not None else None,
             )
             ll = _log_prob(dist, action[rows])
             entropies = sum(d.entropy().sum(-1) for d in dist)
@@ -688,7 +703,8 @@ class Actor:
                 entropies = choices.entropy(rows, branch, entropies)
             if midpoint is not None:
                 second = self._distribution(
-                    model(mx[rows]), jump=mid_jump[rows] if mid_jump is not None else None
+                    model(mx[rows]), jump=mid_jump[rows] if mid_jump is not None else None,
+                    quiet=quiet[rows] if quiet is not None else None,
                 )
                 ll = ll + enabled[rows] * _log_prob(second, ma[rows])
                 entropies = entropies + enabled[rows] * sum(
@@ -786,7 +802,7 @@ class Actor:
                     steering.warm(self)
                 for attempt in range(9):
                     proposed = torch.cat([model(batch) for batch in batches])
-                    current = self._distribution(proposed, trial, jump=jump)
+                    current = self._distribution(proposed, trial, jump=jump, quiet=quiet)
                     shift = sum(
                         torch.distributions.kl_divergence(a, b).sum(-1)
                         for a, b in zip(previous, current)
@@ -805,6 +821,11 @@ class Actor:
                         (shift * policy_weight).mean(),
                         (shift * opening).sum() / opening.sum().clamp_min(1),
                     )
+                    if quiet is not None:
+                        # Keep the cumulative change on lower-noise rows
+                        # bounded even if the rest of the batch is stable.
+                        subset = quiet & raw
+                        change = torch.maximum(change, (shift*subset).sum()/subset.sum().clamp_min(1))
                     if choices is not None:
                         change = torch.maximum(change, proposal_kl)
                     if self._lessons is not None:

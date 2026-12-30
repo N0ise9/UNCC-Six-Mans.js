@@ -81,6 +81,12 @@ Skill trends compare the latest 64 practice batches against the same champion wi
 
 ### Adaptive practice
 
+The league cycles through 1v1, 2v2, 1v1 and 3v3. Duels get half the practice batches. Each mode keeps its own fields and continues its games on its next turn. The rotation advances even if an update is rejected. The checkpoint remembers which mode comes next.
+
+An optimization pass is one update attempt using the decisions in a batch of 128 simulation steps per field. The steering warmup uses one pass. After warmup, Norm can take two passes at half the scheduled direct control learning rate each. The second pass reuses the original actions, probabilities and rewards. The trainer limits cumulative policy change relative to the start of the batch. If the second pass fails the check, the first accepted pass survives. Each accepted batch adds one league update, regardless of its pass count.
+
+On roughly half the fields against the champion, Norm makes smaller variations around his normal controls. These fields omit extended driving trials and practice-only movement suggestions. All eight controls remain available. Other fields retain the usual exploration. The dashboard compares the buttons pressed in practice with what the direct driver would choose given the same observations. It covers up to 64 recent batches per mode and excludes saved moves, kickoffs and restarts. Agreement alone can be high for buttons the driver rarely presses. Check the press counts too.
+
 The Brain training replay follows a learner on a reserved champion field. This is exploratory practice. The independent promotion tests use frozen drivers, mirrored starts and fresh confirmation games. The LAN feed follows the active game.
 
 The Brain training controls distinguish boost requests from simulator fuel use. Each decision contains two four-tick inputs. A held request can consume a pickup immediately, and minimum burn duration can continue after release. LAN and older clips show the request only. Under **Boost use in open play**, each mode summarizes up to 64 recent practice batches across all opponents. Dry presses use both inputs. Empty time uses the tank at the beginning of each decision. Quick spending counts pickups that started empty and burned fuel in that decision or the following one, with both windows present. The rate includes useful acceleration.
@@ -131,6 +137,8 @@ The trainer checks the next three intervals against the previous three. It looks
 The dashboard explains how each measurement is estimated. Acceleration during boost, projected shots, and contacts after an aerial launch are observable outcomes. They cannot establish intent. These measurements guide scheduling and leave the reward function and promotion criteria unchanged.
 
 ### Reading results and champion checks
+
+For a read-only GPU comparison, run `python league_pairing_probe.py --names champion candidate --pairs 30 --mode 1 --seed 84731` in the practice environment. It accepts two or three export names and an optional `--champion` path. Each driver plays both colors against the same frozen opponent with matching kickoff sequences. Regulation ties count as draws. Reused layouts limit the independent evidence. This diagnostic has no influence on the separate RocketSim promotion tests.
 
 **Practice results** shows completed games by opponent and mode. A game can span many learner updates. Use **Champion checks** to assess progress against fixed opponents. Update 0 is the original Stage 7 autonomous driver. A compatible former Competitive Academy candidate can appear as a historical opponent.
 

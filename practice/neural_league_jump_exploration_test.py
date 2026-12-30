@@ -146,3 +146,49 @@ class JumpExploration(TestCase):
         first_kl = sum(kl_divergence(p, q).sum(-1) for p, q in zip(one, law(x)))
         mid_kl = sum(kl_divergence(p, q).sum(-1) for p, q in zip(two, law(mx)))
         self.assertAlmostEqual(result["kl"], (first_kl + enabled*mid_kl)[learner].mean().item(), places=6)
+
+    def test_reduced_variance_preserves_decisions_and_both_ppo_passes_use_the_recorded_law(self):
+        a, x = self.actor, self.x.view(4, 4, INPUTS)
+        # Use the league rate. The generic actor's higher initial rate can
+        # trigger the early stop on this tiny batch before the second pass.
+        for group in a.optimizer.param_groups:
+            group["lr"] = 1.e-5/2
+        a.league_jumps = True
+        a.chunk = 5
+        quiet = torch.arange(4).expand(4, -1) == 1
+        live = torch.arange(4).expand(4, -1) != 3
+        first = a.sample(x, generator=self.rng, quiet=quiet)
+        mid = x.clone()
+        mid[..., -17:-9] = first.controls
+        mid[..., 193] = 1.
+        second = a.sample(mid, generator=self.rng, quiet=quiet)
+        def law(obs, mask):
+            return a._distribution(a.model(obs), quiet=mask, jump=a._jump_temperature(obs))
+        with torch.no_grad():
+            old = law(x, quiet)
+            old_mid = law(mid, quiet)
+            normal = law(x, None)
+            torch.testing.assert_close(old[0].loc, normal[0].loc)
+            torch.testing.assert_close(old[0].scale[quiet], .55*normal[0].scale[quiet])
+            torch.testing.assert_close(old[0].scale[~quiet], normal[0].scale[~quiet])
+            torch.testing.assert_close(old[1].probs[~quiet], normal[1].probs[~quiet])
+            self.assertTrue(((old[1].probs >= .5) == a.actions(x)[..., 5:].bool()).all())
+            self.assertTrue(((old[1].probs > 0.) & (old[1].probs < 1.)).all())
+        args = (x, first.action, first.log_prob, first.value, first.action[..., 0],
+                torch.zeros_like(live), x[-1])
+        midpoint = (mid, second.action, second.log_prob, live)
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            a.update(*args, midpoint=midpoint, learner_mask=live)
+        with self.assertRaisesRegex(ValueError, "mask"):
+            a.update(*args, midpoint=midpoint, learner_mask=live, quiet=quiet.float())
+        before = a.driver.steps
+        result = a.update(*args, midpoint=midpoint, learner_mask=live, quiet=quiet, epochs=2)
+        self.assertEqual(result["epochs"], 2)
+        self.assertEqual(a.driver.steps, before+1)
+        self.assertEqual(result["decisions"], int(live.sum()))
+        self.assertEqual(result["fineDecisions"], int(live.sum()))
+        with torch.no_grad():
+            change = sum(kl_divergence(p, q).sum(-1) for prior, obs in ((old, x), (old_mid, mid))
+                         for p, q in zip(prior, law(obs, quiet)))
+            self.assertAlmostEqual(result["kl"], max(change[live].mean(),change[quiet].mean()).item(),
+                                   delta=.00001)

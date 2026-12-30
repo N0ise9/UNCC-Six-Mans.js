@@ -239,7 +239,8 @@ class Native(TestCase):
         current.launches[::2, 1:] = 0.
         champion = freeze(current, 0)
         older = freeze(model(sign=-1.), 1)
-        league = League(current, champion, older, fields=40, window=16, seed=324)
+        league = League(current, champion, older, fields=40, window=16, seed=324,
+                        passes=2, reduce_noise=True)
         try:
             home = Path(self.enterContext(TemporaryDirectory()))
             (home / "match").mkdir()
@@ -267,6 +268,11 @@ class Native(TestCase):
                 self.assertEqual(int(game.learners[seat]), 2*mode*field+side*mode)
                 self.assertEqual([f["tick"] for f in packet["frames"]], list(range(16)))
                 b = league.graphs[mode].batch
+                self.assertIn(result["epochs"], (1, 2))
+                self.assertTrue(b.quiet.any())
+                self.assertFalse((b.quiet & (~b.learner | (b.opponent != 1) | b.trial)).any())
+                self.assertTrue(((b.opponent == 1) & b.learner & ~b.quiet).any())
+                self.assertLessEqual(result["transfer"]["commands"], 2*result["decisions"])
                 torch.testing.assert_close(b.reward, b.credits.sum(-1))
                 observed = b.credits[b.learner]
                 for i, key in enumerate(KEYS):

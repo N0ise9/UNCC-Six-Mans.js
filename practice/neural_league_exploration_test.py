@@ -11,7 +11,7 @@ def initial(step=300):
     return report
 
 
-def wave(report, mode, *, ready=True, accepted=True, completed=True, outcome="even",
+def wave(report, mode, *, ready=True, profile_ready=None, accepted=True, completed=True, outcome="even",
          measures=True, goals=2, rival_games=True):
     report["updates"] += int(accepted)
     game = int(completed)
@@ -21,6 +21,8 @@ def wave(report, mode, *, ready=True, accepted=True, completed=True, outcome="ev
                  goalsFor=0, goalsAgainst=goals)
     result = dict(mode=mode, updates=int(accepted), championReady=ready,
                   opponents=dict(champion=champ, nexto=nexto, self={}, history={}))
+    if profile_ready is not None:
+        result["profileReady"] = profile_ready
     if measures:
         result["measures"] = {k: dict(ticks=3000) for k in ("champion", "nexto")}
     schedule.observe(report, result)
@@ -33,6 +35,15 @@ def sample(report, count=1, **kwargs):
 
 
 class ExplorationTest(TestCase):
+    def test_use_whole_wave_champion_check_during_history_swaps(self):
+        report = initial()
+        row = report["explorationState"]["collecting"]["1"]
+        wave(report, 1, ready=True, profile_ready=False)
+        self.assertEqual(row["waves"], 0)
+        wave(report, 1, ready=False, profile_ready=True)
+        self.assertEqual(row["waves"], 1)
+        self.assertEqual(row["champion"]["games"], 1)
+
     def test_rate_moves_once_on_confirmed_trends_and_ignores_one_good_window(self):
         report = initial()
         self.assertEqual(report["learningRate"], 1.e-5)

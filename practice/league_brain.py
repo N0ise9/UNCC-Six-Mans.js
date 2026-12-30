@@ -49,7 +49,8 @@ class Trace:
         h1 = actor.model[:2](x)
         h2 = actor.model[2:4](h1)
         output = actor.model[4](h2)
-        axes, buttons = actor._distribution(output, jump=actor._jump_temperature(x))
+        axes, buttons = actor._distribution(output, jump=actor._jump_temperature(x),
+                                             quiet=batch.quiet[take, seat])
         policy = torch.cat((axes.loc.clamp(-1, 1), buttons.probs), -1)
         path, valid, _ = _flight(states[:, 2:11], _constants(x.device, size*2)[5])
         # Never splice the following game onto the end of this one.

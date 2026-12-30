@@ -185,6 +185,30 @@ function skillRecords(rows, updates) {
   return output;
 }
 
+function controlTransfer(rows) {
+  const output = {};
+  const keys = ["waves", "commands", "opportunities", "sampledLaunch", "directLaunch", "launchAgreement",
+    "sampledJump", "directJump", "jumpAgreement", "sampledBoost", "directBoost", "boostAgreement",
+    "sampledSlide", "directSlide", "slideAgreement"];
+  // Both sides must be able to produce the reported agreement on the same inputs.
+  function valid(total, practice, match, agree) {
+    const both = (practice + match - (total - agree)) / 2;
+    return count(both) && both <= Math.min(practice, match, agree) && agree <= total;
+  }
+  for (const mode of modes) {
+    const v = rows[mode];
+    if (!record(v) || !keys.every(k => count(v[k])) || !v.waves || v.waves > 64 ||
+        !valid(v.commands, v.sampledBoost, v.directBoost, v.boostAgreement) ||
+        !valid(v.commands, v.sampledSlide, v.directSlide, v.slideAgreement) ||
+        !valid(v.opportunities, v.sampledLaunch, v.directLaunch, v.launchAgreement) ||
+        // Launch inputs are a subset of the jump inputs.
+        !valid(v.commands - v.opportunities, v.sampledJump - v.sampledLaunch,
+          v.directJump - v.directLaunch, v.jumpAgreement - v.launchAgreement)) continue;
+    output[mode] = Object.fromEntries(keys.map(k => [k, v[k]]));
+  }
+  return output;
+}
+
 function fuelUsage(rows) {
   const usage = {};
   for (const mode of modes) {
@@ -280,6 +304,18 @@ function leagueSnapshot(row) {
     "sessions", "promotions", "fields", "window", "waves", "decisions", "fineDecisions", "moveUpdates", "moveChosen", "moveOffered"])
     if (count(row[key])) metrics[key] = row[key];
   if (typeof row.precision === "boolean") metrics.precision = row.precision;
+  if (record(row.transfer)) metrics.transfer = controlTransfer(row.transfer);
+  if (count(row.duelFocusSince) && row.duelFocusSince <= metrics.waves)
+    metrics.duelFocusSince = row.duelFocusSince;
+  const { passSince, maxPasses, optimizationPasses, lastPasses } = row;
+  const accepted = row.updates - passSince;
+  if (count(passSince) && passSince <= row.updates && [1, 2].includes(maxPasses) &&
+      count(optimizationPasses) && accepted <= optimizationPasses && optimizationPasses <= 2 * accepted) {
+    Object.assign(metrics, { passSince, maxPasses, optimizationPasses });
+    if (count(lastPasses) && lastPasses <= maxPasses &&
+        (lastPasses !== 2 || optimizationPasses > accepted) &&
+        (lastPasses !== 1 || optimizationPasses < 2 * accepted)) metrics.lastPasses = lastPasses;
+  }
   if (Number.isFinite(row.exploration) && row.exploration >= .1 && row.exploration <= 1)
     metrics.exploration = row.exploration;
   if (Number.isFinite(row.anchorWeight) && row.anchorWeight >= 0 && row.anchorWeight <= 1)

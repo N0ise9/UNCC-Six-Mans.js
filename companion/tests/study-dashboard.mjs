@@ -1883,7 +1883,14 @@ async function verify(firstVisit, skills) {
     check(rows().length===26&&!rewards.textContent.includes("Waiting for idle penalties")&&
       scroller.scrollTop===205&&rewards.open,"Idle refresh duplicated rows or lost the open table");
     layout();
-    Object.assign(window.competitiveLesson,{boostSince:162,boostUsage:{3:{waves:4,decisions:100,
+    check(!visible("leagueTransfer")&&!learning.textContent.includes("Optimization passes"),
+      "Legacy reports invented button choices or optimization passes");
+    const controls={waves:4,commands:100,sampledJump:6,directJump:2,jumpAgreement:96,
+      sampledBoost:25,directBoost:21,boostAgreement:90,sampledSlide:3,directSlide:1,slideAgreement:98,
+      opportunities:12,sampledLaunch:4,directLaunch:0,launchAgreement:8};
+    Object.assign(window.competitiveLesson,{waves:180,duelFocusSince:165,passSince:152,maxPasses:2,
+      optimizationPasses:17,lastPasses:2,transfer:{1:{...controls,waves:8,opportunities:0,sampledLaunch:0,
+        launchAgreement:0},3:controls},boostSince:162,boostUsage:{3:{waves:4,decisions:100,
       empty:67,burns:31,dryRequests:9,dryCommands:30,cappedBurns:1,capped:10,pickups:6,dryFollowed:4,dryBurned:3}}});
     totals.boostWaste={earned:0,cost:.002};
     window.fastRevision++;
@@ -1894,7 +1901,26 @@ async function verify(firstVisit, skills) {
     byId("leagueBoost").open=true;
     check(["67%","30%","31%","75%"].every(s=>byId("leagueBoostTable").textContent.includes(s)),
       "Boost use table mixed actual burn and requests");
+    const transfer=byId("leagueTransfer"),table=byId("leagueTransferTable");
+    check(visible("leagueTransfer")&&!transfer.open&&["1v1 every other batch","15 batches","2 / 2 last batch",
+      "17 passes accepted since update 152","same batch of play","less input variation"].every(s=>learning.textContent.includes(s)),
+      "Missing practice priority, optimizer passes or control comparison");
+    transfer.open=true;
+    const buttons=()=>[...table.querySelectorAll("tbody tr")].map(tr=>[...tr.cells].map(cell=>
+      (cell.querySelector("span")??cell).firstChild.textContent));
+    check(buttons().length===4&&buttons()[0].slice(1).join("/")==="100/6/2/96"&&
+      buttons()[1][0]==="3v3 · Launch"&&table.textContent.includes("33.3%")&&
+      buttons()[2][0].includes("Boost")&&buttons()[3][0].includes("Powerslide")&&
+      byId("leagueTransferWindow").textContent.includes("4 / 64 batches")&&
+      transfer.textContent.includes("exact same inputs"),"Wrong button counts or launch denominator");
+    byId("leagueModes").children[0].click();
+    check(buttons().length===8&&buttons()[1][0]==="1v1 · Launch"&&buttons()[1][1]==="0"&&
+      buttons()[1].slice(2).every(s=>s==="—"),"No launch chances turned into a rate");
+    byId("leagueModes").children[2].click();
+    check(!visible("leagueTransfer")&&!table.textContent,"Mode without controls kept stale results");
+    byId("leagueModes").children[3].click();
     layout();
+    window.competitiveLesson.lastPasses=0;
     delete window.competitiveLesson.boostSince;
     delete window.competitiveLesson.boostUsage;
     delete window.competitiveLesson.netIdleSince;
@@ -1902,6 +1928,9 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(()=>rows().length===25&&!rewards.textContent.includes("Idle in net")&&
       !rewards.textContent.includes("challenge from behind the ball"),"Older report kept the new positioning rules");
+    check(transfer.open&&learning.textContent.includes("0 / 2 last batch"),
+      "Refresh closed the control comparison or hid a rejected batch");
+    delete window.competitiveLesson.transfer;
     delete window.competitiveLesson.offenseSince;
     window.fastRevision++;
     byId("refresh").click();

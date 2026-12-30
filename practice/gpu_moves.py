@@ -70,6 +70,8 @@ class Library:
         self.launches, starts, self.actions, *self.network = [a.to(fields.device) for a in tensors]
         self.spawns = self.launches.new_tensor(SPAWNS)
         self.starts = approach(starts)
+        self.practice_only = 0
+        self.reduced = None
         self.row = torch.full((fields.n, fields.c), -1, dtype=torch.long, device=fields.device)
         self.index = torch.zeros_like(self.row)
         self.blocked = torch.zeros_like(self.row)
@@ -87,6 +89,9 @@ class Library:
         # Avoid a car x library x feature temporary on large field counts.
         cost = (q.square().sum(-1, keepdim=True) + self.starts.square().sum(-1)
                 - 2.*(q @ self.starts.T))
+        if self.practice_only and self.reduced is not None:
+            # Preserve normal exported proposals on the quieter fields.
+            cost[..., :self.practice_only].masked_fill_(self.reduced[..., None], torch.inf)
         return cost.min(-1)
 
     def _propose(self, row, index, launch):

@@ -746,6 +746,10 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueGeneration{margin-top:12px}
 #leagueGeneration label{font-size:14px;font-weight:600}
 #leaguePracticeNotes{margin:12px 0 0}
+#leagueTransferTable :is(td,th){white-space:nowrap;font-variant-numeric:tabular-nums}
+#leagueTransferTable th:first-child{position:sticky;left:0;background:var(--panel)}
+#leagueTransferTable small{margin-left:6px;color:var(--muted)}
+#leagueTransferTable tbody tr:nth-child(4n+1) th{color:var(--blue)}
 .leagueMix{display:flex;height:6px;gap:2px;border-radius:4px;overflow:hidden;margin:12px 0 6px}
 .leagueMix i,.leagueName:before{background:var(--rival)}
 .leagueName:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin:0 6px 1px 0}
@@ -1277,6 +1281,13 @@ footer{margin:20px 3px;max-width:1030px}
           <p id="leagueGuide"></p>
           <div id="leagueBreakdown"></div>
           <p id="leaguePracticeNotes"></p>
+          <details id="leagueTransfer" hidden>
+            <summary>Practice vs match controls</summary>
+            <p>Practice shows the buttons Norm used in open play. Match shows what the same learner would press with exploration off, given the exact same inputs before each update. This comparison can’t predict match results.</p>
+            <p id="leagueTransferWindow" class="sub"></p>
+            <div class="leagueTable" id="leagueTransferTable"></div>
+            <p class="leagueNote">Jump includes held presses. Launch counts just the jump choices from the ground near a high ball or close contest with a predicted intercept within 0.7 seconds. A play can offer several chances. Agreement includes both leaving the button up. Kickoffs, resets, demolished cars and saved moves are excluded.</p>
+          </details>
           <details id="leagueBoost" hidden>
             <summary>Boost use in open play</summary>
             <div class="leagueTable" id="leagueBoostTable"></div>
@@ -5846,6 +5857,32 @@ footer{margin:20px 3px;max-width:1030px}
       card.append(changes);
     }
   }
+  function leagueTransfer(c){
+    const panel=$('leagueTransfer'),data=c.transfer;
+    const modes=(leagueMode?[leagueMode]:[1,2,3]).filter(m=>data?.[m]?.commands);
+    panel.hidden=!modes.length;
+    if(panel.hidden){$('leagueTransferTable').replaceChildren();return;}
+    $('leagueTransferWindow').textContent=modes.map(m=>format(m)+' · Latest '+fmt(data[m].waves)+' / 64 batches').join('   ·   ');
+    const rows=[];
+    for(const m of modes){
+      const v=data[m];
+      function add(name,total,practice,match,agree){
+        const cell=n=>{
+          if(!total)return '—';
+          const text=el('span',fmt(n));
+          text.append(el('small',n&&n/total<.0005?'<0.1%':leaguePercent(n/total)));
+          return text;
+        };
+        rows.push([format(m)+' · '+name,fmt(total),cell(practice),cell(match),cell(agree)]);
+      }
+      add('Jump',v.commands,v.sampledJump,v.directJump,v.jumpAgreement);
+      add('Launch',v.opportunities,v.sampledLaunch,v.directLaunch,v.launchAgreement);
+      add('Boost',v.commands,v.sampledBoost,v.directBoost,v.boostAgreement);
+      add('Powerslide',v.commands,v.sampledSlide,v.directSlide,v.slideAgreement);
+    }
+    memoryTable('leagueTransferTable','Same-input button choices in open play',
+      ['Control','Eligible inputs','Practice presses','Match presses','Agreement'],rows);
+  }
   function leagueBoost(c){
     const panel=$('leagueBoost'),usage=c.boostUsage;
     const modes=(leagueMode?[leagueMode]:[1,2,3]).filter(m=>usage?.[m]?.decisions);
@@ -6303,6 +6340,11 @@ footer{margin:20px 3px;max-width:1030px}
         'Steering warmup · '+(c.updates-c.steeringSince)+' / '+steeringWarmup+' updates':null));
     if(typeof c.precision==='boolean')stats.append(desc('Direct controls',c.precision?'Up to 30 Hz':'15 Hz',
       number(c.fineDecisions)?fmt(c.fineDecisions)+' extra decisions so far':null));
+    if(number(c.duelFocusSince))stats.append(desc('Practice priority','1v1 every other batch',
+      '2v2 and 3v3 alternate in the other half. Active for '+fmt(c.waves-c.duelFocusSince)+' batches.'));
+    if(number(c.passSince))stats.append(desc('Optimization passes',number(c.lastPasses)?
+      fmt(c.lastPasses)+' / '+fmt(c.maxPasses)+' last batch':'Waiting for first batch',
+      fmt(c.optimizationPasses)+' passes accepted since update '+fmt(c.passSince)));
     if(number(c.exploration))stats.append(desc('Exploration scale',fmt(c.exploration,3)+'×','Variation in practice inputs'));
     if(outcomes&&number(c.learningRate))stats.append(desc('Learning rate',fmt(c.learningRate,10),
       'How much direct controls adapt per update. Norm adjusts this rate using practice results.'));
@@ -6316,6 +6358,8 @@ footer{margin:20px 3px;max-width:1030px}
     $('leagueLearning').hidden=!stats.children.length;
     if(!stats.children.length)return;
     panel.append(stats);
+    if(number(c.duelFocusSince))panel.append(el('p','Norm gets more solo decisions in 1v1. On roughly half the fields against the champion, he practices with less input variation to play closer to match conditions.','sub'));
+    if(c.maxPasses===2)panel.append(el('p','A second pass lets Norm learn again from the same batch of play. After warmup, each pass uses half the direct control learning rate. One or two accepted passes count as one learner update.','sub'));
     if(expanded){
       panel.append(el('p','Goal +6 · Conceded −5 · Win +2 · Loss −2. Open the breakdown for individual rewards and penalties.','sub'));
     }else if(outcomes){
@@ -6392,6 +6436,7 @@ footer{margin:20px 3px;max-width:1030px}
       (pool.retained?' (updates '+pool.updates.map(n=>fmt(n)).join(', ')+')':'')+
       (pool.selected==='specialist'?'. The current sparring partner holds a skill record.':
         pool.distinct?'. The current sparring partner comes from the '+(pool.selected==='retained'?'protected':'recent')+' group.':'.');
+    leagueTransfer(c);
     leagueBoost(c);
     leagueSignals(leagueMode&&c.modes?c.allocation?.[leagueMode]:null);
     leagueChecks(c);

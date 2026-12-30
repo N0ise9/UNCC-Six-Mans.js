@@ -154,6 +154,44 @@ test("net idle penalties preserve older totals and start no earlier than offense
   assert.equal(project({rewardsSince:undefined}).netIdleSince,undefined);
 });
 
+test("same-input button counts require consistent pairs and launch subsets by mode", () => {
+  const row=leagueReport(), project=()=>competitiveSnapshot(row).metrics.transfer;
+  assert.equal(project(),undefined);
+  const v={waves:8,commands:100,sampledJump:6,directJump:2,jumpAgreement:96,
+    sampledBoost:25,directBoost:21,boostAgreement:90,sampledSlide:3,directSlide:1,slideAgreement:98,
+    opportunities:12,sampledLaunch:4,directLaunch:0,launchAgreement:8};
+  const noLaunch={...v,opportunities:0,sampledLaunch:0,launchAgreement:0};
+  row.transfer={1:{...v,secret:"private"},2:noLaunch,4:v};
+  assert.deepEqual(project(),{1:v,2:noLaunch});
+  for(const invalid of [{waves:65},{waves:0},{sampledBoost:1.5},{slideAgreement:101},
+    {boostAgreement:91},{jumpAgreement:100},{launchAgreement:9},{opportunities:101},
+    {sampledLaunch:5,launchAgreement:7},{directSlide:undefined}]) {
+    row.transfer[1]={...v,...invalid};
+    assert.deepEqual(project(),{2:noLaunch});
+  }
+});
+
+test("duel priority uses practice batches while accepted passes count learner updates separately", () => {
+  const row=leagueReport(), project=()=>competitiveSnapshot(row).metrics;
+  assert.equal(project().maxPasses,undefined);
+  assert.equal(project().duelFocusSince,undefined);
+  Object.assign(row,{waves:79,duelFocusSince:72,passSince:68,maxPasses:2,optimizationPasses:0});
+  assert.equal(project().lastPasses,undefined);
+  assert.equal(project().optimizationPasses,0);
+  assert.equal(project().duelFocusSince,72);
+  Object.assign(row,{passSince:60,optimizationPasses:13,lastPasses:2});
+  for(const k of ["passSince","optimizationPasses","lastPasses","maxPasses"])assert.equal(project()[k],row[k]);
+  row.lastPasses=0;
+  assert.equal(project().lastPasses,0);
+  row.duelFocusSince=80;
+  assert.equal(project().duelFocusSince,undefined);
+  for(const invalid of [{passSince:69},{maxPasses:3},{optimizationPasses:7},{optimizationPasses:17}])
+    assert.equal(competitiveSnapshot({...row,...invalid}).metrics.passSince,undefined);
+  Object.assign(row,{lastPasses:2,maxPasses:1,optimizationPasses:8});
+  assert.equal(project().maxPasses,1);
+  assert.equal(project().lastPasses,undefined);
+});
+
 test("boost use separates dry commands from measured burns and preserves previous totals", () => {
   const usage = { waves:5, decisions:100, empty:67, low:73, burns:31, capped:10, cappedBurns:3,
     pickups:5, dryPickups:4, dryFollowed:3, dryBurned:2, commands:200, requests:97, dryCommands:132, dryRequests:55 };

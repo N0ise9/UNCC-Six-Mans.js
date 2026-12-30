@@ -13,6 +13,7 @@ from time import monotonic
 from competitive_checks import driver, freeze
 from competitive_train import _restore, _state
 import league_exploration
+import league_modes
 from league_schedule import Schedule
 from league_pool import Pool
 from league_records import Records
@@ -32,6 +33,7 @@ FIRST_EXAM = 120
 EXAM_GAP = 240
 SAVE_EVERY = 12
 STRENGTH_HISTORY = 96
+PASSES = 2
 
 
 def empty_modes():
@@ -50,7 +52,7 @@ def new_report(generation, steps, academy):
 def record(r, result):
     """Each game contributes one result. Self-play has no distinct opposing driver."""
     mode = result["mode"]
-    if mode != 1+r["waves"] % 3 or set(result["opponents"]) != set(RIVALS):
+    if mode != league_modes.next_mode(r) or set(result["opponents"]) != set(RIVALS):
         raise ValueError("Unexpected league field assignment")
     if result["updates"] not in (0, 1) or not 0 < result["decisions"] or result["seconds"] <= 0:
         raise ValueError("Invalid league update")
@@ -154,21 +156,27 @@ class Training:
         self.pick_history(0)
         self.prepare_controls()
 
-    def prepare_controls(self, jumps=None, play_memory=None, profiles=None, fuel=None):
+    def prepare_controls(self, jumps=None, play_memory=None, profiles=None, fuel=None, transfer=None):
         """Upgrade only the mutable learner. Every snapshot owns its cadence."""
         import torch
         from league_jumps import JumpPractice
         from league_play_memory import PlayMemory
         from league_fuel import KEYS as fuel_keys
+        from league_transfer import KEYS as transfer_keys
         r = self.report
         r.setdefault("boostSince", r["updates"])
-        self.fuel = {}
-        for mode in MODES:
-            rows = (fuel or {}).get(mode, [])
-            if (len(rows) > 64 or any(set(row) != set(fuel_keys)
-                    or any(type(n) is not int or n < 0 for n in row.values()) for row in rows)):
-                raise ValueError("Invalid boost history")
-            self.fuel[mode] = deque(rows, maxlen=64)
+        def restore(saved, keys):
+            groups = {}
+            for mode in MODES:
+                rows = (saved or {}).get(mode, [])
+                if (len(rows) > 64 or any(set(row) != set(keys)
+                        or any(type(n) is not int or n < 0 for n in row.values()) for row in rows)):
+                    raise ValueError("Invalid practice counters")
+                groups[mode] = deque(rows, maxlen=64)
+            return groups
+        self.fuel = restore(fuel, fuel_keys)
+        self.transfer = restore(transfer, transfer_keys)
+        self.transfer_report()
         self.boost_report()
         self.play_memory = PlayMemory(r["updates"], play_memory)
         self.profiles = Profiles(profiles)
@@ -214,6 +222,11 @@ class Training:
         self.report["boostUsage"] = {str(m): dict(waves=len(rows),
             **{k: sum(row[k] for row in rows) for k in KEYS}) for m, rows in self.fuel.items() if rows}
 
+    def transfer_report(self):
+        from league_transfer import KEYS
+        self.report["transfer"] = {str(m): dict(waves=len(rows),
+            **{k: sum(row[k] for row in rows) for k in KEYS}) for m, rows in self.transfer.items() if rows}
+
     def pick_history(self, index):
         roster = self.sparring.roster(self.history, self.records.snapshots)
         if type(index) is not int or not 0 <= index < len(roster):
@@ -255,7 +268,7 @@ class Training:
                 raise ValueError("League assessment belongs to a different update")
             driver(self.test["candidate"])
         self.prepare_controls(saved.get("jumps"), saved.get("playMemory"), saved.get("practiceProfiles"),
-                              saved.get("fuel"))
+                              saved.get("fuel"), saved.get("transfer"))
 
     def open(self):
         import torch
@@ -284,6 +297,10 @@ class Training:
                 raise RuntimeError("Missing resumable league checkpoint")
             self.initialise("cuda", academy)
         r = self.report
+        league_modes.configure(r)
+        r.setdefault("passSince", r["updates"])
+        r.setdefault("optimizationPasses", 0)
+        r["maxPasses"] = PASSES
         free = torch.cuda.mem_get_info()[0]
         if free < 5 * 2**30:
             raise MemoryError("Insufficient free GPU memory for three simultaneous leagues")
@@ -296,7 +313,7 @@ class Training:
         moments = self.model.optimizer.state_dict() if r["updates"] else None
         self.gpu = League(self.model, self.champion, self.opponent, moments,
                           fields=fields, window=WINDOW, seed=randbits(31), jump_practice=self.jumps,
-                          play_memory=self.play_memory)
+                          play_memory=self.play_memory, passes=PASSES, reduce_noise=True)
         self.gpu.viewer = lambda update: watch(self.home, r["parentGeneration"], update)
         self.gpu.steering_since = r["steeringSince"]
         self.gpu.mixes = self.schedule.targets()
@@ -332,6 +349,7 @@ class Training:
                              sparring=self.sparring.state(), records=self.records.state(),
                              jumps=self.jumps.state(), playMemory=self.play_memory.state(),
                              practiceProfiles=self.profiles.state(),
+                             transfer={mode: list(rows) for mode, rows in self.transfer.items()},
                              fuel={mode: list(rows) for mode, rows in self.fuel.items()}))
         self.export(self.folder / "candidate.pt", freeze(self.model, self.report["updates"]))
 
@@ -420,14 +438,24 @@ class Training:
                 self.benchmarks.start(r, checks, r["workers"])
         if self.test is not None:
             self.examiner.schedule(self.test, r["workers"])
-        mode = 1+r["waves"] % 3
+        mode = league_modes.next_mode(r)
         self.gpu.exploration = r["exploration"]
         self.gpu.actor.anchor_weight = r["anchorWeight"]
+        # Split the direct driver's scheduled rate across planned passes.
+        # Never compensate for a skipped pass by enlarging a later step.
+        warm = r["updates"]-r["steeringSince"] < league_exploration.STEERING_UPDATES
+        passes = 1 if warm else r.get("maxPasses", 1)
         for group in self.gpu.actor.optimizer.param_groups:
-            group["lr"] = r["learningRate"]
+            group["lr"] = r["learningRate"]/passes
         played = r["updates"]
         result = self.gpu.train(self.model, mode, played)
         record(r, result)
+        if "transfer" in result:
+            self.transfer[mode].append(result["transfer"])
+            self.transfer_report()
+        if "epochs" in result:
+            r["lastPasses"] = result["epochs"]
+            r["optimizationPasses"] = r.get("optimizationPasses", 0)+result["epochs"]
         if "boostUsage" in result:
             self.fuel[mode].append(result["boostUsage"])
             self.boost_report()

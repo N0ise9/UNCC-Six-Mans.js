@@ -15,6 +15,7 @@ from gpu_moves import Library, approach, restore
 from league_rewards import KEYS as REWARDS, Reward
 from league_metrics import Metrics
 from league_fuel import usage
+from league_transfer import measure
 from league_play_memory import SLOTS, PlayMemory
 from league_precision import device_midpoint
 from league_senses import DeviceSenses
@@ -244,6 +245,7 @@ class Turn(NamedTuple):
     pickup: torch.Tensor
     boost_end: torch.Tensor
     alive: torch.Tensor
+    quiet: torch.Tensor
     events: torch.Tensor
 
     @property
@@ -307,6 +309,10 @@ class Games:
         keys, controls = _pad((self.library.starts, self.library.actions))
         self.library.starts = torch.cat((keys.new_full((SLOTS, keys.shape[1]), 1.e3), keys))
         self.library.actions = torch.cat((controls.new_zeros((SLOTS, LENGTH, 8)), controls))
+        self.library.practice_only = SLOTS
+        # Paired colors stay together. Use half the champion field pairs,
+        # leaving the other pair of every four fields fully exploratory.
+        self.reduced = (torch.arange(f.n, device=f.device) % 4 < 2) & getattr(actor, "reduce_noise", False)
         self.play_version = -1
         self.memory_version = model.memory.accepted
         self.clock = Clock(f)
@@ -398,9 +404,11 @@ class Games:
         before = self.own(self.x)
         learner = self.side | (self.active[:, None] == 0)
         driving = learner.repeat_interleave(self.size, -1)
-        free = driving & ~f.cars[..., 18].bool() & ~f.touched.bool().any(-1, keepdim=True)
+        quiet = driving & (self.reduced & (self.active == 1))[:, None]
+        self.library.reduced = quiet
+        free = driving & ~quiet & ~f.cars[..., 18].bool() & ~f.touched.bool().any(-1, keepdim=True)
         trial = self.trials.begin(self.x, free, self.actor._scale)
-        sample = self.actor.sample(self.x, trial=trial)
+        sample = self.actor.sample(self.x, trial=trial, quiet=quiet)
         controls, chosen, moves = self.library.select(self.x, sample.controls,
                                                        f.cars[..., 18], training=True)
         controls = self.trials.apply(controls, trial, chosen, f.cars[..., 18])
@@ -419,7 +427,7 @@ class Games:
         # Snapshot before the second half overwrites the native event buffer.
         first_dodge = f.events[..., 4].bool()
         mx = device_midpoint(self.x, f, controls, self.direction)
-        mid = self.actor.sample(mx)
+        mid = self.actor.sample(mx, quiet=quiet)
         live = ~f.cars[..., 18].bool() & (f.scores == self.clock.scores).all(-1, keepdim=True)
         enabled = driving & ~chosen & live
         correction = self.trials.midpoint(mid.controls, enabled, f.cars, f.touched)
@@ -469,7 +477,7 @@ class Games:
             restart[:, None].expand(-1, f.c), driving, mx, mid.action, mid.log_prob, enabled,
             final, trial, self.active[:, None].expand(-1, f.c),
             self.reward.credits, self.library.proposal, post.events[..., 6].bool(),
-            post.events[..., 3], post.cars[..., 15], ~post.cars[..., 18].bool())),
+            post.events[..., 3], post.cars[..., 15], ~post.cars[..., 18].bool(), quiet)),
             self.categories @ torch.cat((scores.float(), measured), -1))
         self.active.copy_(torch.where(done, self.target, self.active))
         self.categories.copy_(self.active[None] == self.names)
@@ -513,7 +521,7 @@ class Graph:
         self.graph = self.batch = None
         self.fields.__exit__(None, None, None)
 
-    def train(self, model, packets, version, mix, archive, update, viewer=None, steering_age=None):
+    def train(self, model, packets, version, mix, archive, update, viewer=None, steering_age=None, passes=1):
         game, b = self.game, self.batch
         game.refresh(model, packets, version, mix, archive)
         # Check before the wave, including the last window of an old matchup.
@@ -531,8 +539,11 @@ class Graph:
             if steering_age % ROUTE_INTERVAL == 0:
                 example = self.routes.lessons(b)
             practice = Steering(game.actor, steering_age, example)
+        transfer = measure(game.actor, b)
+        # The original timed steering warmup has its own update budget.
         metrics = game.actor.update(*b[:6], game.own(game.x), policy_mask=b.policy,
-                                    movements=b.movements, learner_mask=b.learner, epochs=1,
+                                    movements=b.movements, learner_mask=b.learner, quiet=b.quiet,
+                                    epochs=passes if practice is None else 1,
                                     trial=b.trial, opponent=b.opponent, symmetry_weight=.08, steering=practice,
                                     midpoint=(b.mid_x, b.mid_action, b.mid_logp, b.mid_active))
         if practice is not None and metrics["epochs"]:
@@ -557,7 +568,7 @@ class Graph:
         breakdown = {key: dict(earned=earned, cost=cost)
                      for key, (earned, cost) in zip(REWARDS, totals.tolist(), strict=True)}
         return dict(metrics, impactCredits=useful, entryCredits=prepared, speedCredits=fast,
-                    rewardTotals=breakdown, boostUsage=usage(b),
+                    rewardTotals=breakdown, boostUsage=usage(b), transfer=transfer,
                     acceptedSequences=accepted, updates=int(metrics["epochs"] > 0),
                     opponents=summary(events[:, :len(STATS)].tolist()), measures=measured,
                     actual=active, championReady=ready, profileReady=profile_ready)
@@ -566,7 +577,10 @@ class Graph:
 class League:
     """Train one policy across rotating 1v1, 2v2 and 3v3 full games."""
     def __init__(self, model, champion, history, state=None, *, fields=120, window=128, seed=42,
-                 jump_practice=None, play_memory=None):
+                 jump_practice=None, play_memory=None, passes=1, reduce_noise=False):
+        if type(passes) is not int or passes not in (1, 2) or type(reduce_noise) is not bool:
+            raise ValueError("Invalid practice settings")
+        self.passes = passes
         if (type(fields) is not int or fields < 40 or fields % 40 or type(window) is not int
                 or not 16 <= window <= 512 or fields*3*8//5*window > Actor.max_rows
                 or type(seed) is not int or not 0 <= seed < 2**63-300010):
@@ -584,6 +598,7 @@ class League:
         self.version, self.packets = 0, (champion, history)
         with torch.cuda.stream(self.stream):
             self.actor = Actor(0, device, None)
+            self.actor.reduce_noise = reduce_noise
             self.actor.league_jumps = True
             self.actor.balance_champion = True
             from league_jumps import JumpPractice
@@ -631,7 +646,7 @@ class League:
             viewer = self.viewer(update) if self.viewer else None
             age = None if self.steering_since is None else update-self.steering_since
             result = self.graphs[mode].train(model, self.packets, self.version, self.mixes[mode],
-                                             self.play_memory, update, viewer, age)
+                                             self.play_memory, update, viewer, age, self.passes)
             # Diagnostic samples never enter the optimizer or its random stream.
             if result["updates"]:
                 self.jump_practice.collect(self.graphs[mode].batch)

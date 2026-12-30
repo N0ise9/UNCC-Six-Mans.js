@@ -124,7 +124,9 @@ def observe(report, result):
         initialize(report)
         state = report["explorationState"]
     mode = str(result["mode"])
-    ready = result.get("championReady", True)
+    # Prefer the check covering the whole wave. A history-only bank swap
+    # can leave both banks with exactly the same frozen champion.
+    ready = result.get("profileReady", result.get("championReady", True))
     waiting = state["waiting"][mode]
     state["waiting"][mode] = not ready
     _settings(report)
@@ -132,9 +134,9 @@ def observe(report, result):
         if report["updates"] == WARMUP:
             report["explorationReason"] = "Gathering practice results in all three modes."
         return
-    # Readiness describes the END of a wave. The first ready wave can
-    # still contain the last goals and game results of the outgoing policy.
-    if not ready or waiting:
+    # Legacy reports only checked at the end, so their first ready wave
+    # can still contain goals and game results of the outgoing policy.
+    if not ready or (waiting and "profileReady" not in result):
         return
     if state["cooldown"][mode]:
         state["cooldown"][mode] -= 1
