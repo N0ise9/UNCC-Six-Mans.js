@@ -87,11 +87,15 @@ def exam_due(r):
             all(sum(row["games"] for row in group.values()) > 0 for group in r["modes"].values()))
 
 
-def available_workers(pool, playing):
+def available_workers(pool, playing, replay=False):
     """CUDA graphs and arenas consume memory between startup and the first exam."""
     from academy_workers import MemoryPressure, league_capacity
     from match_train import LAN_WORKERS
     target = min(LAN_WORKERS, pool.workers) if playing else pool.workers
+    if replay:
+        # Leave compute for ZIP reads, decoding, CUDA dispatch and the desktop.
+        # This only changes how many independent test matches run at once.
+        target = min(target, max(1, (os.cpu_count() or pool.workers)//2))
     for n in range(target, 0, -1):
         if n <= len(pool.lanes):
             return n
@@ -469,7 +473,8 @@ class Training:
         baseline = (self.benchmarks is not None and r["updates"] == r["steeringSince"]
                     and not any(row["update"] == r["updates"] for row in r.get("fundamentals", ())))
         if self.test is not None or baseline:
-            r["workers"] = available_workers(self.pool, _lan_playing(self.home))
+            r["workers"] = available_workers(self.pool, _lan_playing(self.home),
+                                             replay=self.school is not None)
             if self.benchmarks is not None and self.examiner.future is None:
                 checks = [self.champion]
                 if self.test is not None:

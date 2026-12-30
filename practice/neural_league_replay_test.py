@@ -26,6 +26,25 @@ def archive(items):
 
 
 class ReplayTests(unittest.TestCase):
+    @patch.object(replay, "READER", Path(__file__))
+    def test_wall_clock_rate_includes_non_training_files_and_resets(self):
+        school = replay.ReplaySchool(training())
+        s = school.study
+        school.measure(0.)
+        s.update(index=50, examples=2500)
+        school.measure(10.)
+        self.assertNotIn("filesPerSecond", s)
+        s.update(index=160, examples=4000)
+        school.measure(20.)
+        self.assertEqual((s["filesPerSecond"], s["examplesPerSecond"]), (8., 200))
+        s.update(index=400, examples=10000)
+        school.measure(140.)
+        self.assertEqual((s["filesPerSecond"], s["examplesPerSecond"]), (2., 50))
+        s.update(index=3, examples=10400)
+        school.measure(141.)
+        self.assertNotIn("filesPerSecond", s)
+        self.assertNotIn("examplesPerSecond", s)
+
     def test_no_cross_play_or_future_inputs(self):
         rows, cars = game(size=1, n=240)
         cars[:, :, :2] = 1000
@@ -168,6 +187,7 @@ class ReplayTests(unittest.TestCase):
         study["noHistory"]["score"] = 65
         self.assertEqual(replay.next_share(study, results[:2]), 100)
         self.assertEqual(replay.next_share(study, results), 75)
+        study["epoch"] = 2
         study["replayPct"] = 75
         self.assertEqual(replay.next_share(study, results), 40)
         played = []
@@ -182,3 +202,26 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(replay.next_share(study, results), 40)
         results[-1]["promote"] = True
         self.assertEqual(replay.next_share(study, results), 10)
+
+    @patch.object(replay, "READER", Path(__file__))
+    def test_first_pass_defers_an_earned_mix_across_resume_and_epoch_boundary(self):
+        t = training()
+        school = replay.ReplaySchool(t)
+        school.study.update(trained=2000, replayPct=75)
+        saved = school.state(0)
+        for _ in range(2):
+            school = replay.ReplaySchool(t, saved)
+            self.assertEqual(school.study["resumeReplayPct"], 75)
+            self.assertEqual(school.study["replayPct"], 100)
+            self.assertTrue(school.due(t.report))  # wave zero otherwise runs PPO
+            saved = school.state(0)
+        school.reader = archive([])
+        school.step(t)
+        self.assertEqual(school.study["epoch"], 2)
+        t.report["updates"] = 12000
+        school = replay.ReplaySchool(t, school.state(0))
+        self.assertFalse(school.due(t.report))
+        self.assertEqual(school.study["replayPct"], 75)
+        self.assertNotIn("resumeReplayPct", school.study)
+        self.assertEqual(school.study["stageSince"], 12000)
+        self.assertEqual(sum(school.due(dict(t.report, waves=i)) for i in range(20)), 15)

@@ -16,7 +16,9 @@ from league_senses import _RATES, _measure
 from match_freedom import INPUTS
 
 
-_CHUNK = 1024
+_CHUNK = 6144
+_GRAPH_CHUNK = 2560
+_GRAPHS = {}
 
 
 def _lag(a):
@@ -26,7 +28,12 @@ def _lag(a):
 def _starts(mask):
     """Index of most recent event, or -1 before the first."""
     i = torch.arange(len(mask), device=mask.device).view(-1, *([1]*(mask.ndim-1)))
-    return torch.where(mask, i, -1).cummax(0).values
+    events = torch.where(mask, i, -1)
+    if mask.is_cuda and mask.ndim > 1:
+        # Parallelize along time, not just the few car or pad columns.
+        events = events.movedim(0, -1).contiguous()
+        return events.cummax(-1).values.movedim(-1, 0)
+    return events.cummax(0).values
 
 
 def _scan(samples, age, rates, previous=None):
@@ -241,9 +248,92 @@ class _History:
         self.exits = torch.cat((prev, now[:-1]), 0)*known
 
 
+class _ObservationGraph:
+    """Capture the live, fixed-size tactical pass once per roster size.
+
+    The replay timeline, pad detection and model inputs stay dynamic. Only
+    the current chunk's rows are copied to the graph. A final short chunk
+    can have unused trailing slots because every scan is forward in time.
+    """
+
+    columns = ("age", "velocity_before", "change", "recent", "progress",
+               "timeline", "traits", "sense_change")
+    carry = ("leader", "cover", "exits", "memory")
+
+    def __init__(self, history, inputs):
+        self.owner = torch.cuda.current_stream(inputs["cars"].device)
+        self.size = _GRAPH_CHUNK
+        # Retain the constants whose addresses are referenced by the graph,
+        # even if another device or roster later evicts them from the LRU.
+        self.constants = field._constants(self.owner.device, inputs["cars"].shape[1])
+
+        def storage(value):
+            return value.new_zeros((self.size, *value.shape[1:]))
+
+        self.buffers = {k: storage(v) for k, v in inputs.items()}
+        self.state = {k: storage(getattr(history, k)) for k in self.columns}
+        self.state.update({k: getattr(history, k)[-1:].clone() for k in self.carry[:-1]})
+        self.state.update(memory=inputs["cars"].new_zeros((inputs["cars"].shape[1], 2, 9)),
+                          rates=history.rates.clone(), chunk=slice(None))
+        side = torch.cuda.Stream(device=self.owner.device)
+        side.wait_stream(self.owner)
+        with torch.cuda.stream(side):
+            self._render()
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph, stream=side):
+                self.output, self.next = self._render()
+        self.owner.wait_stream(side)
+
+    def _render(self):
+        # The graph captures reads from fixed seed buffers and writes to
+        # distinct outputs. Each playback supplies fresh seeds, including
+        # the all-zero history at the start of every new game.
+        h = _History.__new__(_History)
+        vars(h).update(self.state)
+        x = field.observe(**self.buffers, history=h)
+        h.senses(x)
+        return x, {k: getattr(h, k) for k in self.carry}
+
+    def run(self, h, inputs):
+        n = len(inputs["cars"])
+        for key, value in inputs.items():
+            self.buffers[key][:n].copy_(value)
+        for key in self.columns:
+            self.state[key][:n].copy_(getattr(h, key)[h.chunk])
+        for key in self.carry[:-1]:
+            self.state[key].copy_(getattr(h, key)[-1:])
+        if h.memory is None:
+            self.state["memory"].zero_()
+        else:
+            self.state["memory"].copy_(h.memory)
+        self.graph.replay()
+        vars(h).update(self.next)
+        return self.output[:n]
+
+
+def _renderer(cars, history, inputs):
+    device = cars.device
+    if (device.type != "cuda" or len(cars) < 256 or not hasattr(torch.cuda, "CUDAGraph")
+            or torch.cuda.is_current_stream_capturing()):
+        return None
+    key = device, cars.shape[1]
+    if key not in _GRAPHS:
+        # One small graph per mode, never per input length. Leave room for
+        # the optimizer, full-match simulator and other programs on the PC.
+        if torch.cuda.mem_get_info(device)[0] < 3 * 2**30:
+            return None
+        try:
+            _GRAPHS[key] = _ObservationGraph(history, inputs)
+        except (RuntimeError, NotImplementedError, MemoryError):
+            # Unsupported drivers/operations should only cost one attempt.
+            _GRAPHS[key] = None
+    graph = _GRAPHS[key]
+    return graph if graph and graph.owner == torch.cuda.current_stream(device) else None
+
+
 @torch.no_grad()
-def encode(frames, device):
-    """Encode every native frame and seat. Return [time, seats, INPUTS]."""
+def encode(frames, device, *, rows=None):
+    """Encode [time, seats, INPUTS]. Optionally reuse the same frames already uploaded as rows."""
     frames = np.asarray(frames, dtype=np.float32)
     if frames.ndim != 2 or frames.shape[1] not in (58, 100, 142):
         raise ValueError("Expected a timeline with 16 header and 21 per-player fields")
@@ -256,9 +346,15 @@ def encode(frames, device):
             or not np.isfinite(raw[..., :13]).all()):
         raise ValueError("Invalid replay physics or team size")
     reset, main = _timing(frames)
-    rows = torch.as_tensor(np.ascontiguousarray(frames), device=device)
-    boundaries = torch.as_tensor(reset, device=device)
-    index = torch.as_tensor(main, device=device)
+    if rows is None:
+        rows = torch.as_tensor(np.ascontiguousarray(frames), device=device)
+    else:
+        target = torch.device(device)
+        if (rows.shape != frames.shape or rows.dtype != torch.float32 or rows.device.type != target.type
+                or (target.index is not None and rows.device.index != target.index)):
+            raise ValueError("Uploaded rows must match the source replay and device")
+    boundaries = torch.as_tensor(reset, device=rows.device)
+    index = torch.as_tensor(main, device=rows.device)
     d, _, layout, *_ = field._constants(rows.device, count)
     cars, ball, previous, touched, pads, valid = _physics(rows, boundaries, d, layout)
     f, b, p, hits = (v.index_select(0, index) for v in (cars, ball, previous, touched))
@@ -269,14 +365,23 @@ def encode(frames, device):
     middle[main] = False
     mid = np.flatnonzero(middle)
     owners = np.searchsorted(main, mid)-1
-    ref = torch.as_tensor(mid, device=device)
-    owner = torch.as_tensor(owners, device=device)
-    for i in range(0, len(main), _CHUNK):
-        history.chunk = s = slice(i, i+_CHUNK)
+    ref = torch.as_tensor(mid, device=rows.device)
+    owner = torch.as_tensor(owners, device=rows.device)
+    batch = dict(cars=f, ball=b, pads=pads[index], previous=p, scores=rows[index, 4:6],
+                 remaining=rows[index, 3], touched=hits, kickoff=rows[index, 6], opening=opening)
+    graph = _renderer(f, history, batch)
+    chunk = graph.size if graph is not None else _CHUNK
+    if graph is None and rows.is_cuda and torch.cuda.mem_get_info(rows.device)[0] < 3 * 2**30:
+        chunk = min(chunk, 1024)
+    for i in range(0, len(main), chunk):
+        history.chunk = s = slice(i, i+chunk)
         j = index[s]
-        x = field.observe(f[s], b[s], pads[j], p[s], scores=rows[j, 4:6], remaining=rows[j, 3],
-                          touched=hits[s], kickoff=rows[j, 6], opening=opening[s], history=history)
-        history.senses(x)
+        inputs = {k: v[s] for k, v in batch.items()}
+        if graph is None:
+            x = field.observe(**inputs, history=history)
+            history.senses(x)
+        else:
+            x = graph.run(history, inputs)
         out.index_copy_(0, j, x)
         first, end = np.searchsorted(owners, [i, i+len(j)])
         for k in range(first, end, _CHUNK):

@@ -7,11 +7,8 @@ use std::{
     io::{self, IsTerminal, Read, Write},
 };
 use subtr_actor::{
-    Collector, ProcessorView, ReplayProcessor, TimeAdvance,
-    stats::{
-        LivePlayState,
-        analysis_graph::{AnalysisNodeCollector, graph_with_builtin_analysis_nodes},
-    },
+    ProcessorView, ReplayProcessor, TimeAdvance,
+    stats::{FrameEventsState, GameplayState, LivePlayTracker},
 };
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -158,10 +155,8 @@ fn decode(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     if roster.len() != 2 * size || roster.iter().collect::<HashSet<_>>().len() != 2 * size {
         return Err("Ambiguous seats");
     }
-    let mut graph = AnalysisNodeCollector::new(
-        graph_with_builtin_analysis_nodes(["live_play"])
-            .map_err(|_| "Cannot initialize live play")?,
-    );
+    let mut tracker = LivePlayTracker::default();
+    let mut goal_cursor = 0;
     let width = SHARED + roster.len() * CAR;
     let mut row = Vec::with_capacity(width);
     let mut last: Vec<f32> = Vec::with_capacity(width);
@@ -171,12 +166,30 @@ fn decode(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     let mut respawn_at = 0.;
     let mut ended = false;
     let mut cut = true;
-    let mut collect = |v: &dyn ProcessorView, f: &boxcars::Frame, i: usize, _: f32| {
+    let mut collect = |v: &dyn ProcessorView, f: &boxcars::Frame, _: usize, _: f32| {
         let next = Ok(TimeAdvance::NextFrame);
         if ended {
             return next;
         }
-        graph.process_frame(v, f, i, f.time)?;
+        // Feed the library's live-play tracker only its phase inputs. The
+        // generic graph also interpolates every car and collects unrelated
+        // controls, stats and events before we read the native packets.
+        let team_scores = v.get_team_scores().ok();
+        let gameplay = GameplayState {
+            game_state: v.get_game_state(),
+            ball_has_been_hit: v.get_ball_has_been_hit().ok(),
+            kickoff_countdown_time: v.get_replicated_game_state_time_remaining().ok(),
+            team_zero_score: team_scores.map(|s| s.0),
+            team_one_score: team_scores.map(|s| s.1),
+            ..Default::default()
+        };
+        let goals = v.goal_events();
+        let events = FrameEventsState {
+            goal_events: goals[goal_cursor.min(goals.len())..].to_vec(),
+            ..Default::default()
+        };
+        goal_cursor = goals.len();
+        let live = tracker.state_parts(&gameplay, &events);
         // Team score properties can be absent even in full competitive games.
         for goal in v.current_frame_goal_events() {
             if goal.scoring_team_is_team_0 {
@@ -185,8 +198,7 @@ fn decode(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
                 goal_count.1 += 1;
             }
         }
-        let scores = v
-            .get_team_scores()
+        let scores = team_scores
             .map(|(blue, orange)| (goal_count.0.max(blue), goal_count.1.max(orange)))
             .unwrap_or(goal_count);
         // Demolished cars replicate a stationary placeholder until respawn.
@@ -203,27 +215,15 @@ fn decode(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
             state,
             Some("MatchEnded" | "PostMatch" | "GameOver" | "Ended")
         );
-        let live = graph
-            .graph()
-            .state::<LivePlayState>()
-            .filter(|s| s.counts_toward_player_motion());
         row.clear();
         if ended
-            || live.is_none()
+            || !live.counts_toward_player_motion()
             || !v.current_frame_goal_events().is_empty()
             || f.time < respawn_at
             || v.current_in_game_team_player_counts() != [size, size]
             || v.player_count() != roster.len()
             || last.first().is_some_and(|t| f.time <= *t)
-            || sample(
-                &mut row,
-                v,
-                &roster,
-                f.time,
-                live.is_some_and(|s| !s.is_live_play),
-                scores,
-            )
-            .is_none()
+            || sample(&mut row, v, &roster, f.time, !live.is_live_play, scores).is_none()
         {
             cut = true;
             return next;
@@ -249,9 +249,38 @@ fn decode(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
+// Requests and replies are prefixed by a u32 little-endian byte count.
+// A zero response denotes a rejected replay, never a partial matrix.
+fn stream(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    loop {
+        let mut len = [0; 4];
+        if input.read(&mut len[..1])? == 0 {
+            return Ok(());
+        }
+        input.read_exact(&mut len[1..])?;
+        let size = u32::from_le_bytes(len) as usize;
+        if size as u64 > MAX_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        bytes.resize(size, 0);
+        input.read_exact(&mut bytes)?;
+        let decoded = decode(&bytes).unwrap_or_default();
+        output.write_all(&(decoded.len() as u32).to_le_bytes())?;
+        output.write_all(&decoded)?;
+        output.flush()?;
+    }
+}
+
 fn run() -> Result<(), &'static str> {
     if io::stdin().is_terminal() || io::stdout().is_terminal() {
         return Err("Pipe a replay in and capture binary stdout");
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--stream")
+    {
+        return stream(io::stdin().lock(), io::stdout().lock()).map_err(|_| "Replay stream failed");
     }
     let mut bytes = Vec::new();
     io::stdin()
@@ -282,6 +311,17 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_rejects_bad_replays_without_losing_framing() {
+        let mut output = Vec::new();
+        let mut input = vec![3, 0, 0, 0, 1, 2, 3, 2, 0, 0, 0, 4, 5];
+        stream(&input[..], &mut output).unwrap();
+        assert_eq!(output, [0; 8]);
+        input.pop();
+        assert!(stream(&input[..], &mut Vec::new()).is_err());
+        assert!(stream(&u32::MAX.to_le_bytes()[..], &mut Vec::new()).is_err());
+    }
 
     #[test]
     fn controls_preserve_absence_and_signed_edges() {

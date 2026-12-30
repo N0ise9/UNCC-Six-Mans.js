@@ -145,6 +145,9 @@ class Counting(TestCase):
             pool.lanes = [None]*12
             self.assertEqual(league.available_workers(pool, True), LAN_WORKERS)
             self.assertEqual(league.available_workers(pool, False), 12)
+            with patch("os.cpu_count", return_value=16):
+                self.assertEqual(league.available_workers(pool, False, replay=True), 8)
+                self.assertEqual(league.available_workers(pool, True, replay=True), min(8, LAN_WORKERS))
 
 
 class Checkpoints(TestCase):

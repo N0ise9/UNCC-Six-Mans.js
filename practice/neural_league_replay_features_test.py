@@ -60,6 +60,61 @@ def serial(rows, size):
 
 
 class ReplayFeaturesTest(unittest.TestCase):
+    def test_reuse_uploaded_rows_and_reject_incompatible_buffers(self):
+        rows, _ = game(3)
+        data = torch.from_numpy(rows.copy())
+        expected = replay.encode(rows, "cpu")
+        torch.testing.assert_close(replay.encode(rows, "cpu", rows=data), expected)
+        for invalid in (data.double(), data[:-1], data[:, :-1]):
+            with self.assertRaises(ValueError):
+                replay.encode(rows, "cpu", rows=invalid)
+
+    def test_unsupported_graph_or_low_memory_keeps_eager_encoder(self):
+        class Cars:
+            shape = (300, 4)
+            device = torch.device("cuda:0")
+
+            def __len__(self):
+                return self.shape[0]
+
+        with (
+            patch.object(replay, "_GRAPHS", {}),
+            patch.object(torch.cuda, "is_current_stream_capturing", return_value=False),
+            patch.object(torch.cuda, "mem_get_info") as info,
+            patch.object(replay, "_ObservationGraph", side_effect=RuntimeError("unsupported")) as build,
+        ):
+            info.return_value = (2 * 2**30, 16 * 2**30)
+            self.assertIsNone(replay._renderer(Cars(), None, None))
+            build.assert_not_called()
+            info.return_value = (8 * 2**30, 16 * 2**30)
+            self.assertIsNone(replay._renderer(Cars(), None, None))
+            self.assertIsNone(replay._renderer(Cars(), None, None))
+            build.assert_called_once()
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA unavailable")
+    def test_cuda_graph_reuses_buffers_without_crossing_games_chunks_or_segments(self):
+        if torch.cuda.mem_get_info()[0] < 3 * 2**30:
+            self.skipTest("Insufficient spare GPU memory for graph capture")
+        with patch.object(replay, "_GRAPHS", {}), patch.object(replay, "_GRAPH_CHUNK", 128):
+            for size in (1, 2, 3):
+                for n in (769, 579):
+                    with self.subTest(size=size, n=n):
+                        rows, raw = game(size, n)
+                        raw[1::5, :, 14:] = np.nan
+                        uploaded = torch.from_numpy(rows).to("cuda")
+                        with patch.object(replay, "_renderer", return_value=None):
+                            direct = replay.encode(rows, "cuda", rows=uploaded)
+                        actual = replay.encode(rows, "cuda", rows=uploaded)
+                        torch.testing.assert_close(actual, direct, atol=2e-5, rtol=2e-5)
+                        self.assertIsNotNone(replay._GRAPHS[(actual.device, 2*size)])
+                        # Current labels and later states must never change any
+                        # earlier input, even when the graph reuses storage.
+                        raw[343, :, 14:] = np.nan
+                        raw[344:, :, :6] *= -1
+                        again = replay.encode(rows, "cuda")
+                        torch.testing.assert_close(again[:344], actual[:344], atol=2e-5, rtol=2e-5)
+            self.assertEqual(len(replay._GRAPHS), 3)
+
     def test_parallel_matches_live_encoder_across_chunks_and_restarts(self):
         for size in (1, 2, 3):
             with self.subTest(size=size), patch.object(replay, "_CHUNK", 4):

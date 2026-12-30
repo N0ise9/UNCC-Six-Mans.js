@@ -4,11 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 import subprocess
+from time import monotonic
 
 import numpy as np
 import torch
 
 from league_imitation import Imitation, combine, lesson, mask_history, scores, SOURCE_WEIGHT
+from league_replay_decode import DecoderPool
 from league_replay_source import stream
 
 READER = (Path(__file__).resolve().parents[1] / "release/neural-reader/"
@@ -32,26 +34,6 @@ def prepare_reader():
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def decode(raw):
-    if not raw:
-        return None
-    try:
-        run = subprocess.run([str(READER)], input=raw, capture_output=True, timeout=45,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired:
-        return None
-    if run.returncode or not run.stdout:
-        return None
-    flat = np.frombuffer(run.stdout, dtype="<f4")
-    if len(flat) < 16 or flat[1] not in (1., 2., 3.):
-        raise ValueError("Wrong league replay reader format")
-    frames = flat.reshape(-1, 16+42*int(flat[1]))
-    if (len(frames) < 2 or np.any(np.diff(frames[:, 0]) <= 0)
-            or np.any(np.diff(frames[:, 2]) < 0)):
-        return None
-    return frames.copy()
-
-
 def held_out(key):
     return int(key[:8], 16) % 10 == 0
 
@@ -59,10 +41,11 @@ def held_out(key):
 def decoded(home, cursor, seen, workers):
     """Bound the queue. Prefetched results never advance the saved cursor."""
     pending = deque()
-    with closing(stream(home, cursor)) as rows, ThreadPoolExecutor(workers) as pool:
+    with (closing(stream(home, cursor)) as rows, DecoderPool(READER, workers) as readers,
+          ThreadPoolExecutor(workers) as pool):
         try:
             for after, key, source, raw in rows:
-                task = pool.submit(decode, raw) if key not in seen else None
+                task = pool.submit(readers.decode, raw) if key not in seen else None
                 pending.append((after, key, source, task))
                 if len(pending) >= 2*workers:
                     a, k, s, job = pending.popleft()
@@ -136,6 +119,14 @@ class ReplaySchool:
                 for value in state.values():
                     value.zero_()
         self.study = r["replayStudy"]
+        if self.study["epoch"] == 1 and self.study["replayPct"] < 100:
+            # A previously qualified blend resumes after the entire first
+            # pass, even if the trainer restarts in the middle of the library.
+            self.study["resumeReplayPct"] = self.study["replayPct"]
+            self.study["replayPct"] = 100
+        self.pace = deque()
+        self.study.pop("filesPerSecond", None)
+        self.study.pop("examplesPerSecond", None)
         self.reader = None
         self.cursor = saved["cursor"] if saved else None
         self.seen = set()
@@ -168,6 +159,11 @@ class ReplaySchool:
             self.reader = None
 
     def due(self, r):
+        if self.study["epoch"] == 1:
+            return True
+        if "resumeReplayPct" in self.study:
+            # Require fresh tests in the restored mix before reducing it.
+            self.study.update(replayPct=self.study.pop("resumeReplayPct"), stageSince=r["updates"])
         pct = next_share(self.study, r["strengthHistory"])
         if pct != self.study["replayPct"]:
             self.study.update(replayPct=pct, stageSince=r["updates"])
@@ -248,7 +244,7 @@ class ReplaySchool:
         # independent when match updates rejoin the schedule.
         scale = min(1., (400/s["trained"])**.5)
         cap = {100: .00025, 75: .00004, 40: .000012, 10: .000004}
-        lr = min(cap[s["replayPct"]], max(.000004, .00025*scale))
+        lr = min(cap[s.get("resumeReplayPct", s["replayPct"])], max(.000004, .00025*scale))
         for group in self.learner.optimizer.param_groups:
             group["lr"] = lr
         pending = []
@@ -265,3 +261,19 @@ class ReplaySchool:
         training.model.steps += 1
         for k in ("updates", "waves", "replayWaves"):
             training.report[k] += 1
+        self.measure(monotonic())
+
+    def measure(self, now):
+        """Include reads, tests, saves and mixed practice in elapsed wall time."""
+        s = self.study
+        if self.pace and self.pace[-1][1] >= s["index"]:
+            self.pace.clear()
+            s.pop("filesPerSecond", None)
+            s.pop("examplesPerSecond", None)
+        self.pace.append((now, s["index"], s["examples"]))
+        while len(self.pace) > 1 and now-self.pace[1][0] >= 120:
+            self.pace.popleft()
+        start, index, count = self.pace[0]
+        if now-start >= 15:
+            s.update(filesPerSecond=round((s["index"]-index)/(now-start), 3),
+                     examplesPerSecond=round((s["examples"]-count)/(now-start)))

@@ -1988,6 +1988,7 @@ async function verify(firstVisit, skills) {
     layout();
     const study=window.competitiveLesson.replayStudy={since:151,epoch:1,index:20,total:300000,trained:15,
       validation:2,skipped:1,duplicates:2,frames:65000,examples:158000,passes:30,batches:60,replayPct:100,
+      filesPerSecond:12.5,examplesPerSecond:387000,resumeReplayPct:75,
       bySource:{pro:5,ssl:8,elite:2},byMode:{1:7,2:3,3:5},heldOut:null,baseline:null};
     window.fastRevision++;
     byId("refresh").click();
@@ -1996,6 +1997,9 @@ async function verify(firstVisit, skills) {
     check(!visible("leaguePracticeData")&&!visible("leagueLearning")&&visible("leagueStrength")&&visible("leagueCheck")&&
       byId("competitiveState").textContent.includes("Learning from replays")&&
       byId("leagueMeta").textContent.includes("158,000 player examples")&&
+      byId("leagueMeta").textContent.includes("387,000 player examples/s")&&
+      byId("leagueMeta").textContent.includes("6 h 40 min left")&&
+      library.textContent.includes("75% replays and 25% simulated matches")&&
       ["20 of 300,000","2 held out","2 duplicates","1 skipped","2v2 3","SSL 8"].every(s=>library.textContent.includes(s)),
       "Replay phase used stale practice data, lost check results or counted unavailable games");
     study.baseline={steer:.457,throttle:.2,jumpF1:0,boostF1:32,slideF1:36,score:47};

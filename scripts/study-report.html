@@ -6565,11 +6565,20 @@ header>.right{max-width:490px}
     const library=el('div'),quality=el('div'),bar=el('div',null,'track'),fill=el('i');
     fill.style.width=(r.total?100*r.index/r.total:0)+'%';
     bar.append(fill);
+    if(c.running&&r.filesPerSecond>0&&r.total>r.index){
+      const minutes=Math.ceil((r.total-r.index)/r.filesPerSecond/60);
+      const remaining=minutes<60?minutes+' min':Math.floor(minutes/60)+' h '+minutes%60+' min';
+      meta.append(el('small',fmt(r.filesPerSecond,2)+' files/s'),
+        el('small',fmt(r.examplesPerSecond)+' player examples/s'),
+        el('small','About '+remaining+' left in this pass at the recent rate'));
+    }
     library.append(el('h3','Replay library · Epoch '+fmt(r.epoch)),
       el('p',r.total?fmt(r.index)+' of '+fmt(r.total)+' files reviewed · '+num(100*r.index/r.total,'%',3):
         'Indexing replay sources…'),bar,
       el('p',fmt(r.replayPct)+'% of training batches use replays. '+(r.replayPct===100?
-        'Full-match practice is paused.':'The remaining batches use simulated matches.')),
+        'Full-match practice is paused.':'The remaining batches use simulated matches.')+
+        (r.epoch===1&&r.replayPct===100&&r.resumeReplayPct?' After the first pass, training resumes at '+
+          fmt(r.resumeReplayPct)+'% replays and '+fmt(100-r.resumeReplayPct)+'% simulated matches.':'')),
       replayMix('Training by mode',[1,2,3].map(m=>[format(m),r.byMode[m]])),
       replayMix('Training by source',[['Pro',r.bySource.pro],['SSL',r.bySource.ssl],['Other high-level',r.bySource.elite]]),
       el('p',fmt(r.validation)+' held out for testing · '+fmt(r.duplicates)+' duplicates · '+fmt(r.skipped)+' skipped','sub'),

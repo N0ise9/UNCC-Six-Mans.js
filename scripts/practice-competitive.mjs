@@ -313,6 +313,10 @@ function replayStudy(row, updates) {
   }
   for (const key of ["baseline", "heldOut", "noHistoryBaseline", "noHistory"])
     result[key] = imitationScores(row[key]);
+  if (points(row.filesPerSecond) && row.filesPerSecond > 0 && count(row.examplesPerSecond))
+    Object.assign(result, { filesPerSecond:row.filesPerSecond, examplesPerSecond:row.examplesPerSecond });
+  if (row.epoch === 1 && row.replayPct === 100 && [75,40,10].includes(row.resumeReplayPct))
+    result.resumeReplayPct = row.resumeReplayPct;
   return result;
 }
 

@@ -4,8 +4,15 @@ These are inverse dynamics targets, never observations or raw human inputs.
 The estimate stored at t uses the transition to the next distinct car packet.
 """
 import math
+from functools import lru_cache
 
 import torch
+
+
+@lru_cache(maxsize=None)
+def _air_coefficients(device):
+    return tuple(torch.tensor(row, device=device, dtype=torch.float32)
+                 for row in ((30., 20., 50.), (130., 95., 400.), (1., 1., 0.)))
 
 
 def _axes(q):
@@ -33,8 +40,10 @@ def _free(rows, raw):
     # and angular displacement below. Never treat an absent marker as a label.
     events = (raw[..., 19:21] > .5).any(-1)
     tick = rows[:, :1]
-    prior = torch.where(events, tick, -torch.inf).cummax(0).values
-    future = torch.where(events, tick, torch.inf).flip(0).cummin(0).values.flip(0)
+    # Scan along the contiguous time dimension so the GPU can distribute
+    # the work across thousands of timestamps instead of just 2–6 cars.
+    prior = torch.where(events, tick, -torch.inf).T.contiguous().cummax(1).values.T
+    future = torch.where(events, tick, torch.inf).T.contiguous().flip(1).cummin(1).values.flip(1).T
     clear &= (tick-prior > .85) & (future-tick > .28)
     clear &= raw[..., 10:13].square().sum(-1) < 4.75**2
     clear &= (raw[..., 6:10].square().sum(-1)-1).abs() < .002
@@ -60,7 +69,7 @@ def infer(frames, device):
     changed |= (rows[1:, 2:3] != rows[:-1, 2:3])
     tick = torch.arange(1, n, device=device)[:, None]
     seat = torch.arange(count, device=device)[None, :]
-    end = torch.where(changed, tick, n-1).flip(0).cummin(0).values.flip(0)
+    end = torch.where(changed, tick, n-1).T.contiguous().flip(1).cummin(1).values.flip(1).T
     blocked = (~free).cumsum(0, dtype=torch.int32)
     valid = free[:-1] & (blocked[end, seat] == blocked[:-1])
     valid[1:] &= changed[:-1]
@@ -98,10 +107,11 @@ def infer(frames, device):
     accel = _dot(axes, ((w1-w0)/dt).unsqueeze(-2))
     spin = _dot(axes, ((w0+w1)*.5-(w1-w0)/(240*dt)).unsqueeze(-2))
     unit = 1000*math.tau/65536
-    damping = spin*rows.new_tensor((30., 20., 50.))*unit
-    torque = rows.new_tensor((130., 95., 400.))*unit
+    damp, strength, axes_mask = _air_coefficients(rows.device)
+    damping = spin*damp*unit
+    torque = strength*unit
     net = accel+damping
-    slope = torque + damping*net.sign()*rows.new_tensor((1., 1., 0.))
+    slope = torque + damping*net.sign()*axes_mask
     estimate = net/slope.clamp_min(.1)
     usable = (slope > torque*.28) & (estimate.abs() <= 1.12)
     good = valid & (estimate.abs() <= 1.30).all(-1)
