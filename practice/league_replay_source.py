@@ -42,13 +42,20 @@ def _linked(info):
 
 
 def _roots(home):
-    drop = Path((Path(home) / "bot-home.txt").read_text(encoding="utf-8-sig").strip()) / "Replay Training"
-    config = drop / "Sources.txt"
-    roots = [drop]
+    # A dedicated list lets the learner read an archive without enabling
+    # ingestion of the same games by the Discord bot.
+    config = Path(home) / "competitive" / "league" / "Sources.txt"
+    roots = []
     try:
         info = config.lstat()
     except FileNotFoundError:
-        return roots
+        drop = Path((Path(home) / "bot-home.txt").read_text(encoding="utf-8-sig").strip()) / "Replay Training"
+        config = drop / "Sources.txt"
+        roots.append(drop)
+        try:
+            info = config.lstat()
+        except FileNotFoundError:
+            return roots
     if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 65536:
         raise ValueError("Invalid Replay Training Sources.txt")
     for line in config.read_text(encoding="utf-8-sig").splitlines():
@@ -245,6 +252,9 @@ def stream(home, cursor=None, *, cache_labels=True):
             order.extend((i / len(group), rank, record) for i, record in enumerate(group))
         order.sort(key=lambda row: row[0])
         groups.clear()
+        if not order and cursor and cursor.get("total", 0):
+            # A missing library is not evidence of finishing the first pass.
+            raise FileNotFoundError("No replays available to resume. Check the replay folders in Sources.txt.")
         digest = signature.hexdigest()
         start = int(cursor["index"]) if cursor and cursor.get("signature") == digest else 0
         for i in range(start, len(order)):

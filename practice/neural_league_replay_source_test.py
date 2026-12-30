@@ -37,6 +37,25 @@ class LibraryTests(unittest.TestCase):
         raw = b"opaque"
         self.assertEqual(key(raw), hashlib.sha256(raw).hexdigest())
 
+    def test_neural_sources_resume_same_library_independently_of_bot(self):
+        for name in ("a", "b"):
+            (self.library / f"{name}.replay").write_bytes(name.encode())
+        games = list(library.stream(self.home))
+        cursor = games[0][0]
+        discord = self.drop / "Sources.txt"
+        discord.write_text("# disabled")
+        with self.assertRaises(FileNotFoundError):
+            list(library.stream(self.home, cursor))
+        sources = self.home / "competitive" / "league" / "Sources.txt"
+        sources.parent.mkdir()
+        sources.write_text(f'# separate\n"{self.library}"\n', encoding="utf-8")
+        (self.drop / "bot-only.replay").write_bytes(b"bot")
+        self.assertEqual(list(library.stream(self.home, cursor)), games[1:])
+        self.assertEqual(discord.read_text(), "# disabled")
+        sources.write_text("# empty")
+        with self.assertRaises(FileNotFoundError):
+            list(library.stream(self.home, cursor))
+
     def test_mode_metadata_zip64_resume_and_cache(self):
         def ssl(player):
             return {"id": {"platform":"steam", "id":player}, "rank":{"id":"supersonic-legend", "tier":22}}
