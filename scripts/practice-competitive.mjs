@@ -380,6 +380,38 @@ function designMatch(row) {
   return { ...combined, byMode };
 }
 
+function independentMatches(row, output) {
+  const {stage, games, planned, candidate, champion} = output;
+  const qualifying = stage === "confirmation", benchmark = stage === "assessment";
+  const design = output.designs[0];
+  output.independentNexto = true;
+  output.nexto = null;
+  if (row.nextoUnavailable === true) output.nextoUnavailable = true;
+  // Keep the trainer visible even if a stale mixed-game counter is reported.
+  const validPlan = qualifying ? planned === 24 || (planned === 72 && games >= 24) :
+    planned === (benchmark ? 12 : 0);
+  if (!validPlan) {
+    output.games = output.planned = 0;
+    design.match = null;
+    return;
+  }
+  // The LAN champion may have changed before the benchmark started.
+  if (count(row.challengedChampion) && row.challengedChampion < candidate &&
+      (row.challengedChampion === champion || (!qualifying && candidate === champion)))
+    output.challengedChampion = row.challengedChampion;
+  const fits = (score, total, completed) => score && score.games === completed &&
+    modes.every(m => (score.byMode[m]?.games ?? 0) <= total / modes.length);
+  const direct = design.match;
+  if (qualifying) {
+    if (!fits(direct, planned, games)) design.match = null;
+    return;
+  }
+  if (![24,72].includes(direct?.games) || !fits(direct, direct.games, direct.games)) design.match = null;
+  const nexto = designMatch(row.nexto);
+  const expected = benchmark ? games : output.nextoUnavailable ? nexto?.games : 12;
+  if (fits(nexto, 12, expected)) output.nexto = nexto;
+}
+
 function planningValidation(row) {
   if (!record(row) || !count(row.games) || !row.games || row.games > 32 ||
       !Array.isArray(row.horizons) || row.horizons.length !== 5 || !record(row.timing)) return;
@@ -513,7 +545,7 @@ function architectureSearch(row) {
     output.large = true;
     const planning = planningPractice(row.planning);
     if (planning) output.planning = planning;
-    output.comparison = designMatch(row.comparison);
+    if (row.independentNexto !== true) output.comparison = designMatch(row.comparison);
     if (count(row.candidate)) output.candidate = row.candidate;
     if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;
     const progress = learningProgress(row.progress, row.trained);
@@ -559,9 +591,8 @@ function architectureSearch(row) {
       seconds:points(entry.seconds) ? entry.seconds : null,
       latencyMs:points(entry.latencyMs) ? entry.latencyMs : null,
       validation:designValidation(entry.validation),
-      // An earlier confirmation can still occupy this field while a new
-      // candidate plays its initial mirrored games against Residual.
-      match:large && row.stage === "assessment" ? null : designMatch(entry.match),
+      // Legacy assessments carry the previous candidate's champion result.
+      match:large && row.independentNexto !== true && row.stage === "assessment" ? null : designMatch(entry.match),
       drills:record(drills) && count(drills.defense) && drills.defense <= 24 &&
         count(drills.recovery) && drills.recovery <= 18 && count(drills.approaches) && drills.approaches <= 120
         ? { defense:drills.defense, recovery:drills.recovery, approaches:drills.approaches,
@@ -570,6 +601,7 @@ function architectureSearch(row) {
   }
   if (large) {
     if (output.designs.length !== 1) return;
+    if (row.independentNexto === true) independentMatches(row, output);
     if (count(row.actorParams) && row.actorParams > 0 && row.actorParams <= output.designs[0].params)
       output.actorParams = row.actorParams;
   }

@@ -783,6 +783,10 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueContest .checkModes span:last-child{margin-right:0}
 #leagueContest .track{margin:5px 0}
 #leagueContest .track i{background:var(--blue)}
+#leagueNextoBenchmark{border-top:1px solid var(--line);margin-top:14px;padding-top:10px}
+#leagueNextoBenchmark .row{min-height:0;gap:2px 10px}
+#leagueNextoBenchmark .checkScore{font-size:15px;margin-top:5px}
+#leagueNextoBenchmark .track i{background:var(--violet)}
 #leagueDrivingRows>div{display:grid;grid-template-columns:minmax(110px,1.4fr) minmax(40px,1.5fr) 80px 98px;align-items:center;gap:12px;text-align:right;padding:10px 0;border-top:1px solid var(--line)}
 #leagueDrivingRows>div:first-child{border:0;padding-bottom:7px;font-size:12px;color:var(--muted)}
 #leagueDrivingRows span:first-child{text-align:left}
@@ -1816,9 +1820,10 @@ header>.right{max-width:490px}
           <div id="leagueCheck"></div>
           <details id="leaguePromotionRules" hidden>
             <summary>How Norm earns the championship</summary>
-            <p>Norm starts with 24 games against the champion. Both drivers also play 24 games each against Nexto. A candidate advances with at least two more wins than losses, one more win and a positive goal difference, or an even record and a lead of at least four goals.</p>
-            <p>The second round adds 48 direct games from fresh mirrored starts and 12 games per driver against Nexto. Norm needs at least four more direct wins than losses in this round and a positive goal difference both here and overall. The advantage must hold across at least six decisive mirrored pairs with a one-sided sign test of 10% or less.</p>
-            <p>A mode blocks promotion if losses exceed wins by at least two games in the first round and four in the second. A decline against Nexto must repeat on the same measure and in the same mode or overall. In each round, the candidate must trail on at least two thirds of matched starts and fall behind by 25 percentage points in score or by at least three goals per game and 20% of the champion’s goals conceded.</p>
+            <p>Only games against the champion decide promotion. Nexto is a separate benchmark.</p>
+            <p>Norm starts with 24 games against the champion. A candidate advances with at least two more wins than losses, one more win and a positive goal difference, or an even record and a lead of at least four goals.</p>
+            <p>The second round adds 48 direct games from fresh mirrored starts. Norm needs at least four more wins than losses in this round and a positive goal difference both here and overall. The advantage must hold across at least six decisive mirrored pairs with a one-sided sign test of 10% or less.</p>
+            <p>A mode blocks promotion if losses exceed wins by at least two games in the first round and four in the second.</p>
           </details>
           <ol id="leagueHistory" aria-label="Recent champion decisions"></ol>
         </section>
@@ -6964,7 +6969,8 @@ header>.right{max-width:490px}
   let competitiveExpiry;
   const searchStages={practice:'Training designs',assessment:'Testing designs',confirmation:'Confirming results',complete:'Comparison complete'};
   const largeStages={practice:'Training the large network',assessment:'Testing against Residual',confirmation:'Checking the champion',complete:'Check complete'};
-  const networkStage=s=>(s.large?largeStages:searchStages)[s.stage];
+  const networkStage=s=>s.independentNexto&&s.stage==='assessment'?'Benchmarking against Nexto':
+    (s.large?largeStages:searchStages)[s.stage];
   function showCompetitiveControls(ai){
     const c=ai.competitive,state=$('competitiveState'),start=$('competitiveStart'),stop=$('competitiveStop');
     const busy=ai.watching||ai.stopping,ready=!!c.parentGeneration||ai.match?.stage===7;
@@ -7815,27 +7821,37 @@ header>.right{max-width:490px}
       desc('Simulated games',fmt(s.simStats?.finished),'Completed in self-play'),
       desc('Next candidate',s.target?(left?fmt(left):'Ready'):'—',s.target&&left?'Training replays left':s.target?'Practice block complete':null,'blue'));
   }
+  function contestProgress(panel,s,suffix=''){
+    if(!s.planned)return;
+    const bar=el('div',null,'track'),fill=el('i');
+    fill.style.width=100*s.games/s.planned+'%';
+    bar.append(fill);
+    panel.append(bar,el('small',fmt(s.games)+' / '+fmt(s.planned)+' games'+suffix));
+  }
+  function contestScore(match,benchmark=false){
+    const score=el('div',null,'checkScore');
+    score.append(el('span',fmt(match.wins)+(match.wins===1?' win':' wins'),benchmark?'':'mint'),
+      el('span',fmt(match.draws)+(match.draws===1?' draw':' draws'),'sub'),
+      el('span',fmt(match.losses)+(match.losses===1?' loss':' losses'),benchmark?'':'amber'),
+      el('small',fmt(match.goalsFor)+'–'+fmt(match.goalsAgainst)+' goals'));
+    return score;
+  }
   function overviewContest(s){
-    const panel=list('leagueContest'),residual=s.stage==='assessment',active=residual||s.stage==='confirmation';
-    // The champion record still belongs to the previous candidate during the Residual check.
-    const match=residual?s.comparison:s.designs[0].match;
+    const panel=list('leagueContest'),legacyCheck=!s.independentNexto&&s.stage==='assessment';
+    const checking=s.stage==='confirmation',active=legacyCheck||checking;
+    // In older snapshots the assessment came first, with the previous candidate's champion result.
+    const match=legacyCheck?s.comparison:s.designs[0].match;
     const head=el('div',null,'row');
-    head.append(el('h2',residual?'Residual check':active?'Champion check':match?'Last champion check':'Champion check'));
-    if(number(s.candidate)&&(active||match))head.append(el('b','G'+fmt(s.candidate),'blue'));
-    panel.append(head);
-    if(active&&s.planned){
-      const bar=el('div',null,'track'),fill=el('i');
-      fill.style.width=100*s.games/s.planned+'%';
-      bar.append(fill);
-      panel.append(bar,el('small',fmt(s.games)+' / '+fmt(s.planned)+' games'+(residual?'':' including Nexto')));
+    head.append(el('h2',legacyCheck?'Residual check':active||!match?'Champion check':'Last champion check'));
+    if(number(s.candidate)&&(active||match)){
+      const against=s.independentNexto&&number(s.challengedChampion)?' vs G'+fmt(s.challengedChampion):'';
+      head.append(el('b','G'+fmt(s.candidate)+against,'blue'));
     }
+    panel.append(head);
+    if(active)contestProgress(panel,s,checking&&!s.independentNexto?' including Nexto':'');
     if(match?.games){
-      const score=el('div',null,'checkScore'),modes=el('div',null,'checkModes');
-      if(active&&!residual)panel.append(el('div','Against the champion','label'));
-      score.append(el('span',fmt(match.wins)+(match.wins===1?' win':' wins'),'mint'),
-        el('span',fmt(match.draws)+(match.draws===1?' draw':' draws'),'sub'),
-        el('span',fmt(match.losses)+(match.losses===1?' loss':' losses'),'amber'),
-        el('small',fmt(match.goalsFor)+'–'+fmt(match.goalsAgainst)+' goals'));
+      const modes=el('div',null,'checkModes');
+      if(checking&&!s.independentNexto)panel.append(el('div','Against the champion','label'));
       for(const mode of [1,2,3]){
         const record=match.byMode?.[mode],box=el('div');
         box.append(el('small',format(mode)));
@@ -7843,9 +7859,21 @@ header>.right{max-width:490px}
         if(record?.games)line.append(fmt(record.wins),el('span','W'),fmt(record.draws),el('span','D'),fmt(record.losses),el('span','L'));
         box.append(line);modes.append(box);
       }
-      panel.append(score,modes);
+      panel.append(contestScore(match),modes);
     }else panel.append(el('p',active?'Waiting for the first result.':'No completed champion check yet.'));
     if(!active&&s.lastDecision)panel.append(el('p',s.lastDecision,'blue'));
+    if(!s.independentNexto)return;
+    const nexto=el('div'),heading=el('div',null,'row'),benchmarking=s.stage==='assessment';
+    nexto.id='leagueNextoBenchmark';
+    heading.append(el('h3','Nexto benchmark'),el('small','No effect on promotion'));
+    nexto.append(heading);
+    if(benchmarking&&!s.nextoUnavailable)contestProgress(nexto,s);
+    if(!checking&&s.nexto?.games)nexto.append(contestScore(s.nexto,true));
+    if(s.nextoUnavailable)nexto.append(el('p','Nexto benchmark unavailable'+
+      (!checking&&s.nexto?.games?' · '+fmt(s.nexto.games)+' / 12 games saved.':'.'),'amber'));
+    else if(checking||!s.nexto?.games)nexto.append(el('p',checking?'Follows the champion check.':
+      benchmarking?'Waiting for the first result.':'No benchmark recorded yet.'));
+    panel.append(nexto);
   }
   function overviewDriving(s){
     const grid=list('leagueDrivingRows'),p=s.progress,rows=p?.rows??[];
@@ -7979,15 +8007,19 @@ header>.right{max-width:490px}
     bar.hidden=!total;
     bar.firstElementChild.style.width=total?Math.min(100,100*done/total)+'%':'0%';
     $('leagueSearchMessage').textContent=s.message??'';
-    $('leagueSearchDecision').hidden=!s.lastDecision;
-    $('leagueSearchDecision').textContent=s.lastDecision?'Last decision · '+s.lastDecision:'';
+    const decision=s.independentNexto&&s.stage==='confirmation'?null:s.lastDecision;
+    $('leagueSearchDecision').hidden=!decision;
+    $('leagueSearchDecision').textContent=decision?'Last decision · '+decision:'';
     $('leagueDesignTitle').textContent=large?(number(s.candidate)?'Full-game tests · Frozen update '+fmt(s.candidate):
       'Full-game tests of a frozen copy'):'Full games against frozen champions';
     const record=row=>row?.games?leagueRecord(row):'—';
     const line=(label,match)=>[label,match?.games?leaguePercent(leaguePoints(match)):'—',
       record(match),...[1,2,3].map(mode=>record(match?.byMode[mode])),
       match?.games?fmt(match.goalsFor)+'–'+fmt(match.goalsAgainst):'—'];
-    const results=large?[line('Residual',s.comparison),line('Champion',s.stage==='assessment'?null:designs[0].match)]:
+    const results=s.independentNexto?[
+      line('Champion'+(number(s.challengedChampion)?' G'+fmt(s.challengedChampion):''),designs[0].match),
+      line('Nexto benchmark',s.stage==='confirmation'?null:s.nexto)]:
+      large?[line('Residual',s.comparison),line('Champion',s.stage==='assessment'?null:designs[0].match)]:
       designs.map(({name,active,match})=>{
         const label=el('span',designNames[name]);
         label.append(el('small',!active?'Out of round':complete?'Finished':'In round',active?'mint':'sub'));
@@ -7995,7 +8027,9 @@ header>.right{max-width:490px}
       });
     $('leagueDesignMatches').replaceChildren(leagueGrid(large?'Large network results by opponent':'Head-to-head games by design',
       [large?'Opponent':'Design','Score','All modes','1v1','2v2','3v3','Goals'],results));
-    $('leagueDesignScope').textContent=large?
+    $('leagueDesignScope').textContent=s.independentNexto?
+      'Only games against the champion decide promotion. The same candidate then plays 12 benchmark games against Nexto, four per mode.':
+      large?
       'Norm plays 12 games against Residual, switching sides on each matchup. Confirmation progress includes games against Nexto. The champion row counts only games against the frozen champion.':
       s.stage==='confirmation'?
       'Confirmation progress includes games against Nexto. This table counts only games against the frozen champion.':

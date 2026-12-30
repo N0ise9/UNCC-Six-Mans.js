@@ -68,6 +68,13 @@ class ContenderTests(TestCase):
         with self.assertRaises(ValueError):
             self.bank.consider(self.frozen, result())
 
+    def test_only_direct_confirmation_can_enter_new_archive(self):
+        direct = dict(result(), kind="champion", completed=72, total=72)
+        for bad in (dict(direct, kind="nexto"), dict(direct, phase="screen"), dict(direct, completed=71)):
+            self.assertFalse(self.bank.consider(self.frozen, bad))
+        self.assertTrue(self.bank.consider(self.frozen, direct))
+        self.assertEqual(Contenders(self.folder, "source").best(2)["update"], self.frozen["update"])
+
     def test_overall_records_stay_bounded_and_a_specialist_survives(self):
         with patch("league_contenders.save"):
             self.assertTrue(self.bank.consider(self.frozen, result(wins=(18, 8, 8))))

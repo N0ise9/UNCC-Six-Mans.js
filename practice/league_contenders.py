@@ -5,7 +5,7 @@ from hashlib import sha256
 import torch
 
 from academy_train import save
-from league_exam import CONFIRMED, EXTRA_SEEDS, MODES, SEEDS
+from league_exam import CHAMPION_CONFIRMED, CONFIRMED, EXTRA_SEEDS, MODES, SEEDS
 from league_live import LAYERS, _actor, _design
 
 
@@ -69,8 +69,11 @@ def _validate(packet, result):
 
 
 def _complete(result):
-    return (result.get("phase") == "confirmation" and result.get("total") == CONFIRMED
-            and result.get("completed") == CONFIRMED and type(result.get("promote")) is bool)
+    kind = result.get("kind", "legacy")
+    total = CHAMPION_CONFIRMED if kind == "champion" else CONFIRMED
+    return (kind in ("champion", "legacy") and result.get("phase") == "confirmation"
+            and result.get("total") == total and result.get("completed") == total
+            and type(result.get("promote")) is bool)
 
 
 def _leaders(entries):

@@ -150,6 +150,69 @@ test("large network keeps mirrored games apart from confirmation while GPU pract
   assert.equal(project(), undefined);
 });
 
+test("large champion qualification and the independent Nexto benchmark keep separate scores", () => {
+  function games(counts, win = true) {
+    const game = n => ({ games:n, wins:win ? n : 0, draws:0, losses:win ? 0 : n,
+      goalsFor:win ? n : 0, goalsAgainst:win ? 0 : n });
+    return { ...game(counts.reduce((a,b) => a+b, 0)), seed:"private",
+      byMode:Object.fromEntries(counts.map((count,i) => [i+1, { ...game(count), packet:"private" }])) };
+  }
+  const design = { name:"large", active:true, params:100, updates:24, examples:129, simSteps:108,
+    match:games([3,2,1]) };
+  const s = { version:1, large:true, independentNexto:true, cycle:1, rung:1, rungs:1, trained:8,
+    validation:1, index:9, total:109, skipped:0, waves:2, target:1024, champion:18, parallel:true,
+    stage:"confirmation", games:6, planned:24, challengedChampion:18, candidate:106, offset:100,
+    designs:[design], comparison:games([4,4,4]), nexto:games([4,4,4],false) };
+  const project = () => competitiveSnapshot({ ...leagueReport(), architecture:s }).metrics.architecture;
+  const screen = project();
+  assert.equal(screen.independentNexto, true);
+  assert.equal(screen.games, 6);
+  assert.equal(screen.planned, 24);
+  assert.equal(screen.designs[0].match.wins, 6);
+  assert.equal(screen.nexto, null);
+  assert.equal(screen.comparison, undefined);
+  assert.equal(screen.challengedChampion, 18);
+  Object.assign(s, { games:36, planned:72 });
+  design.match = games([12,12,12]);
+  assert.equal(project().designs[0].match.games, 36);
+
+  // Promotion takes effect before Nexto. The result still identifies the old champion.
+  Object.assign(s, { stage:"assessment", games:3, planned:12, champion:106, nexto:games([1,2,0],false) });
+  design.match = games([24,24,24]);
+  const benchmark = project();
+  assert.equal(benchmark.champion, 106);
+  assert.equal(benchmark.challengedChampion, 18);
+  assert.equal(benchmark.designs[0].match.wins, 72);
+  assert.equal(benchmark.nexto.losses, 3);
+  assert.equal(benchmark.nexto.byMode[2].losses, 2);
+  assert.equal(benchmark.comparison, undefined);
+  assert.equal(JSON.stringify(benchmark).includes("private"), false);
+  Object.assign(s, { stage:"practice", games:0, planned:0 });
+  assert.equal(project().nexto, null);
+  s.nextoUnavailable = true;
+  assert.equal(project().nextoUnavailable, true);
+  assert.equal(project().nexto.losses, 3);
+  s.nextoUnavailable = false;
+  s.nexto = games([4,4,4],false);
+  assert.equal(project().nexto.losses, 12);
+  assert.equal(project().nextoUnavailable, undefined);
+
+  s.nexto = games([5,4,3],false);
+  assert.equal(project().nexto, null);
+  s.nexto = games([4,4,4],false);
+  s.nexto.byMode[2].losses--;
+  assert.equal(project().nexto, null);
+  assert.equal(project().designs[0].match.games, 72);
+  s.challengedChampion = s.candidate;
+  assert.equal(project().challengedChampion, undefined);
+  Object.assign(s, { stage:"confirmation", games:3, planned:24, champion:18 });
+  assert.equal(project().designs[0].match, null);
+  Object.assign(s, { games:40, planned:144 });
+  assert.equal(project().planned, 0);
+  assert.equal(project().designs[0].match, null);
+  assert.equal(project().learner, 108);
+});
+
 test("learning history projects only bounded aggregate scores and exact generations", () => {
   const design = {name:"large", active:true, params:100, updates:22, examples:5401, simSteps:320};
   const progress = {version:1, interval:100, games:9, keys:["private"], pending:310, next:410,

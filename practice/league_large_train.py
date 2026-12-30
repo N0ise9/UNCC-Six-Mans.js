@@ -1,6 +1,5 @@
 """Continuous large-driver training with independent, frozen match checks."""
 from hashlib import sha256
-from secrets import randbits
 from time import monotonic
 
 import torch
@@ -10,6 +9,8 @@ from academy_workers import SimulationPool, league_capacity
 from league_brain import watch
 from league_design import NAMES
 import league_design_check as check
+import league_exam
+from neural_sparring import available
 from league_inverse import Inverse
 from league_large_lessons import LargeStudent, Reference
 from league_large_play import LeaguePractice, GROUP, SEATS
@@ -22,7 +23,6 @@ from league_learning import Learning
 FILE = "large-training.pt"
 ENABLED = "large.enabled"
 FIRST, BLOCK = 384, 1024
-PAIRS = 2
 
 
 def planning_state():
@@ -51,6 +51,7 @@ class LargeTraining(Search):
     # Save at every stage boundary and pause. Batch match reports between
     # saves so that a 100+ MiB checkpoint isn't rewritten for every result.
     save_interval = 60.
+    requires_nexto = False
 
     def __init__(self, home, workers):
         super().__init__(home, workers)
@@ -106,6 +107,7 @@ class LargeTraining(Search):
                 (s["stage"] == "assessment") != (self.trial is not None) or
                 (s["stage"] != "practice") != bool(s.get("parallel"))):
             raise ValueError("Inconsistent large-driver checkpoint")
+        self.restore_review()
         s["regulationSeats"] = GROUP*SEATS
         self.rows["large"]["params"] = sum(p.numel() for p in student.model.parameters())
         s["actorParams"] = self.rows["large"]["params"]-sum(p.numel() for p in student.model.critic.parameters())
@@ -193,9 +195,9 @@ class LargeTraining(Search):
         if s["stage"] == "practice":
             s["message"] = "Learning from replays and continuous GPU matches"
         elif s["stage"] == "assessment":
-            s["message"] = "Testing against the previous residual driver while learning continues"
+            s["message"] = "Benchmarking against Nexto while learning continues"
         else:
-            s["message"] = "Testing against the champion and Nexto while learning continues"
+            s["message"] = "Testing against the champion while learning continues"
 
     def record(self, changed):
         if self.progress is not None:
@@ -215,35 +217,113 @@ class LargeTraining(Search):
                               self.template, self.champion, self.probe)
         row["latencyMs"] = frozen["handoff"]["latencyMs"]
         row["drills"] = check.drills(frozen)
-        # Freeze the reference against the original champion, even if a
-        # later large candidate wins the league and replaces that champion.
-        reference = check.freeze(self.teacher.driver, s["reference"], self.template, self.template, None)
-        self.trial = dict(seed=randbits(63), scores={}, candidate=frozen, reference=reference)
-        s.update(stage="assessment", games=0, planned=6*PAIRS, comparison=None,
-                 parallel=True, waves=0, target=BLOCK, candidate=frozen["update"],
-                 message="Mirrored games against the previous residual driver")
+        s.update(parallel=True, waves=0, target=BLOCK)
+        self.start_challenge(frozen)
         self.save()
+        self.publish()
+
+    def start_challenge(self, frozen):
+        self.trial = None
+        self.test = league_exam.begin(frozen, self.champion, kind="champion")
+        self.s.update(independentNexto=True, stage="confirmation", candidate=frozen["update"],
+                      challengedChampion=self.champion["update"], nexto=None, nextoUnavailable=False,
+                      message="Playing the frozen champion")
+        self.review_progress(self.test)
+
+    def restore_review(self):
+        """Resume the same frozen driver, including a pre-split review in flight."""
+        s = self.s
+        if not s.get("independentNexto"):
+            s.pop("comparison", None)
+            s.update(independentNexto=True, nexto=None, nextoUnavailable=False)
+            if self.trial is not None:
+                # A partial Residual check is historical only. Its candidate and
+                # all overlapping learner updates carry into the direct exam.
+                old = self.trial
+                self.remember(dict(candidate=s["candidate"], retiredResidual=dict(
+                    seed=old["seed"], scores=old["scores"])))
+                self.start_challenge(old["candidate"])
+            elif self.test is not None:
+                old = self.test
+                direct, benchmark = league_exam.separate(old)
+                self.remember(dict(candidate=s["candidate"], retiredMixed={
+                    k: old[k] for k in ("seed", "scores", "evidence", "activeSeconds") if k in old}))
+                # Only the original matched starts can be reused as benchmark
+                # draws. Never copy driver tensors into the history ledger.
+                direct["benchmarkScores"] = benchmark["scores"]
+                self.test = direct
+                s.update(challengedChampion=old["champion"]["update"], message="Playing the frozen champion")
+            else:
+                last = next((r["confirmation"] for r in reversed(self.ledger) if "confirmation" in r), None)
+                if last and last["candidateUpdate"] == s.get("candidate"):
+                    s["challengedChampion"] = last["championUpdate"]
+        review = self.test if self.test is not None else self.trial
+        if review is not None:
+            if (review.get("kind") != ("champion" if self.test is not None else "nexto")
+                    or review["candidate"]["update"] != s["candidate"]
+                    or review["champion"]["update"] != s["challengedChampion"]
+                    or self.test is not None and s["challengedChampion"] != s["champion"]):
+                raise ValueError("Inconsistent frozen review identity")
+            self.review_progress(review)
+
+    def review_progress(self, review):
+        status = league_exam.summary(review)
+        self.s.update(games=status["completed"], planned=status["total"])
+        direct = review["kind"] == "champion"
+        key = "headToHead" if direct else "candidateNexto"
+        match = dict(status[key], byMode={m: g[key] for m, g in status["modes"].items()})
+        if direct:
+            self.rows["large"]["match"] = match
+        else:
+            self.s["nexto"] = match
+
+    def run_review(self, review):
+        def record(changed):
+            self.review_progress(review)
+            self.record(changed)
+        result = check.confirm(self.home, self.pool, self.capacity, review, self.stopped, record,
+                               self.advance_during_review)
+        self.review_progress(review)
+        return result
+
+    def confirmation(self):
+        s, test = self.s, self.test
+        result = self.run_review(test)
+        if not test["done"]:
+            return
+        self.remember(dict(cycle=s["cycle"], confirmation=result, overlap=s["waves"]))
+        if result["promote"]:
+            self.champion = test["candidate"]
+            s["champion"] = self.champion["update"]
+        # Commit the decision before any external games. The learner can be
+        # hundreds of updates ahead, so reuse the actual tested packet.
+        self.trial = league_exam.begin(test["candidate"], test["champion"], seed=test["seed"], kind="nexto")
+        self.trial["scores"] = test.get("benchmarkScores", {})
+        self.trial["done"] = len(self.trial["scores"]) == league_exam.NEXTO_TOTAL
+        self.test = None
+        s.update(stage="assessment", reviews=s.get("reviews", 0)+1, lastDecision=result["reason"],
+                 message="Benchmarking the tested candidate against Nexto")
+        self.review_progress(self.trial)
+        self.save()
+        if result["promote"]:
+            self.promote()
         self.publish()
 
     def assess(self):
         s, trial = self.s, self.trial
-        jobs = check.plan(trial["seed"], PAIRS)
-        scores = trial["scores"]
-
-        def record(changed):
-            s.update(comparison=check.results(scores, jobs), games=len(scores))
-            self.record(changed)
-
-        if len(scores) < len(jobs):
-            check.compare(self.home, self.pool, self.capacity, jobs, trial["candidate"], trial["reference"],
-                          scores, self.stopped, record, self.advance_during_review)
-        if self.stopped():
-            return
-        if len(scores) != len(jobs) or s["games"] != s["planned"]:
-            raise RuntimeError("Incomplete large-driver comparison")
-        self.remember(dict(candidate=s["candidate"], seed=trial["seed"], comparison=s["comparison"]))
+        if trial["done"] or available(self.home/"sparring/nexto"):
+            result = self.run_review(trial)
+            if not trial["done"]:
+                return
+            self.remember(dict(candidate=s["candidate"], benchmark=result))
+        else:
+            s["nextoUnavailable"] = True
+            self.remember(dict(candidate=s["candidate"], nextoUnavailable=True, partial=s["nexto"]))
         self.trial = None
-        self.begin_confirmation(trial["candidate"])
+        s.pop("parallel")
+        s.update(stage="practice", games=0, planned=0, message="Learning from replays and continuous GPU matches")
+        self.save()
+        self.publish()
 
     def promote(self):
         from league_live import publish_design

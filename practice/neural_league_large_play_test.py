@@ -165,28 +165,104 @@ class Review(TestCase):
         self.enterContext(patch.object(training.check, "freeze", side_effect=lambda name, update, *_:
                                 dict(update=update, name=name, handoff=dict(latencyMs=.4))))
 
-    def test_reference_comparison_is_not_a_promotion_and_does_not_reset_new_learning(self):
+    def test_only_direct_games_decide_and_overlap_does_not_reset(self):
         t = self.t
         t.begin_assessment()
-        self.assertEqual(t.trial["candidate"]["update"], 584)
-        self.assertEqual(t.trial["reference"]["name"], "previous")
-        t.trial["scores"] = dict.fromkeys(range(12), (2, 0))
-        t.s.update(games=12, trained=444, waves=60)
-        t.assess()
+        training.check.freeze.assert_called_once()
+        self.assertIsNone(t.trial)
+        self.assertEqual(t.s["stage"], "confirmation")
         self.assertEqual(t.test["candidate"]["update"], 584)
         self.assertEqual(t.test["champion"]["update"], 91)
-        self.assertEqual(t.s["planned"], 72)
-        t.test["scores"] = dict.fromkeys(range(72), (0, 1))
+        self.assertEqual(t.s["planned"], 24)
+        t.s.update(trained=444, waves=60)
+        t.test["scores"] = dict.fromkeys(range(24), (0, 1))
         t.test["done"] = True
         with patch.object(t, "promote") as promote:
             t.confirmation()
+            self.assertEqual(t.s["planned"], 12)
+            self.assertEqual(t.s["stage"], "assessment")
+            self.assertEqual(t.trial["candidate"]["update"], 584)
+            self.assertEqual(t.rows["large"]["match"]["losses"], 24)
+            t.trial["scores"] = dict.fromkeys(range(12), (2, 0))
+            t.trial["done"] = True
+            t.assess()
             promote.assert_not_called()
+        self.assertEqual(t.s["nexto"]["wins"], 12)
+        self.assertEqual(t.rows["large"]["match"]["losses"], 24)
         self.assertEqual(t.s["champion"], 91)
         self.assertEqual(t.s["stage"], "practice")
         self.assertEqual(t.s["waves"], 60)
         self.assertEqual(t.s["target"], training.BLOCK)
         self.assertEqual(t.s["trained"], 444)
         self.assertEqual(list(t.students), ["large"])
+
+    def test_promotion_published_before_nexto_and_never_reversed(self):
+        t = self.t
+        t.begin_assessment()
+        t.test.update(scores=dict.fromkeys(range(72), (1, 0)), done=True)
+        with patch.object(t, "promote") as promote:
+            t.confirmation()
+            promote.assert_called_once()
+            self.assertEqual(t.s["champion"], 584)
+            self.assertEqual(t.s["challengedChampion"], 91)
+            decision = t.s["lastDecision"]
+            t.trial["scores"] = dict.fromkeys(range(7), (0, 12))
+            t.restore_review()
+            self.assertEqual(t.s["nexto"]["losses"], 7)
+            t.trial.update(scores=dict.fromkeys(range(12), (0, 12)), done=True)
+            t.assess()
+            promote.assert_called_once()
+        self.assertEqual(t.s["lastDecision"], decision)
+        self.assertEqual(t.s["champion"], 584)
+        self.assertEqual(t.s["nexto"]["losses"], 12)
+        self.assertEqual(t.s["reviews"], 8)
+        self.assertIsNone(t.ledger[-1]["benchmark"]["promote"])
+
+    def test_missing_nexto_does_not_block_progress(self):
+        t = self.t
+        t.begin_assessment()
+        t.test.update(scores=dict.fromkeys(range(24), (0, 1)), done=True)
+        t.confirmation()
+        t.assess()
+        self.assertTrue(t.s["nextoUnavailable"])
+        self.assertEqual(t.s["stage"], "practice")
+        t.begin_assessment()
+        self.assertFalse(t.s["nextoUnavailable"])
+        self.assertIsNone(t.s["nexto"])
+
+    def test_old_residual_round_skips_to_original_frozen_challenger(self):
+        t = self.t
+        t.s.update(stage="assessment", candidate=584, parallel=True, waves=67, comparison={"games":1})
+        t.trial = dict(seed=5, candidate={"update":584}, reference=t.teacher.driver, scores={2:(1, 2)})
+        t.restore_review()
+        self.assertEqual(t.s["stage"], "confirmation")
+        self.assertNotIn("comparison", t.s)
+        self.assertEqual(t.s["games"], 0)
+        self.assertEqual(t.test["candidate"]["update"], 584)
+        self.assertEqual(t.ledger[0]["retiredResidual"]["scores"], {2:(1, 2)})
+        self.assertEqual(t.s["waves"], 67)
+
+    def test_mixed_checkpoint_keeps_games_on_resume_without_double_counting(self):
+        t = self.t
+        t.s.update(stage="confirmation", candidate=584, parallel=True, trained=455, waves=71)
+        t.trial = None
+        t.test = training.league_exam.begin(dict(update=584), t.champion, seed=41)
+        t.test["scores"] = dict.fromkeys(range(72), (1, 0))
+        t.test["scores"][72] = (1, 2)
+        t.restore_review()
+        self.assertEqual((t.s["games"], t.s["planned"]), (25, 72))
+        self.assertEqual(t.rows["large"]["match"]["losses"], 1)
+        self.assertEqual(t.s["waves"], 71)
+        self.assertEqual(len(t.ledger[0]["retiredMixed"]["scores"]), 73)
+        t.restore_review()
+        self.assertEqual(len(t.ledger), 1)
+        t.test.update(scores=dict.fromkeys(range(72), (1, 0)), done=True)
+        with patch.object(t, "promote"):
+            t.confirmation()
+        self.assertTrue(t.trial["done"])
+        t.assess()
+        self.assertEqual(t.s["nexto"]["wins"], 12)
+        self.assertEqual(t.s["trained"], 455)
 
     def test_rejects_missing_reinforcement_and_validation(self):
         t = self.t

@@ -125,6 +125,7 @@ class Corpus:
 
 class Search:
     save_interval = 12.
+    requires_nexto = True
 
     def __init__(self, home, workers):
         self.home = home
@@ -176,7 +177,7 @@ class Search:
         torch.backends.cuda.matmul.allow_tf32 = False
         if not torch.cuda.is_available() or not hasattr(_load(), "norm_load_device"):
             raise RuntimeError("Architecture search requires the GPU simulator")
-        if not available(self.home/"sparring/nexto"):
+        if self.requires_nexto and not available(self.home/"sparring/nexto"):
             raise RuntimeError("Missing independent Nexto opponent")
         if torch.cuda.mem_get_info()[0] < 4*2**30:
             raise MemoryError("Too little available GPU memory for architecture search")

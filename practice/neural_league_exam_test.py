@@ -115,26 +115,12 @@ class Coverage(TestCase):
         with self.assertRaises(ValueError):
             exam.summary(state)
 
-    def test_nexto_must_be_severe_repeatable_and_measured_on_paired_starts(self):
-        state = results(candidate=(0, 25), champion=(0, 25))
-        plan = exam._plan(state["seed"], True)
-        games = [i for i, (m, _, _, p) in enumerate(plan) if m == 3 and p == "candidateNexto"]
-        # A 14-goal gap in one 8-game mode formerly vetoed a big direct win.
-        for i in games[:7]:
-            state["scores"][i] = 0, 27
-        self.assertTrue(exam.summary(state)["promote"])
-        # Even a large deficit must recur in confirmation.
-        for i in games[:8]:
-            state["scores"][i] = 0, 34
-        self.assertTrue(exam.summary(state)["promote"])
-        state["scores"][games[-1]] = 0, 80
-        self.assertTrue(exam.summary(state)["promote"])  # One blowout.
-        for i in games[8:]:
-            state["scores"][i] = 0, 31
-        report = exam.summary(state)
-        self.assertFalse(report["promote"])
-        self.assertIn("Nexto", report["reason"])
-        self.assertIn("3v3", report["reason"])
+    def test_legacy_nexto_results_cannot_change_the_head_to_head_decision(self):
+        report = exam.summary(results(candidate=(0, 40), champion=(2, 0)))
+        self.assertTrue(report["promote"])
+        self.assertEqual(report["candidateNexto"]["losses"], 36)
+        self.assertNotIn("Nexto", report["reason"])
+        self.assertFalse(exam.summary(results(head=(0, 1), candidate=(4, 0)))["promote"])
 
     def test_screen_cannot_supply_the_confirmation_votes(self):
         state = results()
@@ -192,16 +178,12 @@ class Coverage(TestCase):
         with self.assertRaises(ValueError):
             exam.summary(state)
 
-    def test_minor_goal_dip_allowed_but_block_a_real_regression(self):
+    def test_repeated_head_to_head_loss_in_one_mode_can_still_block_promotion(self):
         state = results()
-        state["scores"][1] = 0, 3
-        self.assertTrue(exam.summary(state)["promote"])
-        self.assertFalse(exam.summary(results(candidate=(0, 8)))["promote"])
         for i, (size, _, _, pairing) in enumerate(exam._plan(state["seed"], True)):
             if size == 3 and pairing == "headToHead":
                 state["scores"][i] = 0, 1
         self.assertIn("3v3", exam.summary(state)["reason"])
-        self.assertFalse(exam.summary(results(head=(0, 1), candidate=(4, 0)))["promote"])
 
     def test_assessment_supplies_only_autonomous_proposals_and_no_ppo_data(self):
         candidate, champ = snapshots()
@@ -234,6 +216,9 @@ class Coverage(TestCase):
 class Asynchronous(TestCase):
     def setUp(self):
         self.pool = Mock(workers=4, lanes=[None]*4, sizes={})
+        # These fake lanes allocate no worker processes. A live trainer's
+        # Windows commit headroom must not affect the retry simulation.
+        self.enterContext(patch("league_workers.league_capacity"))
         self.runner = exam.Examiner(Path("."), self.pool)
         self.queue = Queue()
         self.requests = []
