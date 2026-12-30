@@ -10,6 +10,7 @@ import numpy as np
 import torch
 
 from league_imitation import Imitation, combine, known_controls, lesson, mask_history, scores, SOURCE_WEIGHT
+from league_play_targets import COUNTERS
 from league_replay_decode import DecoderPool
 from league_replay_source import stream
 
@@ -120,6 +121,14 @@ class ReplaySchool:
                 for value in state.values():
                     value.zero_()
         self.study = r["replayStudy"]
+        self.plays = self.study.setdefault("playStudy", dict(
+            since=r["updates"], examples=0, **dict.fromkeys(COUNTERS, 0)))
+        # Keep only a small, anonymous panel of held-out starts in memory.
+        # Both drivers see the same cases throughout a session. No replay
+        # trajectory is saved in the checkpoint or used as a training path.
+        self.execution_cases = {size: [] for size in (1, 2, 3)}
+        self.tested_games = 0
+        self.baseline = None
         if self.study["epoch"] == 1 and self.study["replayPct"] < 100:
             # A previously qualified blend resumes after the entire first
             # pass, even if the trainer restarts in the middle of the library.
@@ -202,6 +211,46 @@ class ReplaySchool:
                 # Favor a second pass only if fresh, disjoint data still improves.
                 self.passes = 2 if value > self.last_score+.15 else 1
             self.last_score = value
+        self.collect_case(frames)
+
+    def collect_case(self, frames):
+        from league_replay_execution import cases
+        group = self.execution_cases[int(frames[0, 1])]
+        if self.tested_games >= 64:
+            return
+        self.tested_games += 1
+        if len(group) >= 4:
+            return
+        try:
+            options = cases(frames)
+        except (ValueError, ArithmeticError, IndexError):
+            # A missing or ambiguous diagnostic scene must not interrupt a
+            # successfully decoded held-out game.
+            return
+        if options:
+            # One start per game, balancing colors where possible.
+            group.append(next((c for c in options if c.slot % 2 == len(group) % 2), options[0]))
+
+    def panel(self):
+        cases = [c for group in self.execution_cases.values() for c in group]
+        return cases if len(cases) == 12 or self.tested_games >= 64 else []
+
+    def starting_driver(self):
+        from competitive_checks import driver
+        from gpu_moves import freeze
+        if self.baseline is None:
+            # Never borrow a movement library from today's learner. The
+            # original pre-study checkpoint is intentionally kept frozen.
+            path = self.home / "competitive" / "league" / "training.pt"
+            saved = torch.load(path, map_location="cpu", weights_only=True)
+            r, state = saved["report"], saved["learner"]
+            if (r["updates"] != self.study["since"] or any(
+                    not torch.equal(v.cpu(), state["model"][k])
+                    for k, v in self.learner.original.state_dict().items())):
+                raise ValueError("Original driver does not match the replay study")
+            self.baseline = driver(dict(model=state["model"], moves=freeze(state["movement"]),
+                                        precision=r.get("precision", False)))
+        return self.baseline
 
     def step(self, training):
         s = self.study
@@ -260,8 +309,12 @@ class ReplaySchool:
         for group in self.learner.optimizer.param_groups:
             group["lr"] = lr
         pending = []
+        counts = torch.zeros(len(COUNTERS), dtype=torch.long, device=self.learner.device)
         for frames, source in games:
             for batch in lessons(frames, source, self.learner.device):
+                # Already cropped to nonoverlapping rows. Count exactly once
+                # regardless of Adam passes, long overtime or CUDA padding.
+                counts += batch.play[:, :len(COUNTERS)].sum(0).long()
                 if pending and sum(len(a.x) for a in pending)+len(batch.x) > MAX_ROWS:
                     s["batches"] += self.learner.fit(combine(pending), self.passes)
                     pending.clear()
@@ -270,6 +323,9 @@ class ReplaySchool:
             s["batches"] += self.learner.fit(combine(pending), self.passes)
         s["passes"] += len(games)*self.passes
         self.learner.update_candidate()
+        self.plays["examples"] += examples
+        for name, amount in zip(COUNTERS, counts.tolist(), strict=True):
+            self.plays[name] += amount
         training.model.steps += 1
         for k in ("updates", "waves", "replayWaves"):
             training.report[k] += 1

@@ -28,7 +28,17 @@ class Round:
                 self.pool.close()
                 if attempt or self.stop.is_set():
                     raise
-                league_capacity(self.workers)
+                # Reopening the whole pool needs more Windows commit than
+                # continuing one game. Recheck each smaller launch size under
+                # the same limits. The trainer can add workers again later.
+                for count in range(self.workers, 0, -1):
+                    try:
+                        league_capacity(count)
+                        self.workers = count
+                        break
+                    except MemoryPressure:
+                        if count == 1:
+                            raise
                 self.pool.restarts += 1
                 print(f"Restarting assessment workers after {type(exc).__name__}.", flush=True)
 

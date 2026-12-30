@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+import league_play_targets as plays
 from match_freedom import HIDDEN, _parameters
 from match_policy import BASE_WIDTH
 from neural_features import V3_WIDTH
@@ -20,6 +21,7 @@ class Lesson(NamedTuple):
     actions: torch.Tensor
     future: torch.Tensor
     weight: torch.Tensor
+    play: torch.Tensor
 
 
 def _future(rows, cars):
@@ -57,13 +59,7 @@ def _future(rows, cars):
     # Strong impulses near a single car are evidence of a touch. Skip ambiguous
     # bounces and 50/50s instead of teaching a guessed attribution.
     gap = (pos-ball).norm(dim=-1)
-    near = gap.topk(2, largest=False).values
-    dv = rows[:, 10:13]-rows[:, 10:13].roll(1, 0)
-    dv[:, 2] += 650.*(t-t.roll(1))
-    clear = (ball[:, 0, 0].abs()<3950) & (ball[:, 0, 1].abs()<4970)
-    certain = (dv.norm(dim=-1)>200) & (segment==segment.roll(1)) & clear
-    certain[:1].zero_()
-    contact = (gap<240) & (near[:, 1:]>290) & certain[:, None]
+    contact, possible = plays.impacts(rows, gap)
     idx = torch.arange(n, device=rows.device)[:, None]
     hit = torch.where(contact, idx, n).T.contiguous().flip(1).cummin(1).values.flip(1).T
     safe = hit.clamp_max(n-1)
@@ -75,11 +71,13 @@ def _future(rows, cars):
     at, ok = later(.25)
     flight = (ball[at[safe], 0]-ball[safe, 0])*direction/1150.
     result.append(flight.masked_fill(~(soon & ok[safe])[..., None], torch.nan))
-    return torch.cat(result, -1)
+    play = plays.targets(rows, cars, gap, direction, contact, possible, dt, soon, later)
+    return torch.cat(result, -1), play
 
 
 def _targets(rows):
     from league_replay_air import infer
+    from league_replay_mechanics import align
     cars = rows[:, 16:].view(len(rows), -1, 21)
     buttons = cars[..., 16:19].clone()
     # Active dodge/double jump flags may span many frames. Only the rising
@@ -90,9 +88,9 @@ def _targets(rows):
     new[:1].zero_()
     buttons[..., 0].masked_fill_(new, 1.)
     air = infer(rows, rows.device)
-    actions = torch.cat((cars[..., 14:16], air, buttons), -1)
-    future = _future(rows, cars)
-    return actions, future
+    actions = align(rows, cars, torch.cat((cars[..., 14:16], air, buttons), -1))
+    future, play = _future(rows, cars)
+    return actions, future, play
 
 
 class _TargetGraph:
@@ -149,11 +147,12 @@ def lesson(frames, source, device):
     rows = torch.as_tensor(frames, device=device)
     x = encode(frames, device, rows=rows)
     n, c = x.shape[:2]
-    actions, future = targets(rows)
-    if not (torch.isfinite(x).all() & ~actions.isinf().any() & ~future.isinf().any()):
+    actions, future, play = targets(rows)
+    if not (torch.isfinite(x).all() & ~actions.isinf().any() & ~future.isinf().any()
+            & ~play.isinf().any() & torch.isfinite(play[..., :plays.LABELS]).all()):
         raise ValueError("Nonfinite replay observation or target")
     return Lesson(x.flatten(0, 1), actions.flatten(0, 1), future.flatten(0, 1),
-                  x.new_full((n*c,), SOURCE_WEIGHT[source]))
+                  x.new_full((n*c,), SOURCE_WEIGHT[source]), play.flatten(0, 1))
 
 
 def combine(games):
@@ -236,7 +235,7 @@ def scores(counts):
 
 
 class Imitation:
-    """Separate Adam state and a disposable prediction head on the driver's trunk."""
+    """Training-only prediction heads on the shared, deployed driver."""
     def __init__(self, driver, saved=None):
         self.driver = driver
         self.device = driver.bias.device
@@ -253,11 +252,24 @@ class Imitation:
             self.original.load_state_dict(saved["original"])
             self.candidate.load_state_dict(saved["candidate"])
             self.head.load_state_dict(saved["head"])
+        # Older replay runs have trained Adam moments on every existing
+        # parameter. Restore them before appending the new head to that group.
+        self.play_head = nn.Linear(HIDDEN, plays.WIDTH).to(self.device)
+        with torch.no_grad():
+            self.play_head.weight.zero_()
+            self.play_head.bias.zero_()
+        if saved and "playHead" not in saved:
+            self.optimizer.load_state_dict(saved["optimizer"])
+        extra = list(self.play_head.parameters())
+        self.params.extend(extra)
+        self.optimizer.param_groups[0]["params"].extend(extra)
+        if saved and "playHead" in saved:
+            self.play_head.load_state_dict(saved["playHead"])
             self.optimizer.load_state_dict(saved["optimizer"])
 
     def state(self):
         return dict(original=self.original.state_dict(), candidate=self.candidate.state_dict(),
-                    head=self.head.state_dict(),
+                    head=self.head.state_dict(), playHead=self.play_head.state_dict(),
                     optimizer=self.optimizer.state_dict())
 
     @torch.no_grad()
@@ -273,7 +285,7 @@ class Imitation:
                 for model in (self.candidate, self.original)]
 
     def _backward(self, data, count, order=None):
-        x, y, z, weight = data
+        x, y, z, weight, play = data
         anchor = self.original(x)
         perturb_history(x, order=order)
         hidden = self.trunk(x)
@@ -296,8 +308,18 @@ class Imitation:
                                     reduction="none")*z.isfinite()
         motion = (forecast[:, :18].mean(1)+forecast[:, 18:33].mean(1)
                   +forecast[:, 33:].sum(1))
-        loss = (axes[:, :2].sum(1)+.18*axes[:, 2:].sum(1)+.08*unstick
-                +.55*(buttons*known[:, 5:]).sum(1)+.3*motion+.025*preserve)
+        tactical = plays.objective(self.play_head(hidden), play[:, plays.LABELS:])
+        controls = (axes[:, :2].sum(1)+.18*axes[:, 2:].sum(1)+.08*unstick
+                    +.55*(buttons*known[:, 5:]).sum(1))
+        # Preserve source weights and overall control-loss scale. Repeated
+        # packets still teach holding an input and following the other cars.
+        priority = play[:, plays.PRIORITY]
+        normalized = priority*(weight.sum()/(priority*weight).sum().clamp_min(1.e-6))
+        # Leave most of the original all-frame behavior cloning intact.
+        # In particular, an isolated press already receives positive-class
+        # weighting. Do not let rare examples drown out learning to release.
+        focus = .6+.4*normalized
+        loss = controls*focus+.3*motion+.08*tactical+.025*preserve
         self.optimizer.zero_grad(set_to_none=True)
         ((loss*weight).sum()/count).backward()
         norm = nn.utils.clip_grad_norm_(self.params, 1.)

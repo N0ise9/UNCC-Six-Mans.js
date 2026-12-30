@@ -489,6 +489,8 @@ class Training:
                 if baseline:
                     checks.append(self.freeze_candidate())
                 self.benchmarks.start(r, checks, r["workers"])
+                if self.school and self.test is not None:
+                    self.benchmarks.start_execution(self.school, self.test["candidate"], r["workers"])
         if self.test is not None:
             self.examiner.schedule(self.test, r["workers"])
         if self.school and self.school.due(r):
