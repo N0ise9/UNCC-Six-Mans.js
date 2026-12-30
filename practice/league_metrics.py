@@ -97,7 +97,13 @@ class Metrics:
         ground = cars[..., 16].bool()
         height = cars[..., 2]
         speed = cars[..., 3:6].norm(dim=-1)
-        burn = self.fueled & (controls[..., 6] > .5) & alive
+        # The native event includes midpoint pickups and minimum-duration
+        # boost that outlives the button press. Older fixtures lack events.
+        events = getattr(f, "events", None)
+        if events is not None and events.shape[-1] >= 7:
+            burn = events[..., 6].bool() & alive
+        else:
+            burn = self.fueled & (controls[..., 6] > .5) & alive
         gain = burn & (speed-self.speed >= 30.)
 
         # Attribute an aerial to the same jumping car, at most once per

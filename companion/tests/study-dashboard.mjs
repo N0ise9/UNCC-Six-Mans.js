@@ -1883,6 +1883,20 @@ async function verify(firstVisit, skills) {
     check(rows().length===26&&!rewards.textContent.includes("Waiting for idle penalties")&&
       scroller.scrollTop===205&&rewards.open,"Idle refresh duplicated rows or lost the open table");
     layout();
+    Object.assign(window.competitiveLesson,{boostSince:162,boostUsage:{3:{waves:4,decisions:100,
+      empty:67,burns:31,dryRequests:9,dryCommands:30,cappedBurns:1,capped:10,pickups:6,dryFollowed:4,dryBurned:3}}});
+    totals.boostWaste={earned:0,cost:.002};
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>rows().length===27,"Boost usage missing after upgrade");
+    check(cells("Wasted boost")==="0/0.002"&&rewards.textContent.includes("Boost waste since update 162"),
+      "Lost boost waste costs or baseline");
+    byId("leagueBoost").open=true;
+    check(["67%","30%","31%","75%"].every(s=>byId("leagueBoostTable").textContent.includes(s)),
+      "Boost use table mixed actual burn and requests");
+    layout();
+    delete window.competitiveLesson.boostSince;
+    delete window.competitiveLesson.boostUsage;
     delete window.competitiveLesson.netIdleSince;
     window.fastRevision++;
     byId("refresh").click();

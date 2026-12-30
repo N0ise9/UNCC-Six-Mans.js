@@ -123,8 +123,20 @@ async function verify(trace) {
     await until(() => window.calls.length && status("Waiting for training"), "Waiting state");
     check(!visible("matchPanel") && visible("brainPanel") && !visible("academy"), "Mixed tabs");
     window.traces.training = pitchTrace("training", 499, 0);
+    const initial = window.traces.training;
+    Object.assign(initial, { leagueUpdate: 499, precision: true, contactCredit: true });
+    initial.frames[0].read[0] = 0;
+    initial.frames[0].action[6] = 1;
+    initial.frames[0].boost = { mid: 1, burn: false, pickup: 0, end: 0 };
+    initial.frames[1].read[0] = 0;
+    initial.frames[1].action[6] = 0;
+    initial.frames[1].boost = { mid: 1, burn: true, pickup: 12, end: 11.2 };
+    initial.frames[1].credits = [.0205, ...Array(25).fill(0), -.0005];
+    initial.frames[2].read[0] = .3;
+    initial.frames[2].boost = { mid: 0, burn: true, pickup: 0, end: 0 };
+    initial.frames[2].credits = [.021, ...Array(24).fill(0), -.001];
     await until(() => generation(499) && visible("brainField") && visible("brainLayer1") &&
-      status("Following training"), "Missing training trace");
+      status("Following league training"), "Missing training trace");
     check(visible("brainRewardBox") && $("brainDriver").textContent.includes("Autonomous") &&
       $("brainAxes").textContent.includes("+0.800") && $("brainReward").textContent.includes("+0.02"),
       "Wrong simulation reward or controls");
@@ -139,6 +151,18 @@ async function verify(trace) {
     seek(scrub.min);
     await wait(100);
     checkPitch("Blue");
+    const boost = text => $("brainBoost").textContent.includes(text);
+    check($("brainButtons").textContent.includes("Boost inputOn") && boost("No boost used") &&
+      boost("Empty tank"), "An empty request appeared to spend boost");
+    seek(1);
+    check($("brainButtons").textContent.includes("Boost inputOff") && boost("Button on at midpoint") &&
+      boost("Boost used") && boost("Picked up 12%") && boost("Tank 0% → 11.2%") &&
+      $("brainRewardNote").textContent.includes("Wasted boost"), "Missing midpoint boost or pickup");
+    layout();
+    seek(2);
+    check(boost("Button off at midpoint") && boost("Boost used") && $("brainFuel").textContent === "0.3%" &&
+      $("brainRewardNote").textContent.includes("Idle in net"), "Lost latched boost or legacy reward");
+    seek(0);
     const canvas = $("brainLayer1"), box = canvas.getBoundingClientRect();
     canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: box.left + 3, clientY: box.top + 3 }));
     check($("brainInspect").textContent.includes("-0.30"), "Wrong first hidden unit");
@@ -164,6 +188,7 @@ async function verify(trace) {
     check(generation(499) && scrub.value === scrub.max && status("Paused"), "Paused trace replaced by refresh");
     $("brainPause").click();
     await until(() => generation(500), "Failed to resume training feed");
+    check(boost("Input only") && boost("unavailable for this clip"), "Legacy clip claimed to measure boost");
     // At 2x this clip lasts six seconds. The feed can publish multiple
     // updates while the viewer is still watching the first one.
     window.traces.training = trace("training", 501);
@@ -188,6 +213,7 @@ async function verify(trace) {
     await until(() => generation(321) && status("Live LAN") &&
       $("brainDriver").textContent.includes("Assisted"), "Missing LAN driver");
     check(!visible("brainRewardBox") && scrub.value === scrub.max, "LAN showed a reward or old frame");
+    check(boost("LAN reports button presses only") && !boost("Boost used"), "LAN invented a measured burn");
     checkPitch("Orange");
     layout();
     // Count distinct decisions that actually make it to the viewer.

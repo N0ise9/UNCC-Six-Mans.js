@@ -185,6 +185,24 @@ function skillRecords(rows, updates) {
   return output;
 }
 
+function fuelUsage(rows) {
+  const usage = {};
+  for (const mode of modes) {
+    const row = rows?.[mode];
+    const keys = ["waves","decisions","empty","low","burns","capped","cappedBurns","pickups",
+      "dryPickups","dryFollowed","dryBurned","commands","requests","dryCommands","dryRequests"];
+    if (!record(row) || !keys.every(k=>count(row[k])) || !row.waves || row.waves>64 ||
+        row.commands!==2*row.decisions || row.empty>row.low || row.low>row.decisions ||
+        row.burns>row.decisions || row.capped>row.decisions || row.cappedBurns>Math.min(row.capped,row.burns) ||
+        row.pickups>row.decisions || row.dryPickups>Math.min(row.pickups,row.empty) ||
+        row.dryFollowed>row.dryPickups || row.dryBurned>row.dryFollowed ||
+        row.dryCommands>row.commands || row.requests>row.commands ||
+        row.dryRequests>Math.min(row.dryCommands,row.requests)) continue;
+    usage[mode] = Object.fromEntries(keys.map(k=>[k,row[k]]));
+  }
+  return usage;
+}
+
 function practiceProfiles(rows, updates, champion) {
   const output = {};
   for (const mode of modes) {
@@ -293,6 +311,12 @@ function leagueSnapshot(row) {
     metrics.rewardsSince = row.rewardsSince;
     const totals = rewardTotals(row.rewardTotals, rewardKeys);
     if (totals) metrics.rewardTotals = totals;
+    if (count(row.boostSince) && row.boostSince >= row.rewardsSince && row.boostSince <= row.updates) {
+      metrics.boostSince = row.boostSince;
+      metrics.boostUsage = fuelUsage(row.boostUsage);
+      const fuel = rewardTotals(row.rewardTotals, ["boostWaste"]);
+      if (totals && fuel) Object.assign(totals, fuel);
+    }
     // Each new group starts at its own update. Missing rows must not erase older totals.
     if (count(row.offenseSince) && row.offenseSince >= row.rewardsSince && row.offenseSince <= row.updates) {
       metrics.offenseSince = row.offenseSince;

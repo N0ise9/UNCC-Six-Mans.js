@@ -1012,6 +1012,8 @@ footer{margin:20px 3px;max-width:1030px}
 #brainButtons div{display:flex;gap:2px 8px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:7px 10px;border-radius:7px;border:1px solid var(--line);background:#0d1620;font-size:13px}
 #brainButtons div.pressed{background:#194139;border-color:#388e76;color:var(--mint)}
 #brainButtons span{font-size:12px}
+#brainBoost{display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;font-size:13px}
+#brainBoost span{color:var(--muted)}
 #brainNotes{margin:12px 0}
 #brainNotes summary{color:var(--muted);font-size:14px}
 #brainNotes p{max-width:96ch}
@@ -1275,6 +1277,11 @@ footer{margin:20px 3px;max-width:1030px}
           <p id="leagueGuide"></p>
           <div id="leagueBreakdown"></div>
           <p id="leaguePracticeNotes"></p>
+          <details id="leagueBoost" hidden>
+            <summary>Boost use in open play</summary>
+            <div class="leagueTable" id="leagueBoostTable"></div>
+            <p class="leagueNote">The latest 64 practice batches per mode exclude kickoffs, resets and demolished cars. Empty presses count both controller inputs per decision. Burn measures fuel use in the simulator. A quick spend means fuel burned during an empty-tank pickup or the next decision, when both were observed. Speed cap covers ground travel at 2,290 uu/s or faster. These rates include legitimate plays.</p>
+          </details>
           <p id="leagueSparring" hidden></p>
           <details id="leagueMemory" hidden>
             <summary id="leagueMemorySummary">What Norm remembers</summary>
@@ -1409,7 +1416,7 @@ footer{margin:20px 3px;max-width:1030px}
               <b class="mint">▲ Norm</b><span id="brainTeam">▲ Team</span><span id="brainOpposition">▲ Rivals</span><span>● Ball</span><span>┄ Forecast</span>
             </div>
             <div id="brainRead" class="brainRead">
-              <div><span>Boost</span><b id="brainFuel"></b></div>
+              <div><span>Boost at start</span><b id="brainFuel"></b></div>
               <div><span>Speed</span><b id="brainVelocity"></b></div>
               <div><span>Norm to ball</span><b id="brainEta"></b></div>
               <div><span>Rival to ball</span><b id="brainRivalEta"></b></div>
@@ -1437,6 +1444,7 @@ footer{margin:20px 3px;max-width:1030px}
               <div class="row"><h2>Controller</h2><div class="brainLegend inline"><span class="mint">━ Chosen</span><span>┃ Model</span></div></div>
               <div id="brainAxes"></div>
               <div id="brainButtons"></div>
+              <div id="brainBoost"><b id="brainBurn"></b><span id="brainBoostDetail"></span></div>
               <p id="brainCommandHint"></p>
             </section>
           </div>
@@ -1445,7 +1453,7 @@ footer{margin:20px 3px;max-width:1030px}
           <summary>How to read the brain</summary>
           <p>Each square shows one neural input or activation. Brighter colors mean a larger magnitude. Purple is negative and mint is positive. The display rounds to hundredths and clips at ±1. Signed values don't measure importance or explain intent.</p>
           <p id="brainReturnHelp">The model predicts a discounted total of future rewards. This estimate can be negative and does not give a win probability. <span id="brainRewardNote"></span></p>
-          <p>The model makes 15 main decisions per second. <span id="brainPrecisionNote" hidden>Between main decisions, the driver can adjust direct controls once. Those adjustments are not shown in this view. </span> White marks show the model's center for each axis before exploration. Button percentages are the model's chances of pressing each button. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
+          <p>The model makes 15 main decisions per second. <span id="brainPrecisionNote" hidden>Between main decisions, the driver can adjust direct controls once. The buttons show the initial request. When available, the boost readout includes the second request and actual use across the entire decision. </span>White marks show the model's center for each axis before exploration. Button percentages are the model's chances of pressing each button. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
           <p>Norm attacks to the right. The dashed path projects up to three seconds without another touch. The time estimates assume the ball stays on this path. A new hit changes the forecast.</p>
         </details>
       </div>
@@ -5284,14 +5292,14 @@ footer{margin:20px 3px;max-width:1030px}
   }
   $('matchPlayStart').onclick=()=>changePlay('start');
   $('matchPlayStop').onclick=()=>changePlay('stop');
-  // League traces use this order. Older clips contain the first 4, 17 or 25 entries.
+  // League traces use this order. Older clips contain the first 4, 17, 25 or 26 entries.
   const rewardNames={
     team:'Team',touch:'Touch',boost:'Boost',speed:'Speed',demo:'Demolition',pickup:'Boost pickup',
     movement:'Boostless movement',mechanic:'Ball mechanics',wrongSide:'Wrong side',rotation:'Rotation',
     spacing:'Spacing',challenge:'Challenge',fifty:'50/50',possession:'Possession',save:'Save',
     ownGoal:'Own goal',bonus:'Skill multiplier',shot:'Shot on target',forcedSave:'Forced save',
     beat:'Defender beaten',pass:'Completed pass',assist:'Assist',rebound:'Offensive rebound',
-    pressure:'Attacking pressure',chance:'Chance creation',netIdle:'Idle in net'
+    pressure:'Attacking pressure',chance:'Chance creation',netIdle:'Idle in net',boostWaste:'Wasted boost'
   };
   const creditNames=Object.values(rewardNames);
   // One clock and frame index for the pitch, neural layers and controller.
@@ -5425,10 +5433,29 @@ footer{margin:20px 3px;max-width:1030px}
         track.append(bar,mean);row.append(el('div',name),track,value);
         $('brainAxes').append(row);axes.push({bar,mean,value});
       }
-      for(const name of ['Jump','Boost','Powerslide']){
+      for(const name of ['Jump','Boost input','Powerslide']){
         const box=el('div'),value=el('span');
         box.append(el('b',name),value);$('brainButtons').append(box);buttons.push({box,value});
       }
+    }
+    const fuelLabel=n=>(n>0&&n<.1?'<0.1':fmt(n,1))+'%';
+    function boostReadout(r){
+      const start=r.read[0],info=leagueTrace(sample)&&r.boost;
+      show('brainFuel',fuelLabel(start));
+      const empty=start===0;
+      const label=info?(info.burn?'Boost used':'No boost used'):'Input only';
+      show('brainBurn',label);
+      $('brainBurn').className=info?.burn?'mint':empty&&r.action[6]?'amber':'';
+      if(!info){
+        show('brainBoostDetail',(empty?'Empty tank · ':'')+
+          (source==='lan'?'LAN reports button presses only.':'Boost use unavailable for this clip.'));
+        return;
+      }
+      const parts=[info.mid?'Button on at midpoint':'Button off at midpoint'];
+      if(empty&&!info.burn&&!info.pickup)parts.push('Empty tank');
+      else parts.push('Tank '+fuelLabel(start)+' → '+fuelLabel(info.end));
+      if(info.pickup)parts.push('Picked up '+fuelLabel(info.pickup));
+      show('brainBoostDetail',parts.join(' · '));
     }
     function pitch(r){
       const c=$('brainField').getContext('2d'),d=sample.side?-1:1;
@@ -5481,7 +5508,7 @@ footer{margin:20px 3px;max-width:1030px}
     function render(){
       if(!sample)return;
       const r=current(),s=sample,first=s.frames[0],last=s.frames.at(-1);
-      const [fuel,velocity,eta,rival,danger,kickoff,role]=r.read;
+      const [,velocity,eta,rival,danger,kickoff,role]=r.read;
       const opponent=({Champion:'Champion',Nexto:'Nexto',self:'Frozen self',protected:'Protected',standard:'Standard'})[s.rival];
       show('brainDriver',s.driver==='autonomous'?'Autonomous Norm':'Assisted Norm');
       show('brainGeneration',leagueTrace(s)?'League update '+fmt(s.leagueUpdate):'G'+fmt(s.generation));
@@ -5490,7 +5517,7 @@ footer{margin:20px 3px;max-width:1030px}
       $('brainUs').className=$('brainTeam').className=s.side?'amber':'blue';
       $('brainThem').className=$('brainOpposition').className=s.side?'blue':'amber';
       show('brainClock',r.clock==null?'∞':elapsed(Math.ceil(r.clock)*1000));
-      show('brainFuel',fmt(fuel)+'%');show('brainVelocity',fmt(velocity)+' uu/s');
+      boostReadout(r);show('brainVelocity',fmt(velocity)+' uu/s');
       show('brainEta',eta>=3?'3s+':eta.toFixed(2)+'s');
       show('brainRivalEta',rival>=3?'3s+':rival.toFixed(2)+'s');
       show('brainHeight','Ball height '+fmt(r.ball[2])+' uu');
@@ -5526,7 +5553,7 @@ footer{margin:20px 3px;max-width:1030px}
       $('brainPrecisionNote').hidden=!s.precision;
       const contactCredit=leagueTrace(s)&&s.contactCredit===true;
       const credits=contactCredit&&Array.isArray(r.credits)&&
-        [4,17,25,creditNames.length].includes(r.credits.length)&&r.credits.every(number);
+        [4,17,25,26,creditNames.length].includes(r.credits.length)&&r.credits.every(number);
       const note=$('brainRewardNote'),place=$(credits?'brainEstimates':'brainReturnHelp');
       if(note.parentNode!==place)place.append(note);
       show('brainRewardLabel',contactCredit?'Team + individual reward':leagueTrace(s)?'Team reward':'Decision reward');
@@ -5818,6 +5845,21 @@ footer{margin:20px 3px;max-width:1030px}
       }
       card.append(changes);
     }
+  }
+  function leagueBoost(c){
+    const panel=$('leagueBoost'),usage=c.boostUsage;
+    const modes=(leagueMode?[leagueMode]:[1,2,3]).filter(m=>usage?.[m]?.decisions);
+    panel.hidden=!modes.length;
+    if(panel.hidden)return;
+    const rate=(n,d)=>d?leaguePercent(n/d):'—';
+    const rows=modes.map(m=>{
+      const v=usage[m];
+      return [format(m),fmt(v.waves),rate(v.empty,v.decisions),rate(v.dryRequests,v.dryCommands),
+        rate(v.burns,v.decisions),rate(v.cappedBurns,v.capped),fmt(v.pickups),
+        rate(v.dryBurned,v.dryFollowed)];
+    });
+    memoryTable('leagueBoostTable','Learner boost use in open play',
+      ['Mode','Batches','Time empty','Press when empty','Time burning','Burn at cap','Pickups','Quick spend'],rows);
   }
   function leagueSignals(mix){
     const panel=$('leagueSignals'),into=$('leagueSignalTable'),sample=mix?.sample;
@@ -6177,6 +6219,7 @@ footer{margin:20px 3px;max-width:1030px}
     ['Boost, speed and mechanics',[
       ['boost','Boost on entry earns up to +0.02 on the first useful touch. Extra boost has diminishing returns. Spending it during the play keeps the bonus intact.'],
       ['pickup','+0.00005 per unit of boost actually collected, up to +0.003 per decision.'],
+      ['boostWaste','−0.0002 per unit burned while holding boost straight along the ground at the speed cap. Excludes kickoffs, threats to your net, touches, bumps, pickups and empty requests.'],
       ['speed','Up to +0.03 once per play for speed into a useful touch that leads to a goal, personal control or confirmed save within two seconds.'],
       ['movement','Boostless wave dash or speed flip +0.004 · Supersonic dodge on an empty tank +0.002.'],
       ['mechanic','Forward ground and air dribbles earn up to +0.03. A flick, including a Musty, that moves the ball 160 units upfield or an air dribble bump earns +0.02.'],
@@ -6208,7 +6251,8 @@ footer{margin:20px 3px;max-width:1030px}
     if(panel.hidden)return;
     const table=$('leagueRewardTable'),offense=number(c.offenseSince),netIdle=number(c.netIdleSince);
     const groups=offense?[...rewardGroups,offenseGroup]:rewardGroups;
-    if(table.tBodies.length!==groups.length||rewardCells.has('netIdle')!==netIdle){
+    const fuel=number(c.boostSince);
+    if(table.tBodies.length!==groups.length||rewardCells.has('netIdle')!==netIdle||rewardCells.has('boostWaste')!==fuel){
       for(const body of [...table.tBodies])body.remove();
       rewardCells.clear();
       for(const [name,rules] of groups){
@@ -6219,6 +6263,7 @@ footer{margin:20px 3px;max-width:1030px}
         body.insertRow().append(header);
         for(const [key,rule] of rules){
           if(key==='netIdle'&&!netIdle)continue;
+          if(key==='boostWaste'&&!fuel)continue;
           const row=body.insertRow(),label=el('th',rewardNames[key]);
           label.scope='row';
           const exposure=netIdle&&key==='wrongSide'?
@@ -6242,7 +6287,8 @@ footer{margin:20px 3px;max-width:1030px}
     }
     put($('leagueRewardSummary'),'All modes · Since update '+fmt(c.rewardsSince)+
       (offense?' · Offense since update '+fmt(c.offenseSince):'')+
-      (netIdle?' · Idle in net since update '+fmt(c.netIdleSince):''));
+      (netIdle?' · Idle in net since update '+fmt(c.netIdleSince):'')+
+      (fuel?' · Boost waste since update '+fmt(c.boostSince):''));
     let scope=c.rewardTotals?'Points earned and deducted across all learner cars. Team results count once per learner on that side.':'Waiting for complete reward totals.';
     if(!offense)scope+=' Shot danger alone earns no reward.';
     else if(c.rewardTotals&&!c.rewardTotals.shot)scope+=' Waiting for offense totals.';
@@ -6346,6 +6392,7 @@ footer{margin:20px 3px;max-width:1030px}
       (pool.retained?' (updates '+pool.updates.map(n=>fmt(n)).join(', ')+')':'')+
       (pool.selected==='specialist'?'. The current sparring partner holds a skill record.':
         pool.distinct?'. The current sparring partner comes from the '+(pool.selected==='retained'?'protected':'recent')+' group.':'.');
+    leagueBoost(c);
     leagueSignals(leagueMode&&c.modes?c.allocation?.[leagueMode]:null);
     leagueChecks(c);
   }

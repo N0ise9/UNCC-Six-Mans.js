@@ -579,3 +579,30 @@ class Checkpoints(TestCase):
         self.assessment(True)
         self.assertEqual(t.report["practiceProfiles"]["3"]["waves"], 0)
         self.assertEqual(t.report["playMemory"], u.report["playMemory"])
+
+    def test_fuel_counts_start_fresh_then_resume_in_a_bounded_window(self):
+        from league_fuel import KEYS
+        t = self.trainer
+        t.advance()
+        t.checkpoint()
+        old = league.load(t.path)
+        del old["fuel"], old["report"]["boostSince"], old["report"]["boostUsage"]
+        del old["report"]["rewardTotals"]["boostWaste"]
+        torch.save(old, t.path)
+        t.resume("cpu", ACADEMY)
+        self.attach(t)
+        self.assertEqual(t.report["boostSince"], 1)
+        self.assertEqual(t.report["boostUsage"], {})
+        data = dict.fromkeys(KEYS, 0)
+        data.update(decisions=10, empty=5, low=6, commands=20)
+        with patch.object(t.gpu, "train", return_value=dict(wave(2), boostUsage=data,
+                          rewardTotals={"boostWaste":dict(earned=0., cost=.001)})):
+            t.advance()
+        t.checkpoint()
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.assertEqual(u.report["boostUsage"], {"2":dict(data,waves=1)})
+        self.assertEqual(u.report["rewardTotals"]["boostWaste"]["cost"], .001)
+        u.fuel[2].extend([dict(data,empty=1)]*65)
+        u.boost_report()
+        self.assertEqual(u.report["boostUsage"]["2"]["empty"], 64)

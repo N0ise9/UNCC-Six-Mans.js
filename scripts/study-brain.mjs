@@ -51,8 +51,13 @@ function project(row, source) {
   for (const raw of row.frames) {
     const sample = frame(raw, side, mode, lan);
     if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
+    if (league !== undefined && raw.boost) {
+      const { mid, burn, pickup, end } = raw.boost;
+      if (bit(mid) && typeof burn === "boolean" && range(pickup, 100) && range(end, 100))
+        sample.boost = { mid, burn, pickup, end };
+    }
     if (league !== undefined && row.contactCredit === true) {
-      const expanded = Array.isArray(raw.credits) && [17, 25, 26].includes(raw.credits.length) &&
+      const expanded = Array.isArray(raw.credits) && [17, 25, 26, 27].includes(raw.credits.length) &&
         raw.credits.every(signedCredit);
       const legacy = vector(raw.credits, 4, (v, i) => i === 0 ? within(v, 8) : range(v, .1));
       // Each component is rounded independently before the trainer writes it.

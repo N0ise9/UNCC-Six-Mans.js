@@ -13,6 +13,66 @@ def part(p, name):
 
 
 class LeagueRewards(TestCase):
+    def test_only_sustained_grounded_speed_cap_burn_costs_fuel(self):
+        from league_rewards import boost_waste
+        n = 20
+        x = torch.zeros(n, 2, 28)
+        x[..., 3] = x[..., 6] = x[..., 11] = 1.
+        x[..., 10] = .5
+        mid = x.clone()
+        end = torch.zeros(n, 2, 19)
+        end[..., 9] = end[..., 16] = 1.
+        end[..., 3] = 2300.
+        end[..., 15] = 48.
+        events = torch.zeros(n, 2, 7)
+        events[..., 6] = 1.
+        first = torch.zeros(n, 2, 8)
+        first[..., 6] = 1.
+        second = first.clone()
+        safe = torch.ones(n, 2, dtype=torch.bool)
+        safe[1] = False
+        x[2, :, 10] = mid[2, :, 10] = 0.  # Empty.
+        events[3, :, 6] = 0.  # No physical burn.
+        x[4, :, 3] = .97
+        mid[5, :, 3] = .97
+        end[6, :, 3] = 2100.
+        end[7, :, 16] = 0.
+        mid[8, :, 2] = .24
+        first[9, :, 1] = -.3
+        second[10, :, 5] = 1.
+        first[11, :, 7] = 1.
+        second[12, :, 6] = 0.  # Released but minimum burn continues.
+        first[13, :, 6] = 0.
+        for i in range(4):
+            events[14+i, :, i] = 1.
+        end[18, :, 15] = 50.
+        x[19, :, 6] = -1.
+        cost = boost_waste(x, end, events, (first, second, mid), safe)
+        self.assertFalse(cost[1:].any())
+        torch.testing.assert_close(cost[0], torch.full((2,), -.0004))
+
+    def test_waste_is_personal_and_never_charged_for_a_touch_threat_or_kickoff(self):
+        p = Play(n=4)
+        x, f = p.x, p.f
+        x[..., 3] = x[..., 6] = 1.
+        x[..., 10] = .5
+        f.cars[..., 3] = 2300.
+        f.cars[..., 9] = f.cars[..., 16] = 1.
+        f.cars[..., 15] = 48.
+        f.events = torch.zeros(f.n, f.c, 7)
+        f.events[:, 0, 6] = 1.
+        controls = torch.zeros(f.n, f.c, 8)
+        controls[:, 0, 6] = 1.
+        f.touched[1, 0] = 1.
+        x[2, 0, 27] = 1.
+        x[3, :, 13] = 1.
+        result = p.reward.step(f, f.scores, f.scores, p.stop, p.stop, x, controls,
+                               boost_commands=(controls, controls, x))
+        waste = part(p, "boostWaste")
+        self.assertEqual(waste.count_nonzero(), 1)
+        self.assertAlmostEqual(float(waste[0, 0]), -.0004, places=7)
+        torch.testing.assert_close(result, p.reward.credits.sum(-1))
+
     def test_goal_dominates_concession_and_draw_is_neutral(self):
         for size in (1, 2, 3):
             p = Play(size, 3)

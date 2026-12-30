@@ -281,6 +281,9 @@ class Native(TestCase):
                 self.assertTrue(packet["contactCredit"])
                 self.assertGreater(result["fineDecisions"], 0)
                 self.assertEqual(result["fineDecisions"], int(b.mid_active.sum()))
+                self.assertEqual(result["boostUsage"]["commands"], 2*result["boostUsage"]["decisions"])
+                self.assertTrue((b.boost_end >= 0).all() and (b.boost_end <= 100.).all())
+                self.assertTrue((b.burn | (b.credits[..., KEYS.index("boostWaste")] == 0.)).all())
                 self.assertFalse((b.mid_active & (~b.policy | ~b.learner)).any())
                 self.assertTrue((b.mid_x[..., 193] == 1.).all())
                 torch.testing.assert_close(b.mid_x[..., -17:-9], b.executed)
@@ -289,6 +292,9 @@ class Native(TestCase):
                     self.assertEqual(frame["cars"][0][0], side)
                     self.assertEqual(len(frame["cars"]), 2*mode)
                     self.assertEqual(frame["action"], b.executed[tick, seat].tolist())
+                    self.assertEqual(frame["boost"], dict(mid=int(b.mid_executed[tick, seat, 6]),
+                        burn=bool(b.burn[tick, seat]), pickup=round(float(b.pickup[tick, seat]), 3),
+                        end=round(float(b.boost_end[tick, seat]), 3)))
                     self.assertAlmostEqual(frame["reward"], float(b.reward[tick, seat]), delta=.00001)
                     self.assertAlmostEqual(sum(frame["credits"]), frame["reward"], delta=.00003)
                     self.assertEqual(len(frame["credits"]), len(KEYS))

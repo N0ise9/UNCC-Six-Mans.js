@@ -154,12 +154,22 @@ class Training:
         self.pick_history(0)
         self.prepare_controls()
 
-    def prepare_controls(self, jumps=None, play_memory=None, profiles=None):
+    def prepare_controls(self, jumps=None, play_memory=None, profiles=None, fuel=None):
         """Upgrade only the mutable learner. Every snapshot owns its cadence."""
         import torch
         from league_jumps import JumpPractice
         from league_play_memory import PlayMemory
+        from league_fuel import KEYS as fuel_keys
         r = self.report
+        r.setdefault("boostSince", r["updates"])
+        self.fuel = {}
+        for mode in MODES:
+            rows = (fuel or {}).get(mode, [])
+            if (len(rows) > 64 or any(set(row) != set(fuel_keys)
+                    or any(type(n) is not int or n < 0 for n in row.values()) for row in rows)):
+                raise ValueError("Invalid boost history")
+            self.fuel[mode] = deque(rows, maxlen=64)
+        self.boost_report()
         self.play_memory = PlayMemory(r["updates"], play_memory)
         self.profiles = Profiles(profiles)
         r["playMemory"] = self.play_memory.report()
@@ -187,9 +197,9 @@ class Training:
         r.setdefault("rewardsSince", r["updates"])
         r.setdefault("offenseSince", r["updates"])
         r.setdefault("netIdleSince", r["updates"])
-        totals = r.setdefault("rewardTotals", {})
-        for key in KEYS:
-            totals.setdefault(key, dict(earned=0., cost=0.))
+        # Restore the wire order even if an older or partially migrated
+        # ledger is missing a group in the middle. Preserve all old totals.
+        r["rewardTotals"] = {key: dict(earned=0., cost=0.) for key in KEYS} | r.get("rewardTotals", {})
         if "outcomeSince" not in r:
             r["outcomeSince"] = r["updates"]
             r["explorationReason"] = "Collecting results with the new match rewards."
@@ -198,6 +208,11 @@ class Training:
             r.setdefault(key, 0)
         r["memory"] = self.model.memory.report()
         league_exploration.initialize(r)
+
+    def boost_report(self):
+        from league_fuel import KEYS
+        self.report["boostUsage"] = {str(m): dict(waves=len(rows),
+            **{k: sum(row[k] for row in rows) for k in KEYS}) for m, rows in self.fuel.items() if rows}
 
     def pick_history(self, index):
         roster = self.sparring.roster(self.history, self.records.snapshots)
@@ -239,7 +254,8 @@ class Training:
                     not r["championUpdate"] < result["candidateUpdate"] <= r["updates"]):
                 raise ValueError("League assessment belongs to a different update")
             driver(self.test["candidate"])
-        self.prepare_controls(saved.get("jumps"), saved.get("playMemory"), saved.get("practiceProfiles"))
+        self.prepare_controls(saved.get("jumps"), saved.get("playMemory"), saved.get("practiceProfiles"),
+                              saved.get("fuel"))
 
     def open(self):
         import torch
@@ -315,7 +331,8 @@ class Training:
                              index=self.index, test=self.test, schedule=self.schedule.rows,
                              sparring=self.sparring.state(), records=self.records.state(),
                              jumps=self.jumps.state(), playMemory=self.play_memory.state(),
-                             practiceProfiles=self.profiles.state()))
+                             practiceProfiles=self.profiles.state(),
+                             fuel={mode: list(rows) for mode, rows in self.fuel.items()}))
         self.export(self.folder / "candidate.pt", freeze(self.model, self.report["updates"]))
 
     def finish_exam(self, result):
@@ -411,6 +428,9 @@ class Training:
         played = r["updates"]
         result = self.gpu.train(self.model, mode, played)
         record(r, result)
+        if "boostUsage" in result:
+            self.fuel[mode].append(result["boostUsage"])
+            self.boost_report()
         if result.get("profileReady", result.get("championReady", True)):
             self.profiles.observe(mode, played, result["measures"]["champion"])
         r["practiceProfiles"] = self.profiles.report()

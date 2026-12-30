@@ -93,7 +93,31 @@ test("training reward components are bounded, consistent with the total and abse
   assert.equal(read("lan").sample.frames[0].credits, undefined);
 });
 
-test("league breakdowns preserve 17, 25 or 26 signed components only when they reconcile", t => {
+test("league boost observations include only the actual simulator event, midpoint input and bounded fuel", t => {
+  const { save, read } = home(t);
+  const row = { ...trace(), leagueUpdate: 51 };
+  const valid = { mid: 1, burn: true, pickup: 12, end: 10.925 };
+  const project = boost => {
+    row.frames[0].boost = boost;
+    save(row);
+    return read("training").sample.frames[0].boost;
+  };
+  assert.deepEqual(project({ ...valid, extra: "private" }), valid);
+  const empty = { mid: 0, burn: false, pickup: 0, end: 0 };
+  assert.deepEqual(project(empty), empty);
+  for (const wrong of [{ mid: true }, { mid: 2 }, { burn: "yes" }, { pickup: -1 },
+    { end: 101 }, { pickup: 101 }, { end: null }]) {
+    assert.equal(project({ ...valid, ...wrong }), undefined);
+  }
+  for (const source of ["training", "lan"]) {
+    const old = trace(source);
+    old.frames[0].boost = valid;
+    save(old);
+    assert.equal(read(source).sample.frames[0].boost, undefined);
+  }
+});
+
+test("league breakdowns preserve 17, 25, 26 or 27 signed components only when they reconcile", t => {
   const { save, read } = home(t);
   const row = { ...trace(), leagueUpdate: 51, contactCredit: true };
   const valid = [8,.02,.01,0,-.05,.003,.004,.02,-.0005,-.024,.006,.04,.01,-.001,.3,-.6,.005];
@@ -104,14 +128,14 @@ test("league breakdowns preserve 17, 25 or 26 signed components only when they r
     return read("training").sample.frames[0].credits;
   };
   const offense = [.15,.05,.10,.08,.32,.06,.00133,.04];
-  for (const credits of [valid,[...valid,...offense],[...valid,...offense,-.001]]) {
+  for (const credits of [valid,[...valid,...offense],[...valid,...offense,-.001],[...valid,...offense,0,-.0005]]) {
     assert.deepEqual(project(credits,.0001),credits);
     assert.equal(project(credits,.0002),undefined);
     assert.equal(project([-8.21,...credits.slice(1)]),undefined);
     assert.equal(project([...credits.slice(0,-1),-1.01]),undefined);
     assert.equal(project([...credits.slice(0,-1),"1"]),undefined);
   }
-  for (const length of [16,18,24,27]) assert.equal(project(Array(length).fill(0)),undefined);
+  for (const length of [16,18,24,28]) assert.equal(project(Array(length).fill(0)),undefined);
 });
 
 test("each feed exposes only bounded, numerical observations and activations", t => {

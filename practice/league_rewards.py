@@ -17,7 +17,28 @@ OFFENSE = ("shot", "forcedSave", "beat", "pass", "assist", "rebound", "pressure"
 # Stable order on the GPU, in checkpoints and on the Brain wire.
 KEYS = ("team", "touch", "boost", "speed", "demo", "pickup", "movement",
         "mechanic", "wrongSide", "rotation", "spacing", "challenge", "fifty",
-        "possession", "save", "ownGoal", "bonus") + OFFENSE + ("netIdle",)
+        "possession", "save", "ownGoal", "bonus") + OFFENSE + ("netIdle", "boostWaste")
+
+
+def boost_waste(x, post, events, commands, safe):
+    """Charge only verified sustained straight ground burn at the speed cap.
+
+    A dry request, a minimum-duration latch after release, an acceleration
+    into the cap, or a turning/aerial correction cannot trigger this term.
+    """
+    first, second, mid = commands
+    def cruising(obs, action):
+        forward = (obs[..., 3:5]*obs[..., 6:8]).sum(-1)
+        return ((forward >= 2290./2300.) & (obs[..., 10] > 0.)
+                & obs[..., 11].bool() & (obs[..., 2]*2050. < 75.)
+                & (action[..., 6] > .5) & (action[..., 1].abs() < .1)
+                & (action[..., 5] < .5) & (action[..., 7] < .5))
+    speed = (post[..., 3:5]*post[..., 9:11]).sum(-1)
+    straight = (safe & cruising(x, first) & cruising(mid, second) & (speed >= 2290.)
+                & post[..., 16].bool() & (post[..., 2] < 75.) & events[..., 6].bool()
+                & (events[..., :4] == 0.).all(-1))
+    spent = (100.*x[..., 10] - post[..., 15]).clamp(0., 2.25)
+    return -.0002*spent*straight
 
 
 class Reward:
@@ -121,7 +142,7 @@ class Reward:
         return directed & imminent, directed
 
     def step(self, f, delta, winner, restart, kickoff, x, controls=None, *,
-             late_pitch=None, first_dodge=None, next_fields=None):
+             late_pitch=None, first_dodge=None, next_fields=None, boost_commands=None):
         # Keep the counterfactual at the same position for chance creation.
         # Save attribution instead uses the actual preceding flight. Moving
         # the pre-hit velocity sideways with the ball can invert a post save.
@@ -182,6 +203,10 @@ class Reward:
                                                    late_pitch=late_pitch, first_dodge=first_dodge)
         incoming = self.seats(against)
         unsafe = incoming | (already_incoming & (self.plays.quality <= 0))
+        waste = torch.zeros_like(pickup)
+        if boost_commands is not None:
+            safe = active & ~already_incoming & ~incoming & ~f.touched.bool()
+            waste = boost_waste(x, f.cars, events, boost_commands, safe)
         wrong, rotation, spacing = self.rotation.step(
             x, f, active, skill=skill, collision=collision, unsafe=already_incoming | incoming,
             geometry=geometry)
@@ -199,7 +224,7 @@ class Reward:
         personal = torch.stack((self.impact, self.preparation, self.speed, demo, pickup,
                                 travel, skill, wrong, rotation, spacing, challenge, fifty,
                                 possession, save, own_goal, bonus, shot, forced, beat, completed,
-                                assist, rebound, pressure, chance, self.rotation.net_idle), -1)
+                                assist, rebound, pressure, chance, self.rotation.net_idle, waste), -1)
         # A missed save cannot be offset by incidental positive activity.
         # A bystander also cannot cash a pad while a teammate makes the save.
         personal.masked_fill_(unsafe[..., None] & (personal > 0.), 0.)

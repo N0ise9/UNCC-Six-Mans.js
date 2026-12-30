@@ -83,6 +83,10 @@ Skill trends compare the latest 64 practice batches against the same champion wi
 
 The Brain training replay follows a learner on a reserved champion field. This is exploratory practice. The independent promotion tests use frozen drivers, mirrored starts and fresh confirmation games. The LAN feed follows the active game.
 
+The Brain training controls distinguish boost requests from simulator fuel use. Each decision contains two four-tick inputs. A held request can consume a pickup immediately, and minimum burn duration can continue after release. LAN and older clips show the request only. Under **Boost use in open play**, each mode summarizes up to 64 recent practice batches across all opponents. Dry presses use both inputs. Empty time uses the tank at the beginning of each decision. Quick spending counts pickups that started empty and burned fuel in that decision or the following one, with both windows present. The rate includes useful acceleration.
+
+Holding boost on a straight ground run at the speed cap costs 0.0002 per actual unit spent. The car must maintain at least 2,290 uu/s forward speed at the start, midpoint and end. Kickoffs, restarts, jumps, turns, slides, pickups, bumps, touches and threats to the car's net are excluded. An empty request alone costs nothing. Norm keeps control of boost during practice and matches.
+
 The raw controller explores jump timing more often near a reachable elevated ball or close race, during a rising jump and when a nearby flip could reach the ball. Both halves of each 15 Hz decision use their own observations. Training uses the same button probabilities for sampling and for the policy update. Evaluation and LAN play retain deterministic controls.
 
 The trainer tracks actual takeoffs, contacts and useful outcomes at 30 Hz under `jumpPractice` from `jumpPracticeSince`. A takeoff requires an upward impulse followed by wheel separation. A useful example requires an uninterrupted flight to a productive first touch on an elevated ball within 1.2 seconds. A quick concession or opposing touch disqualifies it.

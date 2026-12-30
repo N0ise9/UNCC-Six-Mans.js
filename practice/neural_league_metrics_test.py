@@ -132,6 +132,22 @@ class LeagueMetrics(TestCase):
         blue, _ = f.step()
         self.assertEqual((blue["boostTicks"], blue["usefulBoostTicks"]), (1, 0))
 
+    def test_native_burn_includes_midpoint_refill_and_ignores_dry_or_ineffective_requests(self):
+        f = Field(2)
+        f.events = torch.zeros(1, f.c, 7)
+        f.cars[0, 0, 15] = 0.
+        f.tracker.reset()
+        f.cmd[0, 1, 6] = 1.
+        f.events[0, :, 6] = torch.tensor([1., 0., 1., 1.])
+        f.cars[0, 0, 15] = 11.
+        f.cars[0, :, 3] = torch.tensor([40., 80., 15., 70.])
+        f.cars[0, 3, 18] = 1.
+        blue, orange = f.step()
+        self.assertEqual((blue["boostTicks"], blue["usefulBoostTicks"]), (1, 1))
+        self.assertEqual((orange["boostTicks"], orange["usefulBoostTicks"]), (1, 0))
+        f.events.zero_()
+        self.assertEqual(f.step()[0]["boostTicks"], 0)
+
     def test_aerial_credit_belongs_to_the_launching_car(self):
         f = Field(2)
         f.cars[0, :, 16] = 0.

@@ -154,6 +154,21 @@ test("net idle penalties preserve older totals and start no earlier than offense
   assert.equal(project({rewardsSince:undefined}).netIdleSince,undefined);
 });
 
+test("boost use separates dry commands from measured burns and preserves previous totals", () => {
+  const usage = { waves:5, decisions:100, empty:67, low:73, burns:31, capped:10, cappedBurns:3,
+    pickups:5, dryPickups:4, dryFollowed:3, dryBurned:2, commands:200, requests:97, dryCommands:132, dryRequests:55 };
+  const old=Object.fromEntries([...rewardKeys,...offenseKeys,"netIdle"].map(k=>[k,{earned:0,cost:0}]));
+  const row={...leagueReport(),rewardsSince:8,offenseSince:60,netIdleSince:65,boostSince:66,
+    rewardTotals:{...old,boostWaste:{earned:0,cost:.05}},
+    boostUsage:{1:{...usage,raw:[1,2]},2:{...usage,dryBurned:5},3:{...usage,cappedBurns:11}}};
+  const result=competitiveSnapshot(row).metrics;
+  assert.deepEqual(result.boostUsage,{1:usage});
+  assert.deepEqual(result.rewardTotals,row.rewardTotals);
+  const before=competitiveSnapshot({...row,boostSince:undefined}).metrics;
+  assert.equal(before.boostUsage,undefined);
+  assert.deepEqual(before.rewardTotals,old);
+});
+
 test("league bonuses count awarded credits and report the bounded direct learning rate", () => {
   const row = { ...leagueReport(), outcomeSince:0, impactCredits:123, entryCredits:37, speedCredits:0, learningRate:.00001 };
   const project = patch => competitiveSnapshot({ ...row, ...patch }).metrics;

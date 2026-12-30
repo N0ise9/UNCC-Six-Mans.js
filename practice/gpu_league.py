@@ -14,6 +14,7 @@ from gpu_match import Clock, HZ, Sparring
 from gpu_moves import Library, approach, restore
 from league_rewards import KEYS as REWARDS, Reward
 from league_metrics import Metrics
+from league_fuel import usage
 from league_play_memory import SLOTS, PlayMemory
 from league_precision import device_midpoint
 from league_senses import DeviceSenses
@@ -239,6 +240,10 @@ class Turn(NamedTuple):
     opponent: torch.Tensor
     credits: torch.Tensor
     proposal: torch.Tensor
+    burn: torch.Tensor
+    pickup: torch.Tensor
+    boost_end: torch.Tensor
+    alive: torch.Tensor
     events: torch.Tensor
 
     @property
@@ -435,7 +440,8 @@ class Games:
                                touch_tick=f.touch_tick.clone() if f.touch_tick is not None else None)
         f.reset(restart.byte()+done.byte(), self.clock.seeds)
         rewards = self.reward.step(post, delta, winner, restart, self.clock.kickoff, self.x, driven,
-                                   late_pitch=final[..., 2], first_dodge=first_dodge, next_fields=f)
+                                   late_pitch=final[..., 2], first_dodge=first_dodge, next_fields=f,
+                                   boost_commands=(controls, final, mx))
         # The metrics count windows containing a press, including a jump
         # whose wheels only leave the ground in the next window.
         pressed = torch.maximum(controls, final)
@@ -462,7 +468,8 @@ class Games:
               (contacts.flip(-1).bool(), delta.bool(), delta.flip(-1).bool())),
             restart[:, None].expand(-1, f.c), driving, mx, mid.action, mid.log_prob, enabled,
             final, trial, self.active[:, None].expand(-1, f.c),
-            self.reward.credits, self.library.proposal)),
+            self.reward.credits, self.library.proposal, post.events[..., 6].bool(),
+            post.events[..., 3], post.cars[..., 15], ~post.cars[..., 18].bool())),
             self.categories @ torch.cat((scores.float(), measured), -1))
         self.active.copy_(torch.where(done, self.target, self.active))
         self.categories.copy_(self.active[None] == self.names)
@@ -550,7 +557,7 @@ class Graph:
         breakdown = {key: dict(earned=earned, cost=cost)
                      for key, (earned, cost) in zip(REWARDS, totals.tolist(), strict=True)}
         return dict(metrics, impactCredits=useful, entryCredits=prepared, speedCredits=fast,
-                    rewardTotals=breakdown,
+                    rewardTotals=breakdown, boostUsage=usage(b),
                     acceptedSequences=accepted, updates=int(metrics["epochs"] > 0),
                     opponents=summary(events[:, :len(STATS)].tolist()), measures=measured,
                     actual=active, championReady=ready, profileReady=profile_ready)
