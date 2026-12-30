@@ -3,8 +3,7 @@ from unittest import TestCase
 
 import torch
 
-from gpu_actor import Actor
-from league_jumps import GROUPS, LIMIT, JumpPractice, contrast, examples
+from league_jumps import GROUPS, LIMIT, JumpPractice, examples
 from match_freedom import INPUTS
 
 
@@ -39,15 +38,13 @@ def play(n=1):
 
 
 class JumpExamples(TestCase):
-    def test_separation_beats_pressing_everywhere_regardless_of_class_size(self):
-        on = torch.zeros(3, requires_grad=True)
-        off = torch.zeros(85, requires_grad=True)
-        loss = contrast(on, off)
-        self.assertLess(contrast(on+1., off-1.), loss)
-        self.assertGreater(contrast(on+1., off+1.), loss)
-        loss.backward()
-        self.assertTrue((on.grad < 0).all() and (off.grad > 0).all())
-        torch.testing.assert_close(on.grad.sum(), -off.grad.sum())
+    def test_diagnostic_samples_do_not_consume_exploration_draws(self):
+        p = JumpPractice("cpu")
+        b = play(24)
+        start = torch.get_rng_state()
+        p.collect(b)
+        torch.testing.assert_close(torch.get_rng_state(), start)
+        self.assertTrue(all(len(rows) == 12 for rows in p.rows.values()))
 
     def test_half_steps_use_pre_action_observation_and_own_button(self):
         b = play()
@@ -114,22 +111,16 @@ class JumpExamples(TestCase):
         self.assertTrue(groups[1][6, 0])
         self.assertTrue(groups[2][6, 3])
 
-    def test_bounded_persistence_and_balanced_learning(self):
+    def test_bounded_persistence_for_observations_only(self):
         b = play(14)
         p = JumpPractice("cpu")
-        a = Actor(0, "cpu", None)
-        p.backward(a.model, a.driver.bias)
-        self.assertTrue(all(v.grad is None for v in a.model.parameters()))
         for _ in range(20):
             p.collect(b)
         saved = p.state()
         q = JumpPractice("cpu", saved)
         self.assertEqual(p.report(), q.report())
         self.assertEqual(q.report()["examples"], dict.fromkeys(GROUPS, LIMIT))
-        q.backward(a.model, a.driver.bias)
-        grad = a.model[-1].weight.grad
-        self.assertGreater(grad[10].abs().sum(), 0.)
-        self.assertFalse(grad[:10].any() or grad[11:].any())
+        self.assertFalse(any(x.requires_grad for x in q.rows.values()))
         saved["launch"][0, 2] = float("nan")
         with self.assertRaises(ValueError):
             JumpPractice("cpu", saved)

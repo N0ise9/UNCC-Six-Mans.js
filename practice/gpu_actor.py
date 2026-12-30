@@ -764,8 +764,6 @@ class Actor:
                         examples = torch.where(half[:, None], mx[index], examples)
                     symmetry = symmetry_loss(model, examples)
                     (symmetry_weight * symmetry).backward()
-            if getattr(self, "jump_practice", None) is not None:
-                self.jump_practice.backward(model, self.driver.bias)
             if self._lessons is not None:
                 # One auxiliary gradient per epoch, independent of chunk count.
                 # Never treat a demonstration as an on-policy action or reward.

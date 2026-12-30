@@ -140,7 +140,7 @@ class JumpExploration(TestCase):
         a.league_jumps = True
         a.jump_practice = Mock()
         result = a.update(*args, epochs=1, midpoint=mid, learner_mask=learner)
-        a.jump_practice.backward.assert_called_once_with(a.model, a.driver.bias)
+        a.jump_practice.backward.assert_not_called()
         self.assertEqual(result["epochs"], 1)
         self.assertEqual(result["fineDecisions"], 7)
         first_kl = sum(kl_divergence(p, q).sum(-1) for p, q in zip(one, law(x)))

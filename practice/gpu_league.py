@@ -504,8 +504,6 @@ class Graph:
                            routeTests=self.routes.attempts if example is not None else 0,
                            routeExamples=self.routes.accepted if example is not None else 0)
         accepted = remember(model.memory, b, game.size) if metrics["epochs"] else 0
-        if metrics["epochs"]:
-            game.actor.jump_practice.collect(b)
         events = b.events.sum(0)
         useful, prepared, fast = torch.stack([((credit > 0) & b.learner).sum()
                                               for credit in (b.impact, b.preparation, b.speed)]).tolist()
@@ -551,7 +549,7 @@ class League:
             self.actor.league_jumps = True
             self.actor.balance_champion = True
             from league_jumps import JumpPractice
-            self.actor.jump_practice = jump_practice if jump_practice is not None else JumpPractice(device)
+            self.jump_practice = jump_practice if jump_practice is not None else JumpPractice(device)
             self.actor.driver.model = model.model
             self.actor.driver.strategy = model.strategy
             self.actor.driver.optimizer = torch.optim.Adam(model.model.parameters(), lr=1.e-5)
@@ -595,6 +593,9 @@ class League:
             viewer = self.viewer(update) if self.viewer else None
             age = None if self.steering_since is None else update-self.steering_since
             result = self.graphs[mode].train(model, self.packets, self.version, self.mixes[mode], viewer, age)
+            # Diagnostic samples never enter the optimizer or its random stream.
+            if result["updates"]:
+                self.jump_practice.collect(self.graphs[mode].batch)
             self.stream.synchronize()
         return dict(result, mode=mode, seconds=perf_counter()-start,
                     fieldSeconds=self.fields*self.window/HZ)

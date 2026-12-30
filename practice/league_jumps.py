@@ -1,10 +1,10 @@
-"""Rehearse the raw jump button at the actual half-step cadence.
+"""Observe raw jumps and their outcomes at the actual half-step cadence.
 
-The saved movement library must be replayable at 15 Hz. These examples
-are for the 30 Hz driver alone and never become moves, rewards or exams.
+These samples are strongly selected for successful plays. Never use their
+class frequencies to train the driver. In particular, a saved launch and
+a ground touch are not evidence for a 50% chance of pressing jump.
 """
 import torch
-from torch.nn.functional import softplus
 
 from match_freedom import INPUTS
 from match_policy import BASE_WIDTH
@@ -23,13 +23,6 @@ def _next(v):
     return torch.cat((v[1:], torch.zeros_like(v[:1])))
 
 
-def contrast(pressed, released):
-    # Class-balanced binary loss plus pairwise ranking. Increasing every
-    # jump logit by the same amount cannot improve the ranking term.
-    binary = .5*(softplus(-pressed).mean()+softplus(released).mean())
-    return binary + 4.*softplus(released[None, :]-pressed[:, None]).mean()
-
-
 @torch.no_grad()
 def examples(b):
     """Keep a continuous, single-car flight. Never infer credit across a reset."""
@@ -38,7 +31,7 @@ def examples(b):
     def feature(i):
         return _halves(x[..., i], mid[..., i])
 
-    # An interval cannot teach either half when a saved move, a rival,
+    # An interval cannot describe a raw jump when a saved move, a rival,
     # a goal, or a demo replaced the raw driver's second sample.
     raw = b.policy & b.mid_active & b.learner & ~b.terminal & ~b.contested
     live = _halves(raw, raw) & (feature(13) < .5) & (feature(BASE_WIDTH+19+17) < .5)
@@ -120,7 +113,8 @@ class JumpPractice:
             if not len(indices):
                 continue
             if len(indices) > 12:
-                indices = indices[torch.randperm(len(indices), device=mask.device)[:12]]
+                # Sample throughout the window without changing policy RNG.
+                indices = indices[torch.arange(12, device=mask.device)*len(indices)//12]
             times, seats = indices.unbind(-1)
             frame = times // 2
             x = torch.where((times % 2 == 1)[:, None], batch.mid_x[frame, seats], batch.x[frame, seats])
@@ -130,26 +124,3 @@ class JumpPractice:
         attempts, contacts, useful = self.total.tolist()
         return dict(takeoffs=attempts, contacts=contacts, useful=useful,
                     examples={k: len(rows) for k, rows in self.rows.items()})
-
-    def backward(self, model, bias):
-        # Balance takeoff with grounded success and follow-up presses
-        # with releases. Never let thousands of quiet frames overwhelm a
-        # rare edge, or let the first few discoveries dominate the policy.
-        rows = self.rows
-        support = min(len(rows["launch"]), len(rows["ground"]))
-        if support < 8:
-            return
-        logits = model(torch.cat(tuple(rows.values())))[:, 10]
-        logits = 9.*torch.tanh(logits/9.) + bias[0]
-        launch, hold, release, flip, ground = logits.split([len(v) for v in rows.values()])
-        loss = contrast(launch, ground)
-        for action in (hold, flip):
-            n = min(len(action), len(release))
-            if n >= 8:
-                # Keep the release edge learnable even when both positive
-                # classes are present. A held button cannot start a dodge.
-                pair = contrast(action, release) + .25*softplus(release).mean()
-                loss = loss + .25*min(1., n/48.)*pair
-        # Auxiliary imitation only. The original PPO ratio, rewards and
-        # joint trust-region check still apply to the resulting update.
-        (.025*min(1., support/64.)*loss).backward()
