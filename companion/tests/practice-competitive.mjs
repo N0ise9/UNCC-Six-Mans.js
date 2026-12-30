@@ -150,6 +150,51 @@ test("large network keeps mirrored games apart from confirmation while GPU pract
   assert.equal(project(), undefined);
 });
 
+test("planning separates held-out starts and forecast errors from simulation outcomes", () => {
+  const event = { presses:12, matched:5, predicted:8, late:3 };
+  const planning = { version:1, mix:[35,35,20,10], focus:"air", replay:21, regulation:7,
+    alternatives:4, targeted:2, unavailable:0, groups:12, observed:9, contrasts:3, diverged:10,
+    opportunities:8, attempts:6, completed:4, retained:3, pressureAttempts:3, pressureCompleted:2, better:21 };
+  const validation = { games:3, timing:{ jump:event, boost:event, handbrake:event },
+    horizons:[100,250,500,1000,3000].map(ms => ({ ms, count:1024, brier:.1, base:.12 })) };
+  const design = { name:"large", active:true, params:100, updates:22, examples:5401, simSteps:320,
+    validation:{ airSamples:20, planning:{ ...validation, source:"private",
+      timing:{ ...validation.timing, jump:{ ...event, file:"private" }, path:"private" },
+      horizons:validation.horizons.map(h => ({ ...h, id:"private" })).reverse() } } };
+  const architecture = { version:1, large:true, stage:"practice", cycle:1, rung:1, rungs:1, trained:32,
+    validation:20, index:52, total:100, skipped:0, waves:5, target:512, champion:18, games:0, planned:0,
+    designs:[design], planning:{ ...planning, inputs:"private" } };
+  const project = () => competitiveSnapshot({ ...leagueReport(), architecture }).metrics.architecture;
+  const read = () => project().designs[0].validation;
+  assert.deepEqual(project().planning, planning);
+  assert.deepEqual(read().planning, validation);
+  assert.equal(JSON.stringify(project()).includes("private"), false);
+  const measured = design.validation.planning;
+  measured.horizons[0].count = 0;
+  assert.deepEqual(read().planning.horizons.at(-1), { ms:3000, count:0, brier:null, base:null });
+  measured.horizons[0].ms = 100;
+  assert.equal(read().planning, undefined);
+  measured.horizons[0].ms = 3000;
+  measured.horizons[1].brier = 1.1;
+  assert.equal(read().planning, undefined);
+  measured.horizons[1].brier = .1;
+  measured.timing.jump.predicted = 4;
+  assert.equal(read().planning, undefined);
+  measured.timing.jump.predicted = 5;
+  measured.timing.jump.late = 8;
+  assert.equal(read().planning, undefined);
+  assert.equal(read().airSamples,20);
+  assert.deepEqual(project().planning, planning);
+  architecture.planning.focus = "private";
+  assert.equal(project().planning.focus, null);
+  for (const change of [{ version:2 }, { mix:[40,35,20,10] }, { opportunities:49 }, { retained:5 },
+    { completed:7 }, { pressureCompleted:4 }, { pressureAttempts:7 }, { better:49 }, { diverged:13 }]) {
+    architecture.planning = { ...planning, ...change };
+    assert.equal(project().planning, undefined);
+    assert.equal(project().trained,32);
+  }
+});
+
 test("champion checks expose only verified replay control and kickoff totals", () => {
   const row = leagueReport(), read = () => competitiveSnapshot(row).metrics.exam.handoff;
   assert.equal(read(), undefined);

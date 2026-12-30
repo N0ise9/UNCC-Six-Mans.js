@@ -32,6 +32,13 @@ function validNetwork(text) {
   return true;
 }
 
+function validPlan(text, lan) {
+  if (typeof text !== "string" || (text.length !== 748 && (lan || text.length !== 1008))) return false;
+  const data = Buffer.from(text, "base64");
+  return data.length === (text.length === 748 ? 560 : 756) && !data.includes(128, 48) &&
+    data.toString("base64") === text;
+}
+
 function frame(row, side, mode, lan) {
   if (!row || !count(row.tick) || !(row.clock === null || range(row.clock, 100_000)) ||
       !vector(row.score, 2, count) || !vector(row.inputs, 882, unit) ||
@@ -81,6 +88,10 @@ function project(row, source) {
     if (full) {
       if (!validNetwork(raw.network)) return null;
       sample.network = raw.network;
+      if (raw.planning !== undefined || row.frames[0].planning !== undefined) {
+        if (!validPlan(raw.planning, lan) || raw.planning.length !== row.frames[0].planning?.length) return null;
+        sample.planning = raw.planning;
+      }
     }
     if (league !== undefined && raw.boost) {
       const { mid, burn, pickup, end } = raw.boost;

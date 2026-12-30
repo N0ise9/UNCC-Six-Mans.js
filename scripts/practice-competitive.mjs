@@ -380,9 +380,45 @@ function designMatch(row) {
   return { ...combined, byMode };
 }
 
+function planningValidation(row) {
+  if (!record(row) || !count(row.games) || !row.games || row.games > 32 ||
+      !Array.isArray(row.horizons) || row.horizons.length !== 5 || !record(row.timing)) return;
+  const horizons = [], timing = {};
+  for (const ms of [100, 250, 500, 1000, 3000]) {
+    const h = row.horizons.find(entry => entry?.ms === ms);
+    if (!count(h?.count) || (h.count && ![h.brier, h.base].every(n => points(n) && n <= 1))) return;
+    horizons.push({ ms, count:h.count, brier:h.count ? h.brier : null, base:h.count ? h.base : null });
+  }
+  for (const key of ["jump", "boost", "handbrake"]) {
+    const b = row.timing[key];
+    if (!record(b) || ![b.presses, b.matched, b.predicted, b.late].every(count) ||
+        b.matched > b.predicted || b.matched + b.late > b.presses) return;
+    timing[key] = { presses:b.presses, matched:b.matched, predicted:b.predicted, late:b.late };
+  }
+  return { games:row.games, horizons, timing };
+}
+
+function planningPractice(row) {
+  const keys = ["replay", "regulation", "alternatives", "targeted", "unavailable", "groups", "diverged",
+    "opportunities", "attempts", "completed", "retained", "pressureAttempts", "pressureCompleted", "better"];
+  if (row?.version !== 1 || !keys.every(k => count(row[k])) ||
+      !Array.isArray(row.mix) || row.mix.length !== 4 || !row.mix.every(count) ||
+      row.mix.reduce((a,b) => a+b,0) !== 100 || row.diverged > row.groups ||
+      !count(4 * row.groups) || row.better > 4 * row.groups || row.opportunities > 4 * row.groups ||
+      row.attempts > row.opportunities || row.completed > row.attempts || row.retained > row.completed ||
+      row.pressureAttempts > row.attempts || row.pressureCompleted > row.pressureAttempts ||
+      row.pressureCompleted > row.completed) return;
+  const focus = ["jump", "boost", "handbrake", "air"].includes(row.focus) ? row.focus : null;
+  if (count(row.observed) && count(row.contrasts) && row.observed + row.contrasts === row.groups)
+    keys.push("observed", "contrasts");
+  return { version:1, mix:[...row.mix], focus, ...Object.fromEntries(keys.map(k => [k, row[k]])) };
+}
+
 function designValidation(row) {
   if (!record(row) || !count(row.airSamples)) return null;
   const output = { airSamples:row.airSamples };
+  const planning = planningValidation(row.planning);
+  if (planning) output.planning = planning;
   for (const k of ["pitch", "yaw", "roll", "steer", "throttle", "buttons", "pitchExtreme", "expectedExtreme"]) {
     const usable = row.airSamples || !["pitch", "pitchExtreme", "expectedExtreme"].includes(k);
     const limit = ["buttons", "pitchExtreme", "expectedExtreme"].includes(k) ? 1 : 2;
@@ -418,6 +454,8 @@ function architectureSearch(row) {
       row.parallel === true && row.waves < row.target) output.parallel = true;
   if (large) {
     output.large = true;
+    const planning = planningPractice(row.planning);
+    if (planning) output.planning = planning;
     output.comparison = designMatch(row.comparison);
     if (count(row.candidate)) output.candidate = row.candidate;
     if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;

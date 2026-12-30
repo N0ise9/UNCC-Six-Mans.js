@@ -25,7 +25,7 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
     direct = isinstance(weights, Direct)
     network = None
     if direct and getattr(weights.design, "name", None) == "large":
-        from league_brain_activity import encode
+        from league_brain_activity import encode, planning
         history = weights.motion_history
         if history is None:
             history = np.zeros(weights.design.history_shape, np.float32)
@@ -75,6 +75,9 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
                       int(x[27]), int(x[13]), round(float(x[26])*2)])
     if network is not None:
         row["network"] = network
+        plan = planning(activity)
+        if plan is not None:
+            row["planning"] = plan[0]
     return row
 
 

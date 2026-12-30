@@ -2137,6 +2137,29 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Large driver capacity, practice counts or assessment got mixed with previous designs");
       layout();
+      check(!visible("leaguePlanning")&&!visible("leaguePlanningTest"),"Older practice displayed planning scores");
+      architecture.planning={version:1,mix:[35,35,20,10],replay:21,regulation:7,alternatives:4,targeted:2,
+        focus:"air",unavailable:2,groups:12,diverged:10,observed:9,contrasts:3,better:21,opportunities:8,
+        attempts:6,completed:4,retained:3,pressureAttempts:3,pressureCompleted:2};
+      const press={presses:10,matched:3,predicted:7,late:5};
+      architecture.designs[0].validation.planning={games:3,timing:{jump:press,boost:press,
+        handbrake:{presses:0,matched:0,predicted:0,late:0}},
+        horizons:[100,250,500,1000,3000].map(ms=>ms===3000?{ms,count:0,base:null,brier:null}:
+          {ms,count:2048,base:.2,brier:ms===100?.1:.25})};
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(()=>visible("leaguePlanningTest"),"Missing held-out planning tests");
+      const cells=(id,row)=>[...byId(id).querySelectorAll("tbody tr")[row].cells].map(cell=>cell.textContent).join("|");
+      check(visible("leaguePlanning")&&!byId("leagueLargeSchedule").textContent.includes("Every fourth")&&
+        byId("leaguePlanMix").textContent.includes("21 replays")&&byId("leaguePlanMix").textContent.includes("7 / 20")&&
+        byId("leaguePlanChoices").textContent.includes("21 of 48")&&
+        cells("leaguePlanMechanics",2).endsWith("|2 / 3|66.7%")&&cells("leaguePlanMechanics",3).endsWith("|3 / 4|75%")&&
+        cells("leaguePlanTiming",0)==="Jump|10|3 · 30%|42.9%|5|4"&&cells("leaguePlanTiming",2)==="Powerslide|0|—|—|0|0"&&
+        cells("leaguePlanForecast",0).endsWith("|50%")&&cells("leaguePlanForecast",1).endsWith("|-25%")&&
+        cells("leaguePlanForecast",4)==="3 s|0|—|—|—"&&byId("leagueDesignMatches").textContent.includes("Residual")&&
+        !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
+        "Planning confused attempts, held-out timing, simulation outcomes or opponent results");
+      layout();
       delete window.competitiveLesson.architecture;
     }
     Object.assign(study,{replayPct:75,validation:45});
@@ -2647,6 +2670,35 @@ async function verify(firstVisit, skills) {
     check(expand.getAttribute("aria-expanded")==="true","Could not expand attention channels");
     layout();
     expand.click();
+    const planning = new Uint8Array(756);
+    planning[0]=255;
+    training.frames=[{...training.frames[0],planning:btoa(String.fromCharCode(...planning))}];
+    training.leagueUpdate++;
+    training.updated=Date.now()+1;
+    byId("refresh").click();
+    await until(()=>visible("brainPlan")&&visible("brainPlanAux"),"Missing plan and auxiliary outputs");
+    check(byId("brainParameterCount").textContent==="4,784,038"&&
+          byId("brainPlanFlow").querySelectorAll("canvas").length===6,"Incomplete planning network");
+    const planMap=byId("brainPlanFlow").querySelector("canvas"),box=planMap.getBoundingClientRect();
+    planMap.onpointermove({clientX:box.left+1,clientY:box.top+1});
+    check(byId("brainPlanRead").textContent.includes("100 ms")&&byId("brainPlanRead").textContent.includes("100.0%"),
+          "Mislabeled planning network");
+    layout();
+    const when=byId("brainScrub").value, graph=byId("brainGraph");
+    byId("brainConnections").click();
+    check(visible("brainLinked")&&!visible("brainNetwork")&&
+      graph.querySelectorAll(".neuron").length>40&&graph.querySelectorAll("line").length>100&&
+      graph.textContent.includes("Hidden 4")&&graph.textContent.includes("Plan")&&
+      graph.textContent.includes("Powerslide"),"Missing connected network");
+    const neuron=graph.querySelector(".neuron");
+    neuron.dispatchEvent(new MouseEvent("click",{bubbles:true}));
+    check(neuron.getAttribute("aria-pressed")==="true"&&byId("brainLinkInspect").textContent.includes("Pinned")&&
+          graph.querySelector("[inactive]")&&graph.querySelector('line[stroke="#eff7ff"]'),"Connections did not highlight");
+    layout();
+    byId("brainLinkReset").click();
+    byId("brainMaps").click();
+    check(!visible("brainLinked")&&visible("brainNetwork")&&when===byId("brainScrub").value&&
+          !graph.querySelector("[inactive]"),"Display toggle changed the playback or left a stale highlight");
     byId("brainFirst").click();
     training.frames=[frame];
     Object.assign(training,{architecture:"motion",hiddenWidth:128,leagueUpdate:71});

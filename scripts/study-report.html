@@ -715,6 +715,8 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueSearch th:first-child{position:sticky;left:0;background:#0d1620;z-index:1}
 #leagueSearch .leagueTable{max-width:100%;overflow-x:auto}
 #leagueSearch .searchCards table{min-width:530px}
+#leagueSearch .planning table{min-width:0}
+#leagueSearch .planning h3:not(:first-child){margin-top:16px}
 #leagueSearch th span{font-weight:600}
 #leagueSearch th small{display:block;font-size:12px;font-weight:400}
 #leagueSearch .searchFooter{margin-top:16px;border-top:1px solid var(--line);padding-top:14px}
@@ -1059,6 +1061,11 @@ footer{margin:20px 3px;max-width:1030px}
 #brainNetwork canvas,#brainAttention canvas{width:100%;display:block;cursor:crosshair;background:#0e1c29;image-rendering:pixelated}
 #brainNetwork canvas:focus-visible,#brainAttention canvas:focus-visible,#brainHistory:focus-visible{outline:2px solid var(--mint)}
 .neuralFlow{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px;margin:14px 0}
+#brainPlanFlow{grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}
+#brainPlanFlow canvas{height:86px}
+#brainPlanFlow small{display:block;color:var(--muted);line-height:1.45;margin-top:7px}
+#brainPlanFlow .neuralFigure figcaption{flex-wrap:wrap}
+#brainPlanFlow [hidden],#brainPlan[hidden]{display:none}
 .neuralFlow article,.neuralPool{min-width:0;padding:12px;border-radius:12px;border:1px solid var(--line);background:#0c1824}
 .neuralFigure{min-width:0;margin:0}
 .neuralFigure+.neuralFigure{margin-top:8px}
@@ -1078,6 +1085,26 @@ footer{margin:20px 3px;max-width:1030px}
 .neuralPool .row h3{margin:0}
 #brainScene.networkFirst{display:flex;flex-direction:column}
 #brainScene.networkFirst #brainNetwork{order:-1}
+#brainScene.networkFirst #brainLinked{order:-1}
+#brainLinked{margin-top:14px;min-width:0}
+#brainScene.linked .brainSignal>:not(.brainEstimates){display:none}
+#brainScene.linked .brainEstimates{margin:0;padding:0;border:0}
+#brainMode{display:inline-flex;padding:3px;background:#0c1826;border:1px solid var(--line);border-radius:10px;gap:3px}
+#brainMode button{min-height:30px;font-size:13px;padding:5px 10px;border-radius:7px;border:1px solid transparent;background:none;color:var(--muted)}
+#brainMode button[aria-pressed=true]{background:#1a3743;color:var(--mint);border-color:#397465}
+#brainGraphWrap{margin:12px 0 8px;border:1px solid var(--line);overflow:auto;border-radius:12px;
+  background:radial-gradient(ellipse at 50% 30%,#13283d,#091623 85%)}
+#brainGraph{display:block;width:100%;min-width:880px;max-width:1680px;margin:auto;font-family:inherit;user-select:none}
+#brainGraph text{pointer-events:none}
+#brainGraph .neuron{cursor:pointer;outline:none}
+#brainGraph .neuron[inactive]{opacity:.35}
+#brainGraph .neuron:focus-visible .rim,#brainGraph .neuron[aria-pressed=true] .rim{stroke:#fff;stroke-width:3}
+#brainGraph .neuron:hover .rim{stroke-width:3}
+#brainLinkInspect{color:var(--mint);min-height:22px;margin:8px 0}
+#brainLinksHelp{margin:4px 0;font-size:13px}
+#brainLinked .brainLegend{margin-top:7px}
+#brainLinked .nodeDot{display:inline-block;width:9px;height:9px;border:2px solid currentColor;border-radius:50%;margin-right:5px}
+#brainLinkReset{padding:4px 10px;min-height:29px;font-size:12px}
 @media(min-width:1450px){
   #brainScene.networkFirst .neuralFlow{gap:clamp(16px,2.2vw,60px)}
 }
@@ -1425,6 +1452,25 @@ header>.right{max-width:490px}
               <p>Strong pitch shows how often Norm and the estimated replay input each exceed 90% nose up or down on the same samples. A dash means the measurement is unavailable.</p>
               <p id="leagueAirEstimate" hidden></p>
             </article>
+            <article id="leaguePlanning" class="planning" hidden>
+              <h3>Practice mix since the planning update</h3>
+              <p>Targets count blocks in a 20-block cycle. Blocks take different amounts of time.</p>
+              <div class="leagueTable" id="leaguePlanMix" tabindex="0" role="region" aria-label="Practice block targets and completed work"></div>
+              <p id="leaguePlanFocus"></p>
+              <h3>What happened in simulation?</h3>
+              <p id="leaguePlanChoices"></p>
+              <div class="leagueTable" id="leaguePlanMechanics" tabindex="0" role="region" aria-label="Mechanical opportunities and outcomes"></div>
+              <p>An aerial attempt needs a jump and a climb toward the ball. Pressure means an opponent within 1,100 units of the ball on approach. Completion needs two touches and four consecutive readings of controlled upfield flight. Retention needs four more readings of control.</p>
+            </article>
+            <article id="leaguePlanningTest" class="planning" hidden>
+              <h3>Can Norm predict a new press?</h3>
+              <p id="leaguePlanScope"></p>
+              <div class="leagueTable" id="leaguePlanTiming" tabindex="0" role="region" aria-label="New presses after a released button"></div>
+              <p>On time shows how many player starts Norm matched exactly. Precision is the share of Norm’s predicted starts that were correct. Late presses may copy a held input. False starts count presses while the player kept the button released.</p>
+              <h3>How far ahead can Norm anticipate a jump or boost?</h3>
+              <p>Lower Brier error is better. The baseline always predicts the observed start rate for that time window. A negative reduction means Norm did worse.</p>
+              <div class="leagueTable" id="leaguePlanForecast" tabindex="0" role="region" aria-label="Forecast errors by time ahead"></div>
+            </article>
             <article>
               <h3 id="leagueDesignTitle">Match performance</h3>
               <p>Wins, draws and losses in full games. A win earns one point and a draw earns half. Goals show scored and conceded.</p>
@@ -1619,6 +1665,10 @@ header>.right{max-width:490px}
           <div class="inline" role="group" aria-label="Brain source">
             <button id="brainTraining" type="button" aria-pressed="true">Training</button>
             <button id="brainLan" type="button" aria-pressed="false">LAN</button>
+            <div id="brainMode" role="group" aria-label="Network display">
+              <button id="brainMaps" type="button" aria-pressed="true">Activation maps</button>
+              <button id="brainConnections" type="button" aria-pressed="false">Connections</button>
+            </div>
             <button id="brainFirst" type="button" aria-pressed="false" hidden>Network first</button>
           </div>
           <div class="inline">
@@ -1690,14 +1740,39 @@ header>.right{max-width:490px}
             </section>
           </div>
         </div>
+        <section id="brainLinked" hidden aria-label="Connected neural network">
+          <div class="row">
+            <h2>From field to controls</h2>
+            <div class="inline">
+              <span class="tag mint" id="brainLinkTime"></span>
+              <button id="brainLinkReset" type="button">Clear selection</button>
+            </div>
+          </div>
+          <div class="brainLegend inline">
+            <span style="color:#ff8c8c"><i class="nodeDot"></i>Inputs</span>
+            <span style="color:#87baff"><i class="nodeDot"></i>Hidden layers</span>
+            <span id="brainPlanKey" style="color:#d4a4ff"><i class="nodeDot"></i>Planning</span>
+            <span style="color:#74efb4"><i class="nodeDot"></i>Outputs</span>
+            <span id="brainLinkScope"></span>
+          </div>
+          <div id="brainGraphWrap"><svg id="brainGraph" role="group" aria-label="Neural activity by layer. Select a circle to inspect connections."></svg></div>
+          <p id="brainLinkInspect"></p>
+          <p class="sub" id="brainLinksHelp">Circles group related signals. Brighter centers show larger activity. Arrows show the direction of information flow. They don't measure individual weights or explain a decision.</p>
+        </section>
         <section id="brainNetwork" hidden aria-label="Full driving network">
           <div class="row">
             <h2>Inside the driving network</h2>
             <span class="tag mint" id="brainNetworkTime"></span>
           </div>
-          <p class="sub">The network uses 4,734,838 parameters to turn field observations and motion history into controls and a value estimate. Gold outlines the five axis adjustments for the selected button combination.</p>
+          <p class="sub">The network uses <span id="brainParameterCount">4,734,838</span> parameters to turn field observations and motion history into controls and a value estimate. Gold outlines the five axis adjustments for the selected button combination.</p>
           <p id="brainNetworkRead" class="sub"></p>
           <div class="neuralFlow" id="brainFlow"></div>
+          <div id="brainPlan" hidden>
+            <div class="row"><h2>Planning the next play</h2><span class="tag mint">48 predictions</span></div>
+            <p class="sub">After block 4, Norm estimates upcoming actions and play outcomes. The network mixes those estimates back into the 512 signals that guide the controls. Blue shows estimated likelihood. A high estimate alone never forces an action.</p>
+            <div id="brainPlanFlow" class="neuralFlow"></div>
+            <p class="sub" id="brainPlanRead" aria-live="off"></p>
+          </div>
           <div class="row"><h2>Attention channels</h2><span class="sub">4 heads per group · 16 channels per head</span></div>
           <p class="sub">Each row represents one object or moment. The first half holds the keys used for matching, the second half holds the values mixed into the decision. The attention maps above show how much each row contributes.</p>
           <div class="neuralPools" id="brainPools"></div>
@@ -1706,7 +1781,7 @@ header>.right{max-width:490px}
           <summary>How to read the brain</summary>
           <p>Mint marks positive activity and purple marks negative activity. Brightness saturates at ±1. Inputs are rounded to hundredths. Full network cells use a compressed scale and show approximate values on inspection. Each row of an attention map is a separate head. Brighter blue means a higher share. Ranks for teammates and rivals follow predicted arrival time. Attention describes how signals are mixed and cannot explain intent.</p>
           <p id="brainReturnHelp">The model predicts a discounted total of future rewards. This estimate can be negative and does not give a win probability. <span id="brainRewardNote"></span></p>
-          <p>The model makes 15 main decisions per second. <span id="brainPrecisionNote" hidden>Between main decisions, the driver can adjust direct controls once. The buttons show the initial request. When available, the boost readout includes the second request and actual use across the entire decision. </span>White marks show the model's center for each axis before exploration. Button percentages are the model's chances of pressing each button. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
+          <p>The model makes 15 main decisions per second. <span id="brainPrecisionNote" hidden>Between main decisions, the driver can adjust direct controls once. The buttons show the initial request. When available, the boost readout includes the second request and actual use across the entire decision. </span>White marks show the model's center for each axis before exploration. Self-play samples button presses using the displayed probabilities. The large LAN driver presses at 50% or higher. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
           <p>Norm attacks to the right. The dashed path projects up to three seconds without another touch. The time estimates assume the ball stays on this path. A new hit changes the forecast.</p>
         </details>
       </div>
@@ -5706,7 +5781,7 @@ header>.right{max-width:490px}
       return table;
     }
     const signedRamp=ramp(false),probabilityRamp=ramp(true);
-    let bytes=null,byteFrame=null,lastFull=false;
+    let bytes=null,byteFrame=null,lastFull=false,addPlanning=null;
     function createCircuit(){
       let cursor=0;
       function part(parent,name,cols,rows,{label,order,attention=false,canvas,caption,scope}={}){
@@ -5818,26 +5893,263 @@ header>.right{max-width:490px}
       part(last,'Return',1,1);
       last.lastChild.querySelector('canvas').style.height='12px';
       if(cursor!==18262)throw Error('Mismatched neural map layout');
+      addPlanning=()=>{
+        const times=['100 ms','250 ms','500 ms','1 s','3 s'];
+        const buttons=['Jump','Boost','Powerslide'];
+        const tactics=['Aerial touch','Air carry','Ground carry','Stay grounded','Contest',
+          'Support','Advance','Opponent advance','Recover'];
+        const starts=stack('brainPlanFlow','Button timing');
+        part(starts,'Start and release',6,5,{attention:true,
+          label:i=>times[Math.floor(i/6)]+' · '+(i%6<3?'Start ':'Release ')+buttons[i%3]});
+        starts.append(el('small','Rows run from 100 ms to 3 seconds. The first three columns show starts and the last three show releases for jump, boost and powerslide. Read starts when released and releases when held.'));
+        const plays=stack('brainPlanFlow','Developing play');
+        part(plays,'Tactical outcomes',9,2,{attention:true,
+          label:i=>(i<9?'2 s':'5 s')+' · '+tactics[i%9]});
+        plays.append(el('small','Each row looks ahead 2 or 5 seconds. Hover or focus a cell for its prediction. These outcomes can overlap.'));
+        const feed=stack('brainPlanFlow','Input to policy');
+        part(feed,'State with plan',32,16);
+        feed.append(el('small','The policy, button-specific axis adjustments and value estimate above all use this state.'));
+        const aux=stack('brainPlanFlow','Training only');
+        aux.id='brainPlanAux';
+        part(aux,'Motion and contact',19,2);
+        part(aux,'Play outcomes',15,2);
+        part(aux,'Controls and field',32,4);
+        aux.append(el('small','These raw training outputs help Norm learn. They are omitted from LAN play.'));
+        if(cursor!==19018)throw Error('Mismatched plan map layout');
+        addPlanning=null;
+      };
     }
+    // A grouped topology diagram. Edges encode data flow, never estimates
+    // of individual learned weights. Only node readings change with time.
+    const links=(()=>{
+      const svg=$('brainGraph'),pref='norm.brain.connections';
+      const palette=['#ff8c8c','#87baff','#d4a4ff','#74efb4'];
+      let enabled=false,shape='',nodes=[],edges=[],selected=null,hover=null;
+      try{enabled=localStorage.getItem(pref)==='1';}catch{}
+      function add(parent,tag,attrs,label){
+        const tagNode=document.createElementNS('http://www.w3.org/2000/svg',tag);
+        for(const [k,v] of Object.entries(attrs))tagNode.setAttribute(k,v);
+        if(label!==undefined)tagNode.textContent=label;
+        parent.append(tagNode);return tagNode;
+      }
+      const text=(parent,x,y,label,fill,anchor='middle',size=14)=>add(parent,'text',
+        {x,y,fill,'text-anchor':anchor,'font-size':size,'font-weight':550},label);
+      function inputs(key,start,count){
+        return r=>{
+          let sum=0;for(let i=start;i<start+count;i++)sum+=Math.abs(r[key][i]);
+          return sum/(100*count);
+        };
+      }
+      function signals(start,count,prob=false){
+        return ()=>{
+          let sum=0;
+          for(let i=start;i<start+count;i++)sum+=prob?bytes[i]/255:Math.abs(shades[bytes[i]]);
+          return sum/count;
+        };
+      }
+      function clear(){
+        selected=hover=null;highlight();
+      }
+      function highlight(){
+        const key=selected||hover,near=new Set([key]);
+        for(const {a,b,line} of edges){
+          const lit=key&&(a===key||b===key);
+          if(lit){near.add(a);near.add(b);}
+          line.setAttribute('stroke-opacity',key?lit?'.93':'.07':'.34');
+          line.setAttribute('stroke-width',lit?'2.15':'1.1');
+          line.setAttribute('stroke',lit?'#eff7ff':'#86aecb');
+          line.setAttribute('marker-end',lit?'url(#brainArrowOn)':'url(#brainArrow)');
+        }
+        for(const n of nodes){
+          n.el.toggleAttribute('inactive',!!key&&!near.has(n));
+          n.el.setAttribute('aria-pressed',String(n===selected));
+        }
+        $('brainLinkReset').disabled=!key;
+        describe();
+      }
+      function describe(){
+        const n=selected||hover;
+        show('brainLinkInspect',n?(selected?'Pinned · ':'')+n.title+' · '+(n.detail||''):
+          'Point to a circle to trace its incoming and outgoing links. Click or press Enter to pin it.');
+      }
+      function build(full,plan,aux){
+        nodes=[];edges=[];selected=hover=null;svg.replaceChildren();
+        const defs=add(svg,'defs',{});
+        for(const [id,color] of [['brainArrow','#9cc6e2'],['brainArrowOn','#eff7ff']]){
+          const marker=add(defs,'marker',{id,viewBox:'0 0 8 8',refX:7.5,refY:4,markerWidth:6,markerHeight:6,orient:'auto',markerUnits:'userSpaceOnUse'});
+          add(marker,'path',{d:'M0 0 L8 4 L0 8 L2 4 Z',fill:color});
+        }
+        const lines=add(svg,'g',{'pointer-events':'none'}),circles=add(svg,'g',{});
+        const columns=[];
+        function column(title,type,defs){
+          const c=columns.length,group=[];
+          columns.push(group);
+          const x=148+c*120,color=palette[type];
+          text(circles,x,34,title,color,'middle',16);
+          defs.forEach(([name,read,amount],i)=>{
+            const gap=Math.min(type===2?60:78,435/(defs.length-1));
+            const y=281+(i-(defs.length-1)/2)*gap;
+            const titleText=title+' · '+name;
+            const g=add(circles,'g',{transform:'translate('+x+' '+y+')',role:'button',
+              'aria-label':titleText,tabindex:0,class:'neuron','aria-pressed':'false'});
+            add(g,'circle',{r:20,fill:'#0d1e2c',stroke:color,'stroke-width':1.65,class:'rim'});
+            const level=add(g,'circle',{r:15,fill:color,'fill-opacity':.5});
+            const n={el:g,x,y,title:titleText,read,amount,level,type};
+            if(type===0)text(g,-30,5,name,'#e6eefa','end');
+            else if(type===3){
+              text(g,30,5,name,'#e6eefa','start');
+              n.output=text(g,166,5,'',color,'end');
+            }else text(g,0,4,String(i+1),'#eef6ff','middle',12);
+            g.onpointerenter=g.onfocus=()=>{hover=n;highlight();};
+            g.onpointerleave=g.onblur=()=>{if(hover===n){hover=null;highlight();}};
+            g.onclick=()=>{selected=selected===n?null:n;highlight();};
+            g.onkeydown=e=>{
+              if(e.key==='Enter'||e.key===' '){e.preventDefault();g.onclick();}
+              if(e.key==='Escape')clear();
+              const col=columns[c+(e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0)];
+              if(col&&e.key.startsWith('Arrow')){
+                e.preventDefault();
+                col[Math.min(col.length-1,Math.max(0,i+(e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0)))].el.focus();
+              }
+            };
+            nodes.push(n);group.push(n);
+          });
+          return group;
+        }
+        function wire(left,right){
+          for(const a of left)for(const b of right){
+            const length=Math.hypot(b.x-a.x,b.y-a.y),dx=(b.x-a.x)/length,dy=(b.y-a.y)/length;
+            const line=add(lines,'line',{x1:a.x+dx*21,y1:a.y+dy*21,x2:b.x-dx*22,y2:b.y-dy*22});
+            edges.push({a,b,line});
+          }
+        }
+        const inData=[['Car',0,15],['Ball & race',15,17],['Other cars',32,65],['Context',97,469],
+          ['Boost pads',566,136],['Field & inputs',702,180]].map(([title,from,n])=>[title,inputs('inputs',from,n),n]);
+        if(full)inData.push(['History',signals(288,1024),1024]);
+        let layer=column('Input',0,inData);
+        function groups(name,start,n,divisions){
+          const m=n/divisions;
+          return Array.from({length:divisions},(_,i)=>[name+' '+(i*m+1)+'–'+((i+1)*m),signals(start+i*m,m),m]);
+        }
+        function step(title,kind,defs){
+          const next=column(title,kind,defs);
+          wire(layer,next);layer=next;
+        }
+        if(full){
+          // After the attention matrices, history, projection, queries,
+          // keys and values and 192 mixed values comes the 512-wide state.
+          const state=11424;
+          step('Merge',1,groups('Combined state',state,512,4));
+          for(let i=0;i<4;i++){
+            const start=state+512+1536*i;
+            step('Hidden '+(i+1),1,[...groups('Expansion',start,1024,4),
+              ...groups('Residual',start+1024,512,2)]);
+          }
+          if(plan){
+            const phase=['100 ms','250 ms','500 ms','1 s','3 s'];
+            step('Plan',2,[...phase.map((t,i)=>['Button changes in '+t,signals(18262+i*6,6,true),6]),
+              ...['2 s','5 s'].map((t,i)=>['Tactical outcomes in '+t,signals(18292+i*9,9,true),9])]);
+            step('Policy',1,groups('State with plan',18310,512,4));
+            const x=layer[0].x;
+            add(lines,'path',{d:'M'+(x-240)+' 67 V51 H'+x+' V139',fill:'none',stroke:'#94b7d5',
+              'stroke-dasharray':'5 5','marker-end':'url(#brainArrow)'});
+            text(circles,x-120,64,'+ residual','#93adc2','middle',11);
+          }
+        }else{
+          for(const [i,key] of ['h1','h2'].entries()){
+            step('Hidden '+(i+1),1,Array.from({length:6},(_,j)=>
+              ['Samples '+(16*j+1)+'–'+(16*j+16),inputs(key,16*j,16),16]));
+          }
+        }
+        const out=[...controls,'Jump','Boost','Powerslide'].map((name,i)=>[name,r=>r.policy[i],0]);
+        out.push(['Value',r=>r.value,0]);
+        if(aux)out.push(['Training',signals(18822,196),196]);
+        step('Output',3,out);
+        const width=layer[0].x+190;
+        svg.setAttribute('viewBox','0 0 '+width+' 535');
+        svg.style.minWidth=Math.round(width*.8)+'px';
+        svg.style.maxWidth=Math.round(width*1.32)+'px';
+        $('brainPlanKey').hidden=!plan;
+        show('brainLinkScope',full?(plan?'4,784,038':'4,734,838')+' driving parameters grouped by layer':
+          'Sampled view · 96 signals from each displayed hidden layer');
+        highlight();
+      }
+      function draw(frame){
+        const full=!!frame.network,plan=!!frame.planning,aux=plan&&frame.planning.length===1008;
+        const key=[full,plan,aux].join('/');
+        if(shape!==key){build(full,plan,aux);shape=key;}
+        for(const n of nodes){
+          const val=n.read(frame);
+          const level=Math.min(1,Math.abs(val));
+          n.level.setAttribute('fill-opacity',(.08+.6*level).toFixed(2));
+          n.level.setAttribute('r',(4+12*Math.sqrt(level)).toFixed(1));
+          const label=n.amount?val.toFixed(3):val.toFixed(2);
+          n.detail=n.amount?fmt(n.amount)+' signals · '+(n.type===2?'mean likelihood '+(100*val).toFixed(1)+'%':'mean magnitude '+label):
+            (n.title.endsWith('Value')?'Expected return ':'Policy output ')+label;
+          if(n.output)n.output.textContent=label;
+          if(n===hover||n===selected)n.el.setAttribute('aria-label',n.title+' · '+n.detail);
+        }
+        show('brainLinkTime','Decision '+fmt(frame.tick)+' · '+(sample.leagueUpdate!==undefined?'Update ':'Generation ')+fmt(sample.leagueUpdate??sample.generation));
+        describe();
+      }
+      function display(){
+        $('brainConnections').setAttribute('aria-pressed',String(enabled));
+        $('brainMaps').setAttribute('aria-pressed',String(!enabled));
+        $('brainScene').classList.toggle('linked',enabled);
+        $('brainLinked').hidden=!enabled;
+      }
+      function switchView(next){
+        if(next===enabled)return;
+        enabled=next;display();
+        try{localStorage.setItem(pref,enabled?'1':'0');}catch{}
+        if(enabled&&!$('brainScene').classList.contains('networkFirst'))$('brainFirst').click();
+        render();
+      }
+      $('brainLinkReset').onclick=clear;
+      $('brainConnections').onclick=()=>switchView(true);
+      $('brainMaps').onclick=()=>switchView(false);
+      display();
+      if(enabled){
+        $('brainScene').classList.add('networkFirst');
+        $('brainFirst').setAttribute('aria-pressed','true');
+      }
+      return {draw,active:()=>enabled};
+    })();
     function circuit(frame){
       const full=typeof frame.network==='string';
-      $('brainFirst').hidden=!full;
+      $('brainFirst').hidden=!full&&!links.active();
+      $('brainNetwork').hidden=!full||links.active();
       if(full!==lastFull){
         pin=focus=null;lastFull=full;
         if(full&&!neuralMaps.length)createCircuit();
-        $('brainMemory').hidden=$('brainAttention').hidden=$('brainNetwork').hidden=!full;
+        $('brainMemory').hidden=$('brainAttention').hidden=!full;
         $('brainLayer1').parentElement.hidden=$('brainLayer2').parentElement.hidden=full;
         $('brainInputs').closest('.brainSignal').classList.toggle('full',full);
       }
-      if(!full){bytes=byteFrame=null;return;}
-      if(byteFrame!==frame){
-        bytes=Uint8Array.from(atob(frame.network),c=>c.charCodeAt(0));byteFrame=frame;
+      if(!full){
+        bytes=byteFrame=null;
+        if(links.active())links.draw(frame);
+        return;
       }
+      if(byteFrame!==frame){
+        const plan=frame.planning?atob(frame.planning):'';
+        if(plan&&addPlanning)addPlanning();
+        const next=Uint8Array.from(atob(frame.network)+plan,c=>c.charCodeAt(0));
+        if(bytes?.length!==next.length)pin=focus=null;
+        bytes=next;byteFrame=frame;
+        $('brainPlan').hidden=!plan;
+        if($('brainPlanAux'))$('brainPlanAux').hidden=plan.length!==756;
+        show('brainParameterCount',plan?'4,784,038':'4,734,838');
+      }
+      if(links.active()){links.draw(frame);return;}
       show('brainNetworkTime','Main decision '+fmt(frame.tick)+' · '+fmt(sample.leagueUpdate??sample.generation));
-      for(const layer of neuralMaps){layer.draw();layer.summary?.();}
+      for(const layer of neuralMaps){
+        if(layer.indices[0]>=bytes.length)continue;
+        layer.draw();layer.summary?.();
+      }
     }
     function inspect(){
-      const read=s=>{show('brainInspect',s);show('brainNetworkRead',s);};
+      const read=s=>{show('brainInspect',s);show('brainNetworkRead',s);show('brainPlanRead',s);};
       if(!(pin||focus)||!current()){
         read(lastFull?'Hover or use the arrow keys to inspect a cell. Click or press Enter to pin it.':
           'Point to inspect a cell. Click to pin it, then click again to release.');
@@ -6027,7 +6339,7 @@ header>.right{max-width:490px}
       $('brainSituation').className=danger?'amber':'mint';
       pitch(r);
       for(const {canvas,key,cols} of layers){
-        if(lastFull&&key!=='inputs')continue;
+        if(links.active()||(lastFull&&key!=='inputs'))continue;
         const ctx=canvas.getContext('2d'),w=canvas.width/cols,gap=cols===42?2:3;
         ctx.clearRect(0,0,canvas.width,canvas.height);
         r[key].forEach((n,i)=>{
@@ -6050,7 +6362,7 @@ header>.right{max-width:490px}
         box.classList.toggle('pressed',on);
         value.textContent=(on?'On':'Off')+' · '+fmt(100*r.policy[i+5])+'%';
       }
-      show('brainCommandHint','Button percentages show press probability. Negative throttle brakes or reverses.');
+      show('brainCommandHint',(s.source==='lan'&&s.architecture==='large'?'Buttons engage at 50% or higher. ':'Button percentages show press probability. ')+'Negative throttle brakes or reverses.');
       $('brainAssistedNote').hidden=s.driver!=='assisted';
       $('brainPrecisionNote').hidden=!s.precision;
       const contactCredit=leagueTrace(s)&&s.contactCredit===true;
@@ -7025,14 +7337,54 @@ header>.right{max-width:490px}
     searchArchive.setAttribute('aria-expanded',String(searchArchive.getAttribute('aria-expanded')!=='true'));
     showLeague(practiceSnapshot.practice.competitive);
   };
+  function planningPractice(p){
+    const focus={jump:'jump',boost:'boost',handbrake:'powerslide',air:'aerial'};
+    const blocks=[['Imitation','3 replays',fmt(p.replay)+' replays'],['Full games','576 cars',fmt(p.regulation)+' batches'],
+      ['Alternative decisions','Up to 64 runs',fmt(p.alternatives)+' batches'],
+      ['Targeted practice','Up to 64 runs',fmt(p.targeted)+' batches']];
+    $('leaguePlanMix').replaceChildren(leagueGrid('Practice allocation since the planning update',
+      ['Practice','Target','Each block','Processed'],blocks.map(([name,size,total],i)=>
+        [name,fmt(p.mix[i]/5,1)+' / 20 · '+pc(p.mix[i],100),size,total])));
+    $('leaguePlanFocus').textContent=(focus[p.focus]?'Targeted practice focuses on '+focus[p.focus]+' decisions. ':'')+
+      fmt(p.unavailable)+' starts unavailable.';
+    $('leaguePlanChoices').textContent='Four runs per position. '+
+      (number(p.observed)?'The player used the action in '+fmt(p.observed)+' source positions and skipped it in '+fmt(p.contrasts)+'. ':'')+
+      fmt(p.diverged)+' of '+fmt(p.groups)+' positions produced different rewards. '+
+      fmt(p.better)+' of '+fmt(4*p.groups)+' runs beat the other runs’ average discounted reward.';
+    const outcome=(label,n,total)=>[label,fmt(n)+' / '+fmt(total),pc(n,total)];
+    $('leaguePlanMechanics').replaceChildren(leagueGrid('Aerial carries in simulated positions',
+      ['Aerial carries','Count','Rate'],[
+        outcome('Attempted when possible',p.attempts,p.opportunities),
+        outcome('Completed per attempt',p.completed,p.attempts),
+        outcome('Completed under pressure',p.pressureCompleted,p.pressureAttempts),
+        outcome('Kept control after completion',p.retained,p.completed)]));
+  }
+  function planningValidation(v){
+    $('leaguePlanScope').textContent='Latest '+fmt(v.games)+' held-out '+(v.games===1?'game':'games')+
+      ' since the update. Each test begins with a released button. A probability of 50% or more counts as a predicted press.';
+    $('leaguePlanTiming').replaceChildren(leagueGrid('Independent action timing',
+      ['Button','Player starts','On time','Precision','One frame late','False starts'],
+      [['jump','Jump'],['boost','Boost'],['handbrake','Powerslide']].map(([key,title])=>{
+        const b=v.timing[key];
+        return [title,fmt(b.presses),b.presses?fmt(b.matched)+' · '+pc(b.matched,b.presses):'—',
+          pc(b.matched,b.predicted),fmt(b.late),fmt(b.predicted-b.matched)];
+      })));
+    $('leaguePlanForecast').replaceChildren(leagueGrid('Jump and boost starts from a released button',
+      ['Within','Predictions','Norm error','Baseline','Error reduction'],v.horizons.map(h=>[
+        h.ms>=1000?fmt(h.ms/1000)+' s':fmt(h.ms)+' ms',fmt(h.count),fmt(h.brier,5),fmt(h.base,5),
+        h.base>0?pc(h.base-h.brier,h.base):'—'])));
+  }
   function largePractice(s){
     const stats=s.simStats??{};
-    $('leagueLargeSchedule').textContent=s.regulationSeats?
+    $('leagueLargeSchedule').textContent=s.planning?
+      'Full-game batches advance five-minute matches by 96 decisions (6.4 seconds). Norm also tries different decisions from the same replay position.':
+      s.regulationSeats?
       'Each batch advances '+fmt(s.regulationSeats)+' cars together for 6.4 seconds of regulation play. Every fourth replay supplies separate practice positions when possible. '+
       fmt(s.pendingRegulation)+' of '+fmt(s.regulationSeats/192)+' replays collected for the next regulation batch.':
       'Each training replay adds one simulation batch. Three in four batches aim to advance five-minute matches by 6.4 seconds. The others start from replay positions when available.';
     $('leagueLargeModel').textContent='Norm uses '+fmt(s.history)+' previous motion samples and the current field. '+
-      'During replay training he predicts controls 0.1, 0.25, 0.5 and 1 second ahead, plus the movement of the ball and other cars at 0.5 and 1 second.';
+      (s.planning?'In replays he predicts button changes up to 3 seconds ahead and events like carries and challenges over 2 and 5 seconds.':
+        'During replay training he predicts controls 0.1, 0.25, 0.5 and 1 second ahead, plus the movement of the ball and other cars at 0.5 and 1 second.');
     $('leagueLargeBatches').replaceChildren(leagueGrid('Simulation batches by mode and starting point',
       ['Batches','1v1','2v2','3v3','Ongoing matches','Replay starts'],[
         [fmt(s.simulations),fmt(stats.duel),fmt(stats.doubles),fmt(stats.standard),fmt(stats.regulation),fmt(stats.handovers)]]));
@@ -7053,6 +7405,11 @@ header>.right{max-width:490px}
     $('leagueLargeModel').hidden=$('leagueLargeSimulation').hidden=!large;
     $('leagueDesignTrainingTitle').textContent=large?'Replay and simulation practice':'Practice by design';
     if(large)largePractice(s);
+    const planning=large&&s.planning,test=large&&designs[0].validation?.planning;
+    $('leaguePlanning').hidden=!planning;
+    $('leaguePlanningTest').hidden=!test;
+    if(planning)planningPractice(planning);
+    if(test)planningValidation(test);
     list('leagueSearchMetrics').append(
       large?desc('Network parameters',fmt(designs[0].params),fmt(s.actorParams)+' for controls, rest for value estimates'):
         desc('Designs in round',fmt(active)+' / '+fmt(designs.length),'Remaining in this cycle'),

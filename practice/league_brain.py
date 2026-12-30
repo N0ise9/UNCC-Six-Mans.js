@@ -73,7 +73,7 @@ class Trace:
     def _render(self, side, size, states, x, h1, h2, policy, path, valid,
                 value, reward, actions, credits, boost, raw=None, moves=None):
         frames = []
-        me = size*side
+        me = getattr(self, "car", size*side)
         for i, state in enumerate(states):
             cars = state[11:].reshape(-1, 19)
             def car(j):
@@ -117,10 +117,12 @@ class Trace:
 
 class DesignTrace(Trace):
     """Observe one actual seat through its first terminal event, before PPO updates."""
-    def __init__(self, viewer, name, field, side, size):
+    def __init__(self, viewer, name, field, side, size, *, car=None):
         super().__init__(viewer.folder, viewer.base, viewer.update)
         self.name, self.field, self.side, self.size = name, field, side, size
-        self.car = size*side
+        self.car = size*side if car is None else car
+        if self.car//size != side:
+            raise ValueError("The displayed car must belong to the displayed team")
         self.seat = field*size*2+self.car
         self.credits, self.boost = [], []
 
@@ -155,8 +157,13 @@ class DesignTrace(Trace):
                   sample("earned"), actions.clamp(-1, 1), torch.stack(self.credits), torch.stack(self.boost))
         packet = self._render(self.side, self.size, *(v[:length].cpu().numpy() for v in values))
         if activity is not None:
-            from league_brain_activity import encode
+            from league_brain_activity import encode, planning
             for frame, data in zip(packet["frames"], encode(activity, length), strict=True):
                 frame["network"] = data
+            supervised = student.aux(second) if hasattr(student, "aux") else None
+            plans = planning(activity, supervised)
+            if plans is not None:
+                for frame, data in zip(packet["frames"], plans, strict=True):
+                    frame["planning"] = data
         packet.update(architecture=self.name, hiddenWidth=student.model.width, rival="self")
         return packet

@@ -8,6 +8,28 @@ ATTENTION = (6 + 34 + 32)*4
 WIDTH = ATTENTION + 1024 + 512 + 192 + 72*128 + 192 + 512 + 4*1536 + 13 + 40 + 128 + 1
 
 
+def planning(activity, supervision=None):
+    """Optional extension for the deployed plan and training-only decoders."""
+    if "plan" not in activity:
+        return None
+    prob, hidden = activity["plan"], activity["combined"]
+    if isinstance(prob, np.ndarray):
+        values = np.concatenate((prob, hidden))[None]
+    else:
+        import torch
+        parts = [prob, hidden]
+        if supervision is not None:
+            parts.append(supervision)
+        values = torch.cat(parts, -1).cpu().numpy()
+    if values.shape[1] != (560 if supervision is None else 756) or not np.isfinite(values).all():
+        raise ValueError("Invalid plan activity")
+    packed = np.empty(values.shape, np.uint8)
+    packed[:, :48] = np.rint(np.clip(values[:, :48], 0., 1.)*255.)
+    a = values[:, 48:]
+    packed[:, 48:] = np.rint(a/(1.+np.abs(a))*127.).astype(np.int8).view(np.uint8)
+    return [b64encode(row).decode("ascii") for row in packed]
+
+
 def encode(activity, count=None):
     """Pack one NumPy decision or a batch of GPU decisions in the same order.
 
