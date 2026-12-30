@@ -169,6 +169,17 @@ def mask_history(x, keep):
     x[:, start:start+12] *= keep
 
 
+def known_controls(x):
+    """Model the missing previous air axes as a known neutral command.
+
+    Check the same decisions with the availability flag used by live drivers.
+    No extra label or future sample is available, even for airborne cars.
+    """
+    start = BASE_WIDTH+V3_WIDTH
+    recent = x[:, start:start+12]
+    recent[:, 10] = recent[:, :10].any(1)
+
+
 def perturb_history(x, probability=.85, *, order=None):
     """Train recovery from a different last command, including held buttons.
 
@@ -183,16 +194,20 @@ def perturb_history(x, probability=.85, *, order=None):
     known = recent[:, :11].any(1, keepdim=True)
     replace = swap & known & known[i]
     recent.copy_(torch.where(replace, recent[i], recent))
-    recent[:, 2:5] = torch.where(replace, torch.rand_like(recent[:, 2:5])*2-1, recent[:, 2:5])
-    recent[:, 10:11].masked_fill_(replace, 1.)  # synthesized air axes are known
+    # The old flag identified swapped commands exactly. Draw availability
+    # and the synthetic axes independently of whether the history was swapped.
+    # Include neutral air controls, common when driving on the ground.
+    air = torch.rand((len(x), 1), device=x.device)
+    recent[:, 10:11] = known & (air < .5)
+    recent[:, 2:5] = torch.where(known & (air < .25), torch.rand_like(recent[:, 2:5])*2-1, 0.)
 
     # At a tactical boundary these are two encodings of the same command.
     # A midpoint instead receives the newer command since that boundary.
     command = torch.cat((recent[:, :5], recent[:, 5:8] > 0), 1)
-    midpoint = previous[i]
-    midpoint[:, 2:5] = torch.rand_like(midpoint[:, 2:5])*2-1
-    previous.copy_(torch.where(swap & (x[:, 193:194] > .5), midpoint,
-                               torch.where(replace, command, previous)))
+    midpoint = torch.where(swap, previous[i], previous)
+    mid_air = torch.rand((len(x), 1), device=x.device) < .25
+    midpoint[:, 2:5] = torch.where(mid_air, torch.rand_like(midpoint[:, 2:5])*2-1, 0.)
+    previous.copy_(torch.where(x[:, 193:194] > .5, midpoint, command))
 
 
 def _counts(raw, bias, y):

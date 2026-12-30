@@ -120,13 +120,72 @@ class ReplayTests(unittest.TestCase):
         command = x[:, -17:-9]
         torch.testing.assert_close(x[:2], before[:2])
         self.assertFalse(recent[:4].any())
-        torch.testing.assert_close(recent[4, 8:11], torch.tensor([0., 1., 1.]))
+        torch.testing.assert_close(recent[4, 8:10], torch.tensor([0., 1.]))
         torch.testing.assert_close(command[4, :5], recent[4, :5])
         torch.testing.assert_close(command[4, 5:], torch.tensor([0., 1., 0.]))
         torch.testing.assert_close(recent[4, 5:8], torch.tensor([-1., 1., -1.]))
         torch.testing.assert_close(command[7, :2], before[6, -17:-15])
         self.assertFalse(command[4, 0])
         self.assertEqual(recent[4, 1], .4)
+
+    def test_air_availability_and_values_do_not_identify_shuffled_history(self):
+        rows, _ = game(size=3, n=160)
+        x = imitation.lesson(rows, "pro", "cpu").x
+        start = imitation.BASE_WIDTH+imitation.V3_WIDTH
+        a, b = x.clone(), x.clone()
+        with torch.random.fork_rng(devices=[]):
+            for batch, swap in ((a, 0.), (b, 1.)):
+                torch.random.default_generator.manual_seed(137)
+                imitation.perturb_history(batch, probability=swap, order=torch.arange(len(x)) ^ 1)
+        self.assertFalse(torch.equal(a[:, -17:-15], b[:, -17:-15]))
+        for s in (slice(start+2, start+5), slice(start+10, start+11), slice(-15, -12)):
+            torch.testing.assert_close(a[:, s], b[:, s])
+        valid = x[:, start:start+10].any(1)
+        for batch in (a,b):
+            known = batch[:, start+10].bool()
+            self.assertTrue((valid & ~known).any())
+            self.assertTrue((valid & known).any())
+            self.assertFalse(batch[~known, start+2:start+5].any())
+            self.assertFalse(known[~valid].any())
+            main = batch[:, 193] == 0
+            torch.testing.assert_close(batch[main, start:start+5], batch[main, -17:-12])
+
+    def test_known_control_comparison_changes_only_the_availability_flag(self):
+        rows, _ = game(size=2)
+        x = imitation.lesson(rows, "pro", "cpu").x
+        target = x.clone()
+        start = imitation.BASE_WIDTH+imitation.V3_WIDTH
+        target[:, start+10] = x[:, start+8]
+        self.assertFalse(x[:, start+10].any())
+        imitation.known_controls(x)
+        self.assertTrue(x[:, start+10].any())
+        torch.testing.assert_close(x, target)
+
+    @patch.object(replay, "READER", Path(__file__))
+    def test_upgrade_previous_validation_window_without_mixing_score_definitions(self):
+        t = training()
+        school = replay.ReplaySchool(t)
+        rows, _ = game(size=2, n=96)
+        school.validate(rows, "ssl")
+        saved = school.state(0)
+        s = t.report["replayStudy"]
+        saved["checks"] = [saved["checks"][0][:4]]*replay.WINDOW
+        saved["lastScore"] = 88.
+        s["validation"] = 160
+        for key in ("controlValidationSince", "knownControls", "knownControlsBaseline"):
+            del s[key]
+        upgraded = replay.ReplaySchool(t, saved)
+        self.assertIsNone(upgraded.last_score)
+        self.assertEqual(s["controlValidationSince"], 160)
+        upgraded.validate(rows, "ssl")
+        self.assertEqual(len(upgraded.checks), replay.WINDOW)
+        self.assertEqual(s["validation"], 161)
+        self.assertIsNotNone(s["knownControlsBaseline"])
+        self.assertEqual(s["knownControls"], s["knownControlsBaseline"])
+        self.assertFalse(upgraded.learner.optimizer.state)
+        again = replay.ReplaySchool(t, upgraded.state(0))
+        self.assertEqual(s["controlValidationSince"], 160)
+        self.assertEqual(again.checks, upgraded.checks)
 
     def test_missing_buttons_and_no_press_do_not_score(self):
         driver = DirectLearner("cpu")
@@ -204,11 +263,15 @@ class ReplayTests(unittest.TestCase):
         t.report["duelFocusSince"] = 0
         study = s.study
         study.update(trained=25000, validation=32, heldOut={"score": 90}, baseline={"score": 50},
+                     knownControls={"score": 64}, knownControlsBaseline={"score": 50},
                      noHistory={"score": 55}, noHistoryBaseline={"score": 55})
         results = [dict(candidateUpdate=i, headToHead=dict(games=24, wins=13, draws=0),
                         promote=False) for i in range(1, 4)]
         self.assertEqual(replay.next_share(study, results), 100)
         study["noHistory"]["score"] = 65
+        study["knownControls"]["score"] = 51
+        self.assertEqual(replay.next_share(study, results), 100)
+        study["knownControls"]["score"] = 64
         self.assertEqual(replay.next_share(study, results[:2]), 100)
         self.assertEqual(replay.next_share(study, results), 75)
         study["epoch"] = 2

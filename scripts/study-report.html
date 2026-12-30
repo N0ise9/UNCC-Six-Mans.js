@@ -6561,7 +6561,8 @@ header>.right{max-width:490px}
     return section;
   }
   function leagueReplayStudy(c,panel,metrics,meta){
-    const r=c.replayStudy,{heldOut,baseline,noHistory,noHistoryBaseline}=r;
+    const r=c.replayStudy,{heldOut,baseline,knownControls,knownControlsBaseline,noHistory,noHistoryBaseline}=r;
+    const hasKnown=knownControls||knownControlsBaseline;
     const change=heldOut&&baseline?Math.round(100*(heldOut.score-baseline.score))/100:null;
     metrics.append(desc('Training replays',fmt(r.trained),'Since update '+fmt(r.since)),
       desc('Held-out score',num(heldOut?.score,'%',2),change===null?'Waiting for test examples':
@@ -6594,9 +6595,9 @@ header>.right{max-width:490px}
     quality.append(el('h3','Control predictions on held-out games'));
     if(r.validation)quality.append(el('p','Both drivers face the same '+(r.validation===1?'held-out game.':
       'set of '+fmt(Math.min(32,r.validation))+' recent held-out games.'),'sub'));
-    if(heldOut||baseline||noHistory||noHistoryBaseline){
+    if(heldOut||baseline||hasKnown||noHistory||noHistoryBaseline){
       const table=el('div',null,'leagueTable');
-      const rows=[['score','Overall score'],['steer','Steering error'],['throttle','Throttle error'],
+      const rows=[['score','Recorded controls'],['steer','Steering error'],['throttle','Throttle error'],
         ['jumpF1','Jump F1'],['boostF1','Boost F1'],['slideF1','Powerslide F1']].map(([key,label])=>{
         const error=key==='steer'||key==='throttle';
         const show=row=>error?fmt(row?.[key],4):num(row?.[key],'%',2);
@@ -6605,11 +6606,16 @@ header>.right{max-width:490px}
       if(noHistory||noHistoryBaseline){
         rows.splice(1,0,['Previous controls hidden',num(noHistoryBaseline?.score,'%',2),num(noHistory?.score,'%',2)]);
       }
+      if(hasKnown){
+        rows.splice(1,0,['Known air controls',num(knownControlsBaseline?.score,'%',2),num(knownControls?.score,'%',2)]);
+      }
       table.append(leagueGrid('Control predictions',['Measure','Starting driver','Learner'],rows));
-      quality.append(table,el('p','Lower average error is better. Higher F1 means fewer missed and unnecessary button presses. The score weights all five controls equally.','sub'));
-      if(noHistory||noHistoryBaseline)quality.append(el('p','The second test hides the previous controls so Norm can’t simply repeat the last input.','sub'));
+      quality.append(table);
+      if(hasKnown)quality.append(el('p','In live play, Norm knows its previous inputs. “Known air controls” uses the same replay commands and marks missing prior pitch, yaw and roll as known neutral inputs.','sub'));
+      if(noHistory||noHistoryBaseline)quality.append(el('p','Hiding previous controls tests whether Norm can predict the next input without copying the last one.','sub'));
+      quality.append(el('p','Each control counts equally. Lower error is better. Higher F1 means fewer missed and unnecessary button presses.','sub'));
     }else quality.append(el('p','Waiting for enough recorded inputs to compare both drivers on the same unseen games.'));
-    quality.append(el('p','These games never train the driver. Champion checks measure whether closer imitation leads to stronger play.','sub'));
+    quality.append(el('p','These scores measure imitation on games withheld from training. See Champion checks for match results.','sub'));
     panel.append(library,quality);
   }
   function showLeague(c){

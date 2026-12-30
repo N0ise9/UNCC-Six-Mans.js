@@ -327,7 +327,7 @@ function replayStudy(row, updates) {
     if (!record(row[key]) || names.some(k => !count(row[key][k]))) return;
     result[key] = Object.fromEntries(names.map(k => [k, row[key][k]]));
   }
-  for (const key of ["baseline", "heldOut", "noHistoryBaseline", "noHistory"])
+  for (const key of ["baseline", "heldOut", "knownControlsBaseline", "knownControls", "noHistoryBaseline", "noHistory"])
     result[key] = imitationScores(row[key]);
   if (points(row.filesPerSecond) && row.filesPerSecond > 0 && count(row.examplesPerSecond))
     Object.assign(result, { filesPerSecond:row.filesPerSecond, examplesPerSecond:row.examplesPerSecond });

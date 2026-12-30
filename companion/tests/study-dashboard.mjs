@@ -2013,6 +2013,15 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(()=>library.textContent.includes("Jump F10%25%"),"Missing held-out button comparison");
     check(library.textContent.includes("Previous controls hidden28.5%31.7%"),"Missing hidden-input test");
+    check(!library.textContent.includes("Known air controls"),"Invented an unavailable air control score");
+    study.knownControlsBaseline={...study.baseline,score:39.5};
+    study.knownControls={...study.baseline,score:44.8};
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>library.textContent.includes("Known air controls39.5%44.8%"),"Missing known air control comparison");
+    check(library.textContent.includes("Recorded controls47%52%Known air controls39.5%44.8%Previous controls hidden28.5%31.7%")&&
+      library.textContent.includes("missing prior pitch, yaw and roll as known neutral inputs")&&
+      library.textContent.includes("See Champion checks for match results"),"Replay comparisons lost their context or order");
     check(byId("leagueMetrics").textContent.includes("+5 percentage points"),"Wrong change in imitation quality");
     const training = byId("leagueTraining").getBoundingClientRect(), checks = byId("leagueExams").getBoundingClientRect();
     if (innerWidth >= 1440) check(training.width+checks.width > innerWidth*.9 && training.right < checks.left &&

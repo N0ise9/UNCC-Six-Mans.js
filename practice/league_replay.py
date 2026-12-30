@@ -9,7 +9,7 @@ from time import monotonic
 import numpy as np
 import torch
 
-from league_imitation import Imitation, combine, lesson, mask_history, scores, SOURCE_WEIGHT
+from league_imitation import Imitation, combine, known_controls, lesson, mask_history, scores, SOURCE_WEIGHT
 from league_replay_decode import DecoderPool
 from league_replay_source import stream
 
@@ -19,7 +19,7 @@ REPLAY_FILE = "replay-training.pt"
 ENABLED = "replay.enabled"
 WINDOW = 32
 MAX_ROWS = 110_000
-CHECKS = ("heldOut", "baseline", "noHistory", "noHistoryBaseline")
+CHECKS = ("heldOut", "baseline", "noHistory", "noHistoryBaseline", "knownControls", "knownControlsBaseline")
 
 
 def prepare_reader():
@@ -74,10 +74,11 @@ def next_share(study, history):
     """Require both imitation transfer and independent, mirrored field tests."""
     pct = study["replayPct"]
     recent = [r for r in history if r["candidateUpdate"] > study["stageSince"]][-3:]
-    if (pct == 10 or len(recent) < 3 or study["validation"] < WINDOW
-            or not all(study[k] for k in CHECKS)):
+    if (pct == 10 or len(recent) < 3 or study["validation"]-study.get("controlValidationSince", 0) < WINDOW
+            or not all(study.get(k) for k in CHECKS)):
         return pct
     if (study["heldOut"]["score"] < study["baseline"]["score"]+3 or
+            study["knownControls"]["score"] < study["knownControlsBaseline"]["score"]+3 or
             study["noHistory"]["score"] < study["noHistoryBaseline"]["score"]+3):
         return pct
     rows = [r["headToHead"] for r in recent]
@@ -145,6 +146,13 @@ class ReplaySchool:
             self.passes = saved["passes"]
             self.last_score = saved["lastScore"]
             self.epoch_start = saved["epochStart"]
+        if "controlValidationSince" not in self.study:
+            # Retain older rolling counts. Start the extra comparison on
+            # fresh games and never compare a new score to the old scale.
+            self.study["controlValidationSince"] = self.study["validation"]
+            self.last_score = None
+            for key in CHECKS[4:]:
+                self.study[key] = None
         self.learner = Imitation(training.model, saved and saved["imitation"])
 
     def state(self, waves):
@@ -175,16 +183,20 @@ class ReplaySchool:
         counts = []
         for batch in lessons(frames, source, self.learner.device):
             normal = self.learner.evaluate(batch)
+            known_controls(batch.x)
+            available = self.learner.evaluate(batch)
             mask_history(batch.x, 0.)
-            counts.append(normal+self.learner.evaluate(batch))
+            counts.append(normal+self.learner.evaluate(batch)+available)
             del batch
         self.checks.append(np.sum(counts, axis=0).tolist())
         s = self.study
         s["validation"] += 1
-        for key, values in zip(CHECKS, zip(*self.checks), strict=True):
-            s[key] = scores(values)
-        if s["validation"] % WINDOW == 0 and all(s[k] for k in CHECKS):
-            value = (s["heldOut"]["score"]+s["noHistory"]["score"])*.5
+        for i, key in enumerate(CHECKS):
+            s[key] = scores([row[i] for row in self.checks if i < len(row)])
+        if (s["validation"]-s["controlValidationSince"]) % WINDOW == 0 and all(s[k] for k in CHECKS):
+            # A gain that relies on a replay-only missing input should
+            # never buy extra optimization passes by itself.
+            value = (min(s["heldOut"]["score"], s["knownControls"]["score"])+s["noHistory"]["score"])*.5
             if self.last_score is not None:
                 # A weak new block warrants less reuse of the same games.
                 # Favor a second pass only if fresh, disjoint data still improves.
