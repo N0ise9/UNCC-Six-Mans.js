@@ -132,14 +132,22 @@ def freeze(model, update, template, champion, probe):
     return snapshot
 
 
-def confirm(home, pool, capacity, test, stopping, record):
+def confirm(home, pool, capacity, test, stopping, record, practice=None):
     # Fresh league seeds are independent of every ranking match. Preserve
     # the ordinary full-match screen, Nexto checks and confirmation logic.
     examiner = league_exam.Examiner(home, pool)
     try:
         while not test["done"] and not stopping():
             examiner.schedule(test, capacity())
-            sleep(.35)
+            # The workers own immutable exam packets. Keep all mutations of
+            # the training state and poll/save operations on the main thread.
+            # Never advance beyond the next checkpoint while its predecessor
+            # is still competing, even during extended 144-game tests.
+            deadline = monotonic()+.35
+            while not stopping() and monotonic() < deadline:
+                if practice is None or not practice():
+                    sleep(max(0., deadline-monotonic()))
+                    break
             record(examiner.poll(test))
         if examiner.future is not None:
             record(examiner.poll(test, wait=True))

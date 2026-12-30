@@ -8,13 +8,16 @@ from torch import nn
 import torch.nn.functional as F
 
 import league_design as design
+from league_design_fit import FitGraph, perturb
 import league_imitation as imitation
 import league_play_targets as play
-from league_reconstruction import reconstruct, _links
+from league_design_targets import targets as design_targets
+from league_reconstruction import _links
 from league_replay_features import _timing, encode
 from match_freedom import PRESSES, _parameters
 
 BATCH = 4096
+TRANSFER_END = 20_000_000
 AXES = ("throttle", "steer", "pitch", "yaw", "roll")
 
 
@@ -26,19 +29,22 @@ class Examples(NamedTuple):
     play: torch.Tensor
 
 
-def window(x, reset, main):
+def window(x, reset, main, owner=None):
     # A midpoint uses the same six completed motor intervals as its owner.
     # Construct histories in time and seat order *before* shuffling decisions.
-    owner = np.searchsorted(main, np.arange(len(x)), side="right")-1
-    first = np.maximum.accumulate(np.where(reset[main], np.arange(len(main)), 0))
-    prior = owner[:, None]-np.arange(6, 0, -1)
-    index = torch.as_tensor(main[prior.clip(min=0)], device=x.device)
-    valid = torch.as_tensor(prior >= first[owner, None], device=x.device)
+    main = torch.as_tensor(main, device=x.device)
+    reset = torch.as_tensor(reset, device=x.device)
+    if owner is None:
+        owner = torch.searchsorted(main, torch.arange(len(x), device=x.device), right=True)-1
+    first = torch.where(reset[main], torch.arange(len(main), device=x.device), 0).cummax(0).values
+    prior = owner[:, None]-torch.arange(6, 0, -1, device=x.device)
+    index = main[prior.clamp_min(0)]
+    valid = prior >= first[owner, None]
     time = design.motion(x)
     return (time[index]*valid[:, :, None, None]).transpose(1, 2).contiguous()
 
 
-def boost_history(x, rows, main):
+def boost_history(x, rows, owner_ticks):
     # The measured fuel already includes this interval's burn. With the
     # *next* active flag as target, today's flag is the last executed action.
     # Do not import commands across a cut or replace missing with "released".
@@ -46,9 +52,8 @@ def boost_history(x, rows, main):
     valid = torch.zeros_like(boost, dtype=torch.bool)
     valid[1:] = _links(rows) & ((boost[1:] == 0.) | (boost[1:] == 1.))
     x[..., -11] = torch.where(valid, boost, 0.)
-    owner = main[np.searchsorted(main, np.arange(len(rows)), side="right")-1]
     signed = torch.where(valid, 2*boost-1, 0.)
-    x[..., imitation.BASE_WIDTH+imitation.V3_WIDTH+6] = signed[torch.as_tensor(owner, device=x.device)]
+    x[..., imitation.BASE_WIDTH+imitation.V3_WIDTH+6] = signed[owner_ticks]
 
 
 def spans(frames, stride):
@@ -68,14 +73,12 @@ def batches(frames, device, inverse=None):
     for first, i, stop in spans(frames, 54_000//count):
         part = frames[first:stop+150]
         rows = torch.as_tensor(part, device=device)
-        x = encode(part, device, rows=rows)
-        reset, main = _timing(part)
-        boost_history(x, rows, main)
-        history = window(x, reset, main)
-        actions, future, decisions = imitation.targets(rows)
-        actions = reconstruct(rows, actions)
-        if inverse is not None:
-            actions = inverse.apply(rows, actions)
+        x, reset, main = encode(part, device, rows=rows, with_timing=True)
+        # Share the GPU's tick assignments between both history encodings.
+        owner = torch.searchsorted(main, torch.arange(len(x), device=x.device), right=True)-1
+        boost_history(x, rows, main[owner])
+        history = window(x, reset, main, owner)
+        actions, future, decisions = design_targets(rows, inverse)
         s = slice(i-first, stop-first)
         data = Examples(*(v[s].flatten(0, 1) for v in (x, history, actions, future, decisions)))
         if not (data.x.isfinite().all() & data.history.isfinite().all() &
@@ -159,6 +162,9 @@ class Student:
         self.ppo = torch.optim.Adam(self.model.parameters(), lr=.000025,
                                     fused=torch.device(device).type == "cuda")
         self.validation = Accuracy(saved["metrics"] if saved else ())
+        self.fast = None
+        self.history_graph = None
+        self.capture = self.bias.is_cuda
         if saved:
             self.model.load_state_dict(saved["model"])
             self.aux.load_state_dict(saved["aux"])
@@ -184,7 +190,7 @@ class Student:
         self.optimizer.step()
         return norm.detach()
 
-    def fit(self, data, teacher, examples, source):
+    def objective(self, data, teacher, guide):
         x, h, y, z, labels = data
         raw, hidden = self.model(x, h)
         # On partial button labels use the driver's own discrete decision.
@@ -195,20 +201,52 @@ class Student:
         focus = labels[:, play.PRIORITY]
         focus = .6+.4*focus/focus.mean().clamp_min(.01)
         controls = terms[:, :2].sum(1) + .32*terms[:, 2:5].sum(1) + .65*terms[:, 5:].sum(1)
-        # Never distill an inherited saturation on a missing or conflicting label.
-        mean, _, shift = _parameters(raw, torch.tanh)
-        output = torch.cat((mean, (shift+self.bias).sigmoid()), 1)
-        trust = (teacher-y).abs() < .2
-        transfer = ((output-teacher).square()*trust).sum(1)
+        loss = focus*controls
+        if teacher is not None:
+            # Never distill an inherited saturation on a missing or conflicting label.
+            mean, _, shift = _parameters(raw, torch.tanh)
+            output = torch.cat((mean, (shift+self.bias).sigmoid()), 1)
+            trust = (teacher-y).abs() < .2
+            transfer = ((output-teacher).square()*trust).sum(1)
+            loss = loss+guide*transfer
         future, tactical = self.aux(hidden).split((imitation.FORECAST, play.WIDTH), 1)
         motion = F.smooth_l1_loss(future, z.nan_to_num(), beta=.2, reduction="none")*z.isfinite()
         anticipate = play.objective(tactical, labels[:, play.LABELS:])
-        fade = max(0., 1.-examples/20_000_000)
-        loss = (focus*controls + .15*fade*transfer + .25*motion.mean(1)+.08*anticipate).mean()
+        return (loss+.25*motion.mean(1)+.08*anticipate).mean()
+
+    def check_fit(self):
+        if self.fast is not None:
+            self.fast.check()
+
+    def fit(self, data, teacher, examples, source, *, defer=False):
+        guide = .15*max(0., 1.-examples/TRANSFER_END)
+        if not guide:
+            teacher = None
+        elif teacher is None:
+            raise ValueError("Missing design teacher during transfer")
         lr = max(.000012, .00025*(10_000_000/max(examples, 10_000_000))**.5)
         # A batch contains one source. Scale the actual Adam step so the
         # rank preference survives normalization and gradient clipping.
-        self.update(loss, lr*imitation.SOURCE_WEIGHT[source])
+        lr *= imitation.SOURCE_WEIGHT[source]
+        if self.capture and len(data.x) == BATCH:
+            if self.fast is not None and (self.fast.guided != (teacher is not None)
+                                          or self.fast.moments is not self.optimizer.state):
+                self.check_fit()
+                self.fast = None
+            if self.fast is None:
+                self.fast = FitGraph.create(self, data, teacher)
+                self.capture = self.fast is not None
+            if self.fast is not None:
+                loss = self.fast.step(data, teacher, guide, lr)
+                self.optimizer.param_groups[0]["lr"] = lr
+                if not defer:
+                    self.check_fit()
+                return loss
+        # Preserve the original reduction shape and denominators on short
+        # batches. Never let them advance past a rejected captured step.
+        self.check_fit()
+        loss = self.objective(data, teacher, guide)
+        self.update(loss, lr)
         return loss.detach()
 
 
@@ -219,18 +257,24 @@ def teach(students, rows, source, teacher, examples, seconds=None):
     for start in range(0, len(order), BATCH):
         idx = order[start:start+BATCH]
         batch = Examples(*(v[idx] for v in rows))
-        target = reference(teacher, batch.x, batch.actions)
-        imitation.perturb_history(batch.x, probability=.35)
+        guided = any(examples[name]+start < TRANSFER_END for name in students)
+        target = reference(teacher, batch.x, batch.actions) if guided else None
+        if len(idx) == BATCH and students:
+            batch = batch._replace(x=perturb(students, batch.x))
+        else:
+            imitation.perturb_history(batch.x, probability=.35)
         for name, student in students.items():
             if seconds is not None:
                 a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
                 a.record()
-            value = student.fit(batch, target, examples[name]+start, source)
+            value = student.fit(batch, target, examples[name]+start, source, defer=True)
             if seconds is not None:
                 b.record()
                 events.append((name, a, b))
             loss[name] = loss.get(name, 0.) + value*len(idx)
     result = {k: float(v / len(order)) for k, v in loss.items()}
+    for student in students.values():
+        student.check_fit()
     for name, a, b in events:
         seconds[name] += a.elapsed_time(b)/1000.
     return result

@@ -59,6 +59,14 @@ test("network search exports aggregate design results separately from the saved 
   assert.equal(report.architecture.inverseEnabled, true);
   assert.deepEqual(report.architecture.inverseValidation, { validation:2035, maxError:.02, maxP95:.07 });
   assert.equal(report.architecture.simulations, 14);
+  architecture.trainingPerMinute=480;
+  architecture.parallel=true;
+  assert.equal(project().architecture.parallel, undefined);
+  architecture.stage="confirmation";
+  assert.equal(project().architecture.parallel, true);
+  assert.equal(project().architecture.trainingPerMinute,480);
+  architecture.waves=architecture.target;
+  assert.equal(project().architecture.parallel, undefined);
   assert.equal(report.exam.completed, 36);
   assert.equal(JSON.stringify(report).includes("private"), false);
   game.wins++;

@@ -334,15 +334,16 @@ def _renderer(cars, history, inputs):
 
 
 @torch.no_grad()
-def encode(frames, device, *, rows=None):
-    """Encode [time, seats, INPUTS]. Optionally reuse the same frames already uploaded as rows."""
+def encode(frames, device, *, rows=None, with_timing=False):
+    """Optionally return the very same device boundaries and indices used by the encoder."""
     frames = np.asarray(frames, dtype=np.float32)
     if frames.ndim != 2 or frames.shape[1] not in (58, 100, 142):
         raise ValueError("Expected a timeline with 16 header and 21 per-player fields")
     n = len(frames)
     count = (frames.shape[1]-16)//21
     if not n:
-        return torch.empty((0, count, INPUTS), dtype=torch.float32, device=device)
+        out = torch.empty((0, count, INPUTS), dtype=torch.float32, device=device)
+        return (out, out.new_empty(0, dtype=torch.bool), out.new_empty(0, dtype=torch.long)) if with_timing else out
     raw = frames[:, 16:].reshape(n, count, 21)
     if (not np.all(frames[:, 1] == count//2) or not np.isfinite(frames[:, :16]).all()
             or not np.isfinite(raw[..., :13]).all()):
@@ -392,4 +393,4 @@ def encode(frames, device, *, rows=None):
             state = SimpleNamespace(cars=cars[t], ball=ball[t], touched=touched[t])
             y = device_midpoint(x.index_select(0, owner[m]-i), state, previous[t], d)
             out.index_copy_(0, t, y)
-    return out
+    return (out, boundaries, index) if with_timing else out

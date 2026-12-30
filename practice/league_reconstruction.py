@@ -102,7 +102,7 @@ def _presses(cars, actions, clear, linked, dt):
 
 
 @torch.no_grad()
-def reconstruct(frames, actions):
+def reconstruct(frames, actions, *, inverse=None):
     """Return a new [time, seat, 8] target tensor. Missing controls are NaN."""
     if (frames.ndim != 2 or frames.shape[1] not in (58, 100, 142)
             or actions.shape != (len(frames), (frames.shape[1]-16)//21, 8)):
@@ -121,10 +121,15 @@ def reconstruct(frames, actions):
     out[:-1, :, 6] = torch.where(linked & ((boost == 0) | (boost == 1)), boost, torch.nan)
 
     clear = _clear(frames, cars)
-    air = solve_flight(frames, cars, _flight_mask(frames, cars, clear, linked))
+    free = _flight_mask(frames, cars, clear, linked)
+    air = solve_flight(frames, cars, free)
     # Use only fits consistent with both the displacement and the attitude
     # change measured over the same unique packet interval.
     out[..., 2:5] = air
     command, measured = _presses(cars, actions, clear, linked, dt)
     out[:-1, :, 2:5] = torch.where(measured[..., None], command, air[:-1])
+    if inverse is not None:
+        # Both solvers require the very same uninterrupted flight intervals.
+        # Avoid repeating the pairwise collision and directional flip scans.
+        return inverse.apply(frames, out, masks=(linked, free))
     return out

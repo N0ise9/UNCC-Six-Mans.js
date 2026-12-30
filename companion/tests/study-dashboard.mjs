@@ -2094,7 +2094,7 @@ async function verify(firstVisit, skills) {
         !byId("leagueMeta").textContent.includes("examples/s")&&
         !byId("leagueCheckHelp").textContent.includes("continues during"),
         "Archive showed the old training worker as still active");
-      Object.assign(architecture,{stage:"confirmation",rung:3,incumbent:"motion",games:15,planned:60,
+      Object.assign(architecture,{stage:"confirmation",rung:3,incumbent:"motion",games:15,planned:60,parallel:true,trainingPerMinute:123,
         lastDecision:"Motion cleared the previous comparison."});
       architecture.designs[3].match={games:6,wins:3,draws:0,losses:3,goalsFor:12,goalsAgainst:9,
         byMode:{1:record,2:record,3:record}};
@@ -2104,6 +2104,8 @@ async function verify(firstVisit, skills) {
       await until(()=>byId("competitiveState").textContent==="Confirming results","Network stage did not advance");
       check(visible("leagueTraining")&&byId("leagueSearchMetrics").textContent.includes("Motion")&&
         visible("leagueSearchDecision")&&byId("leagueSearchDecision").textContent.includes("Motion cleared")&&
+        byId("leagueSearchProgress").textContent.includes("48 / 96 training replays toward the next check")&&
+        byId("leagueSearchProgress").textContent.includes("123 training replays in the last minute")&&
         byId("leagueSearchBar").firstElementChild.style.width==="25%"&&
         byId("leagueDesignScope").textContent.includes("Nexto")&&
         byId("leagueDesignMatches").textContent.includes("3–0–3")&&
@@ -2547,9 +2549,9 @@ async function verify(firstVisit, skills) {
       byId("brainReward").textContent==="-0.00150","Positioning penalties lost their labels or signs");
     layout();
     const savedLeague=window.competitiveLesson;
-    const stage=(stage,running=true)=>{
+    const stage=(stage,running=true,parallel=false)=>{
       window.competitiveLesson={...savedLeague,running,paused:!running,phase:running?"learning":"paused",
-        replayStudy:{replayPct:100},architecture:{stage}};
+        replayStudy:{replayPct:100},architecture:{stage,parallel}};
       window.fastRevision++;
       byId("refresh").click();
     };
@@ -2578,6 +2580,9 @@ async function verify(firstVisit, skills) {
     stage("confirmation");
     await until(()=>byId("brainHelp").textContent.includes("pause during full-game tests"),
       "Brain promised new self-play during confirmation");
+    stage("confirmation",true,true);
+    await until(()=>byId("brainHelp").textContent.includes("24 training replays"),
+      "Brain hid live practice during a parallel review");
     stage("practice",false);
     await until(()=>byId("brainStatus").textContent==="Paused · Saved self-play"&&
       byId("brainHelp").textContent.includes("Resume the network comparison"),"Paused trainer marked practice as live");

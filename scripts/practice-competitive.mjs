@@ -400,6 +400,8 @@ function architectureSearch(row) {
       !Array.isArray(row.designs) || row.designs.length > architectures.length) return;
   const output = Object.fromEntries(keys.map(k => [k, row[k]]));
   output.stage = row.stage;
+  if (row.stage === "confirmation" && row.parallel === true && row.waves < row.target) output.parallel = true;
+  if (count(row.trainingPerMinute)) output.trainingPerMinute = row.trainingPerMinute;
   output.incumbent = architectures.includes(row.incumbent) ? row.incumbent : null;
   if (label(row.message)) output.message = row.message;
   if (label(row.lastDecision)) output.lastDecision = row.lastDecision;

@@ -5551,13 +5551,13 @@ header>.right{max-width:490px}
     const designTrace=s=>leagueTrace(s)&&s.rival==='self'&&!!s.architecture;
     const stale=()=>sample&&(missing||ageMs()>(source==='lan'?1000:40000)||sample.updated>Date.now()+2000||
       (source==='training'&&league&&(!league.running||league.stopping||
-        (league.architecture? !designTrace(sample)||league.architecture.stage!=='practice':designTrace(sample)))));
+        (league.architecture? !designTrace(sample)||(league.architecture.stage!=='practice'&&!league.architecture.parallel):designTrace(sample)))));
     const automatic=()=>$('autoRefresh').checked;
     function designFeed(old){
       const search=league?.architecture,previous=sample&&!designTrace(sample);
       const playing=search&&league.running&&!league.stopping&&!league.paused;
-      const testing=playing&&['assessment','confirmation'].includes(search.stage);
-      const practicing=playing&&search.stage==='practice';
+      const testing=playing&&!search.parallel&&['assessment','confirmation'].includes(search.stage);
+      const practicing=playing&&(search.stage==='practice'||search.parallel);
       const pending=testing?'Full-game tests':practicing?'Waiting for self-play':league?.paused?'Training paused':'No self-play clip';
       const state=previous?'Saved league clip':!sample?pending:
         old||!practicing||!automatic()?'Saved self-play':finished?'Waiting for next clip':'GPU self-play';
@@ -6760,8 +6760,10 @@ header>.right{max-width:490px}
       desc('Best verified design',designNames[s.incumbent]??'Pending','Network comparison only'),
       desc('LAN champion',fmt(s.champion),'League update'));
     const progress=list('leagueSearchProgress');
-    progress.append(el('b',searchStages[s.stage]));
+    progress.append(el('b',s.parallel?'Training and testing a frozen copy':searchStages[s.stage]));
     if(total)progress.append(el('small',fmt(done)+' / '+fmt(total)+(practicing?' training games':' games')+' · '+pc(done,total)));
+    if(s.parallel)progress.append(el('small',fmt(s.waves)+' / '+fmt(s.target)+' training replays toward the next check'));
+    if(c.running&&!c.stopping&&number(s.trainingPerMinute))progress.append(el('small',fmt(s.trainingPerMinute)+' training replays in the last minute'));
     const bar=$('leagueSearchBar');
     bar.hidden=!total;
     bar.firstElementChild.style.width=total?Math.min(100,100*done/total)+'%':'0%';

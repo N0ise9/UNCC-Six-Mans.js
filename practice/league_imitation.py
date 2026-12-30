@@ -75,7 +75,7 @@ def _future(rows, cars):
     return torch.cat(result, -1), play
 
 
-def _targets(rows):
+def _targets(rows, *, infer_air=True):
     from league_replay_air import infer
     from league_replay_mechanics import align
     cars = rows[:, 16:].view(len(rows), -1, 21)
@@ -87,7 +87,9 @@ def _targets(rows):
     new &= (rows[:, 2] == rows[:, 2].roll(1))[:, None]
     new[:1].zero_()
     buttons[..., 0].masked_fill_(new, 1.)
-    air = infer(rows, rows.device)
+    # The architecture search reconstructs all three air axes after jump
+    # alignment. The alignment itself only reads button and physics data.
+    air = infer(rows, rows.device) if infer_air else torch.full_like(buttons, torch.nan)
     actions = align(rows, cars, torch.cat((cars[..., 14:16], air, buttons), -1))
     future, play = _future(rows, cars)
     return actions, future, play

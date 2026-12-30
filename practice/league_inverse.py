@@ -169,14 +169,17 @@ class Inverse:
         return Inverse(models, report, device)
 
     @torch.no_grad()
-    def apply(self, rows, actions):
+    def apply(self, rows, actions, *, masks=None):
         """Only fill missing air axes from distinct, unambiguous intervals."""
         if not self.enabled or len(rows) < 2:
             return actions
         n, count = actions.shape[:2]
         cars = rows[:, 16:].reshape(n, count, 21)
-        linked = _links(rows)
-        free = _flight_mask(rows, cars, _clear(rows, cars), linked)
+        if masks is None:
+            linked = _links(rows)
+            free = _flight_mask(rows, cars, _clear(rows, cars), linked)
+        else:
+            linked, free = masks
         change = (cars[1:, :, :13] != cars[:-1, :, :13]).any(-1) | ~linked
         index = torch.arange(1, n, device=rows.device)[:, None]
         end = torch.where(change, index, n-1).T.contiguous().flip(1).cummin(1).values.flip(1).T

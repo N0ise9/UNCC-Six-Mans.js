@@ -1,4 +1,5 @@
 """Resumable architecture trials with matched practice and assessments per round."""
+from collections import deque
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -134,6 +135,7 @@ class Search:
         self.sim = Practice()
         self.probe = None
         self.last_save = self.last_news = 0.
+        self.pace = deque()
 
     def stopped(self):
         return ((self.root/"paused").exists() or not (self.folder/ENABLED).is_file() or
@@ -143,9 +145,25 @@ class Search:
         self.report["hostMemory"] = league_memory()
         if "architecture" in self.report:
             self.s["peakVRAMMiB"] = round(torch.cuda.max_memory_allocated()/2**20)
+            self.measure_pace(monotonic(), phase)
         save_snapshot(self.root/"status.json", dict(self.report, pid=os.getpid(), phase=phase,
                       updatedAt=datetime.now(timezone.utc).isoformat(), **extra))
         self.last_news = monotonic()
+
+    def measure_pace(self, now, phase):
+        # Wall time includes validation, self-play and matches. Use the
+        # training count so a failed decode never makes the rate look better.
+        s = self.s
+        s.pop("trainingPerMinute", None)
+        if phase != "learning":
+            self.pace.clear()
+            return
+        self.pace.append((now, s["trained"]))
+        while len(self.pace) > 1 and self.pace[1][0] <= now-60:
+            self.pace.popleft()
+        start, before = self.pace[0]
+        if now-start >= 60:
+            s["trainingPerMinute"] = round(60*(s["trained"]-before)/(now-start))
 
     def open(self):
         from match_train import _pool_capacity
@@ -224,9 +242,14 @@ class Search:
 
     def practice(self):
         s = self.s
-        if s["waves"] >= s["target"]:
+        if s["waves"] < s["target"]:
+            self.study_one()
+        if s["waves"] >= s["target"] and not self.stopped():
             self.begin_assessment()
-            return
+
+    def study_one(self):
+        """Consume one source item without implicitly scheduling another exam."""
+        s = self.s
         s["message"] = "Reading high-level replays"
         item = self.corpus.next()
         if item is None:
@@ -266,8 +289,6 @@ class Search:
             self.rows[name]["examples"] += count
         if s["trained"] >= s.get("nextSim", 1):
             self.simulate(students, frames)
-        if s["waves"] == s["target"]:
-            self.begin_assessment()
 
     def simulate(self, students, frames):
         from league_brain import watch
@@ -293,9 +314,10 @@ class Search:
 
     def begin_assessment(self):
         s = self.s
-        self.corpus.close()
-        self.sim.close()
-        torch.cuda.empty_cache()
+        if len(self.active()) != 1 or s.get("reviews", 0)+1 >= REVISIT:
+            self.corpus.close()
+            self.sim.close()
+            torch.cuda.empty_cache()
         if not s["simulations"] or not s["validation"]:
             raise RuntimeError("Assessment requires held-out examples and physical practice")
         if s["incumbent"] and len(self.active()) == 1:
@@ -363,7 +385,7 @@ class Search:
             self.publish()
 
     def record(self, changed):
-        if changed:
+        if changed or monotonic()-self.last_save > 12.:
             self.save()
         if changed or monotonic()-self.last_news >= 1.:
             self.publish()
@@ -373,25 +395,46 @@ class Search:
         self.rows[self.s["incumbent"]]["match"] = None
         self.s.update(stage="confirmation", games=0, planned=league_exam.TOTAL,
                       message="Independent full games against the champion and Nexto")
+        self.prepare_overlap()
         self.save()
         self.publish()
 
+    def prepare_overlap(self):
+        # Absence of 'parallel' identifies a checkpoint from the serial
+        # scheduler. Its waves belong to the *completed* practice block.
+        s = self.s
+        if "parallel" not in s:
+            s.update(parallel=s.get("reviews", 0)+1 < REVISIT, waves=0, target=CONTINUE)
+
+    def advance_during_review(self):
+        s = self.s
+        if not s["parallel"] or s["waves"] >= s["target"]:
+            return False
+        league_capacity()
+        self.study_one()
+        if s["waves"] == s["target"]:
+            s["message"] = "Next practice block complete. Finishing the frozen match test."
+        return True
+
     def confirmation(self):
         s = self.s
+        self.prepare_overlap()
         def record(changed):
             status = league_exam.summary(self.test)
             s.update(games=status["completed"], planned=status["total"])
             self.rows[s["incumbent"]]["match"] = dict(status["headToHead"], byMode={
                 m: g["headToHead"] for m, g in status["modes"].items()})
             self.record(changed)
-        result = check.confirm(self.home, self.pool, self.capacity, self.test, self.stopped, record)
+        result = check.confirm(self.home, self.pool, self.capacity, self.test, self.stopped, record,
+                               self.advance_during_review if s["parallel"] else None)
         if not self.test["done"]:
             return
-        self.remember(dict(cycle=s["cycle"], confirmation=result))
+        self.remember(dict(cycle=s["cycle"], confirmation=result, overlap=s["waves"]))
         if result["promote"]:
             self.champion = self.test["candidate"]
             s["champion"] = self.champion["update"]
-        s.update(stage="practice", waves=0, target=CONTINUE, planned=0, games=0,
+        s.pop("parallel")
+        s.update(stage="practice", target=CONTINUE, planned=0, games=0,
                  message="Training the best design on the remaining library", lastDecision=result["reason"])
         s["reviews"] = s.get("reviews", 0)+1
         if s["reviews"] >= REVISIT:

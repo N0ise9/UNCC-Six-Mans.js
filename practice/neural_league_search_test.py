@@ -35,6 +35,24 @@ class DesignLessons(unittest.TestCase):
         np.testing.assert_array_equal(actual, expected)
         self.assertEqual(trained, list(range(len(f))))
 
+    def test_device_history_matches_native_tick_ownership_with_cuts(self):
+        f, _ = game(2, 361)
+        f[117:, 0] += .25
+        f[260:, 0] -= .1
+        f[300:, 5] += 1
+        reset, main = lessons._timing(f)
+        owner = np.searchsorted(main, np.arange(len(f)), side="right")-1
+        first = np.maximum.accumulate(np.where(reset[main], np.arange(len(main)), 0))
+        prior = owner[:, None]-np.arange(6, 0, -1)
+        for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
+            with self.subTest(device=device):
+                data = next(lessons.batches(f, device))
+                x = data.x.cpu().view(len(f), 4, -1)
+                expected = design.motion(x)[main[prior.clip(min=0)]]
+                expected *= torch.tensor(prior >= first[owner, None])[:, :, None, None]
+                torch.testing.assert_close(data.history.cpu(), expected.transpose(1, 2).flatten(0, 1),
+                                           rtol=0., atol=0.)
+
     def test_main_and_midpoint_share_causal_per_player_history(self):
         x = torch.zeros((12, 2, INPUTS))
         x[:, :, 0] = torch.arange(1, 13)[:, None]*torch.tensor([1, -1])
@@ -273,6 +291,85 @@ class SearchRounds(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different league checkpoint"):
             self.ready()
         self.assertEqual(t.file.read_bytes(), checkpoint)
+
+    def test_throughput_counts_only_training_and_includes_idle_time(self):
+        t = self.ready()
+        t.measure_pace(0., "learning")
+        t.s.update(trained=20, validation=100, skipped=5)
+        t.measure_pace(45., "learning")
+        self.assertNotIn("trainingPerMinute", t.s)
+        t.measure_pace(60., "learning")
+        self.assertEqual(t.s["trainingPerMinute"], 20)
+        t.measure_pace(120., "learning")
+        self.assertEqual(t.s["trainingPerMinute"], 0)
+        t.measure_pace(120., "paused")
+        self.assertNotIn("trainingPerMinute", t.s)
+
+    def test_overlapping_exam_keeps_frozen_driver_and_resumes_partial_block(self):
+        t = self.ready()
+        for name, row in t.rows.items():
+            row["active"] = name == "motion"
+        t.s.update(incumbent="motion", rung=3, waves=search.CONTINUE, trained=9000)
+        t.practice()
+        self.assertEqual((t.s["stage"], t.s["waves"], t.s["parallel"]), ("confirmation", 0, True))
+        frozen = deepcopy(t.test["candidate"])
+        def one():
+            t.s["trained"] += 1
+            t.s["waves"] += 1
+            t.rows["motion"]["updates"] += 1
+
+        # Replace only the worker processes. Real confirmation driver and
+        # trainer poll, pause and resume around a completed source game.
+        paused = t.root/"paused"
+        class Exam:
+            future = None
+            def schedule(self, state, count):
+                self.future = True
+            def poll(self, state, wait=False):
+                self.future = None
+                state["scores"][0] = (0, 1)
+                return True
+            def close(self):
+                pass
+        def pause_after_one():
+            one()
+            paused.touch()
+        with (patch.object(search.league_exam, "Examiner", return_value=Exam()),
+              patch.object(t, "study_one", side_effect=pause_after_one)):
+            t.confirmation()
+        paused.unlink()
+        t = self.ready()
+        self.assertEqual((t.s["trained"], t.s["waves"], t.s["games"]), (9001, 1, 1))
+        self.assertEqual(t.test["candidate"], frozen)
+        self.assertEqual(t.test["champion"]["update"], 52)
+        t.s.update(waves=search.CONTINUE-1)
+        with patch.object(t, "study_one", side_effect=one):
+            self.assertTrue(t.advance_during_review())
+            self.assertFalse(t.advance_during_review())
+            self.assertEqual(t.test["candidate"], frozen)
+        t.test.update(scores=dict.fromkeys(range(search.league_exam.TOTAL), (0, 1)), done=True)
+        t.confirmation()
+        self.assertEqual((t.s["waves"], t.s["stage"]), (search.CONTINUE, "practice"))
+        self.assertNotIn("parallel", t.s)
+        self.assertEqual(t.ledger[-1]["overlap"], search.CONTINUE)
+        with patch.object(t, "study_one") as consume:
+            t.practice()
+            consume.assert_not_called()
+        self.assertGreater(t.test["candidate"]["update"], frozen["update"])
+        self.publish.assert_not_called()
+
+    def test_serial_review_upgrade_and_final_cycle_boundary(self):
+        t = self.ready()
+        t.s.update(incumbent="joint", stage="confirmation", reviews=search.REVISIT-1,
+                   waves=search.CONTINUE)
+        t.prepare_overlap()
+        self.assertFalse(t.advance_during_review())
+        self.assertEqual(t.s["waves"], 0)
+        t.test = search.league_exam.begin(dict(update=75), t.champion)
+        t.test.update(scores=dict.fromkeys(range(search.league_exam.TOTAL), (0, 1)), done=True)
+        t.confirmation()
+        self.assertEqual((t.s["cycle"], t.s["waves"], t.s["target"]), (2, 0, search.RUNGS[0][0]))
+        self.assertEqual(len(t.active()), 6)
 
     def test_resume_partial_draw_then_confirm_promote_and_retain(self):
         t = self.ready()

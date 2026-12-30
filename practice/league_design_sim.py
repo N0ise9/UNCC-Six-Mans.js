@@ -119,97 +119,206 @@ def learn(student, rollout, bootstrap):
     return len(ids)
 
 
-class Practice:
-    def __init__(self):
-        self.pool = {}
+class _Rollout:
+    """A reusable pair of environment steps with a real policy call between them.
 
-    def close(self):
-        for field in self.pool.values():
-            field.__exit__(None, None, None)
-        self.pool.clear()
+    The graph sees fixed addresses. Short batches occupy the prefix of a field
+    pool and the rest coast in isolated arenas. They never reach the models,
+    random action draws, PPO, traces or counters.
+    """
+    def __init__(self, fields):
+        f = self.f = fields
+        self.graphs = None
+        self.memory = obs.History(f.cars)
+        self.extras = DeviceSenses(f.cars)
+        self.score = Reward(f)
+        self.constants = obs._constants(f.device, f.c)
+        self.clock = f.ball.new_zeros((f.n, 3))
+        self.remaining = f.ball.new_zeros(f.n)
+        self.live = torch.ones(f.n, dtype=torch.bool, device=f.device)
+        self.seeds = torch.arange(f.n, device=f.device)
+        self.previous, self.controls, self.extra = (f.cars.new_zeros(f.n, f.c, 8) for _ in range(3))
+        self.x = self._observe()
 
-    @torch.no_grad()
-    def play(self, students, size, initial, seed, ticks, trace=None):
-        state, clock = initial
-        seats = len(state)*size*2
-        groups = {name: slice(i*seats, (i+1)*seats) for i, name in enumerate(students)}
-        # Distinct, contiguous copies of every scene in one GPU field batch.
-        # Each model controls both teams in its own games, never another trial's.
-        state, clock = state.repeat(len(groups), 1), clock.repeat(len(groups), 1)
-        key = size, len(state)
-        if key not in self.pool:
-            if len(self.pool) >= 3:
-                self.close()
-            self.pool[key] = Fields(len(state), size, seed)
-        f = self.pool[key]
+    def load(self, state, clock, seed):
+        f = self.f
+        # Spare arenas have independent physics and receive zero controls.
+        if len(state) < f.n:
+            state = torch.cat((state, state[:1].expand(f.n-len(state), -1)))
         f.load_device(state, seed)
         if not (f.cars.isfinite().all() & f.ball.isfinite().all()):
             raise ValueError("Inconsistent replay reset")
-        memory = obs.History(f.cars)
-        extras = DeviceSenses(f.cars)
-        score = Reward(f)
-        previous = state.new_zeros((f.n, f.c, 8))
-        history = state.new_zeros((f.n*f.c, 6, 32))
-        direction = state.new_tensor([1.]*size+[-1.]*size)[None]
-        live = torch.ones(f.n, dtype=torch.bool, device=f.device)
-        length = f.n*f.c
+        self.clock[:len(clock)].copy_(clock)
+        self.remaining.copy_(self.clock[:, 0])
+        self.seeds.copy_(torch.arange(f.n, device=f.device)+seed)
+        self.live.fill_(True)
+        self.previous.zero_()
+        self.controls.zero_()
+        self.extra.zero_()
+        self.memory.reset(self.live)
+        self.memory.cursor.zero_()
+        self.extras.reset(self.live)
+        self.score.reset()
+        self.x.copy_(self._observe())
 
-        def observe(tick):
-            features = obs.observe(f.cars, f.ball, f.pads, previous, scores=clock[:, 1:3]+f.scores,
-                                   remaining=(clock[:, 0]-tick/15.).clamp_min(0.), touched=f.touched,
-                                   kickoff=torch.zeros_like(live), history=memory)
-            extras.write(features, f.cars, f.ball)
-            return features
+    def _observe(self):
+        f = self.f
+        features = obs.observe(f.cars, f.ball, f.pads, self.previous, scores=self.clock[:, 1:3]+f.scores,
+                               remaining=self.remaining, touched=f.touched,
+                               kickoff=torch.zeros_like(self.live), history=self.memory)
+        self.extras.write(features, f.cars, f.ball)
+        return features
+
+    def _first(self):
+        f = self.f
+        self.active = self.live[:, None] & (f.cars[..., 18] < .5)
+        f.half_step(self.controls, False)
+        self.dodged = f.events[..., 4].bool()
+        self.refined = self.active & (f.cars[..., 18] < .5) & ~f.scores.any(-1, keepdim=True)
+        self.mid = device_midpoint(self.x, f, self.controls, self.constants[0])
+
+    def _second(self):
+        f = self.f
+        final = self.final = torch.where(self.refined[..., None], self.extra, self.controls)
+        f.half_step(final, True)
+        goal = f.scores.any(-1)
+        late = f.events[..., 4].bool() & ~self.dodged
+        used = torch.cat((torch.where(late[..., None], final[..., :5], self.controls[..., :5]),
+                          torch.maximum(self.controls[..., 5:], final[..., 5:])), -1)
+        # The Brain samples these before a goal resets the field. The credits
+        # come from actual physics, never from the rest of the recorded game.
+        self.events, self.cars = f.events.clone(), f.cars.clone()
+        self.earned = self.score.step(f, f.scores, torch.zeros_like(f.scores), goal,
+                                      torch.zeros_like(goal), self.x, used, late_pitch=final[..., 2],
+                                      first_dodge=self.dodged, boost_commands=(self.controls, final, self.mid))
+        self.live.logical_and_(~goal)
+        self.end = (~self.live[:, None]) | (f.cars[..., 18] > .5)
+        self.previous.copy_(final)
+        self.previous[..., 0].copy_(f.pedal)
+        self.previous.masked_fill_((self.end | ~self.active)[..., None], 0.)
+        f.reset(goal.byte()*2, self.seeds)
+        self.seeds.add_(1)
+        self.memory.reset(goal)
+        self.extras.reset(goal)
+        self.x.copy_(self._observe())
+
+    def capture(self):
+        # Warm up with inert inputs. No optimizer, model or RNG is involved.
+        # The caller always reloads the actual scene after this.
+        self._first()
+        self._second()
+        first, second = torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()
+        with torch.cuda.graph(first, stream=self.f.stream):
+            self._first()
+        with torch.cuda.graph(second, stream=self.f.stream):
+            self._second()
+        self.graphs = first, second
+
+    def advance(self, act, history, n, tick, trace):
+        if trace is not None:
+            trace.before(self.f, self.clock)
+        # Keep the real inputs alive for the backward pass. All other graph
+        # scratch storage will be overwritten on the next replay.
+        x = self.x[:n].clone()
+        action, prob, value = act(x)
+        self.controls[:n].copy_(action.clamp(-1, 1))
+        if self.graphs is None:
+            self._first()
+        else:
+            self.graphs[0].replay()
+        mid = self.mid[:n].clone()
+        extra, chance, _ = act(mid)
+        self.extra[:n].copy_(extra.clamp(-1, 1))
+        self.remaining.copy_((self.clock[:, 0]-(tick+1)/15.).clamp_min(0.))
+        if self.graphs is None:
+            self._second()
+        else:
+            self.graphs[1].replay()
+        if trace is not None:
+            trace.after(self, self.score, self.final)
+        earned, active, refined, end = (v[:n].flatten().clone() for v in
+                                        (self.earned, self.active, self.refined, self.end))
+        return Step(x.flatten(0, 1), mid.flatten(0, 1), history, action.flatten(0, 1),
+                    extra.flatten(0, 1), prob+chance*refined, value, earned, active, refined, end)
+
+    def close(self):
+        self.graphs = None
+        self.f.__exit__(None, None, None)
+
+
+class Practice:
+    def __init__(self, *, graphs=True):
+        self.pool = {}
+        self.graphs = graphs
+        self.stream = None
+
+    def close(self):
+        for batch in self.pool.values():
+            batch.close()
+        self.pool.clear()
+
+    def _batch(self, size, n, group_count, seed):
+        # Keep at most one fixed-capacity batch per mode during a round.
+        allow = self.graphs and n <= 64*group_count and torch.cuda.mem_get_info()[0] >= 3*2**30
+        capacity = 64*group_count if allow else n
+        old = self.pool.get(size)
+        if old is not None:
+            if old.f.n == capacity:
+                return old
+            self.pool.pop(size).close()
+        f = Fields(capacity, size, seed)
+        try:
+            batch = _Rollout(f)
+            if allow:
+                batch.capture()
+        except (RuntimeError, NotImplementedError, MemoryError) as exc:
+            f.__exit__(None, None, None)
+            if not allow:
+                raise
+            # A failed capture cannot discard a scene. Recreate the fields
+            # because an interrupted capture may leave a half-step pending.
+            print(f"GPU practice graph unavailable, continuing in eager mode ({type(exc).__name__}).")
+            self.graphs = False
+            return self._batch(size, n, group_count, seed)
+        self.pool[size] = batch
+        return batch
+
+    @torch.no_grad()
+    def play(self, students, size, initial, seed, ticks, trace=None):
+        caller = torch.cuda.current_stream()
+        if self.stream is None:
+            self.stream = torch.cuda.Stream(device=caller.device)
+        self.stream.wait_stream(caller)
+        with torch.cuda.stream(self.stream):
+            try:
+                return self._play(students, size, initial, seed, ticks, trace)
+            finally:
+                # All model updates and the reader run on the caller's stream.
+                self.stream.synchronize()
+
+    def _play(self, students, size, initial, seed, ticks, trace):
+        state, clock = initial
+        seats = len(state)*size*2
+        groups = {name: slice(i*seats, (i+1)*seats) for i, name in enumerate(students)}
+        n = len(state)*len(groups)
+        batch = self._batch(size, n, len(groups), seed)
+        batch.load(state.repeat(len(groups), 1), clock.repeat(len(groups), 1), seed)
+        history = state.new_zeros((n*size*2, 6, 32))
 
         def act(x):
             output = [distribution(s.model, s.bias, x.flatten(0, 1)[groups[name]], history[groups[name]])
                       for name, s in students.items()]
             a, p, v = (torch.cat(values) for values in zip(*output, strict=True))
-            return a.view(f.n, f.c, 8), p, v
+            return a.view(n, size*2, 8), p, v
 
         rollout = []
-        x = observe(0)
         for t in range(ticks):
-            if trace is not None:
-                trace.before(f, clock)
-            active = (live[:, None] & (f.cars[..., 18] < .5)).flatten()
-            action, prob, value = act(x)
-            controls = action.clamp(-1, 1)
-            f.half_step(controls, False)
-            dodged = f.events[..., 4].bool()
-            refined = active & ((f.cars[..., 18] < .5) & ~f.scores.any(-1, keepdim=True)).flatten()
-            mid = device_midpoint(x, f, controls, direction)
-            extra, chance, _ = act(mid)
-            final = torch.where(refined.view(f.n, f.c, 1), extra.clamp(-1, 1), controls)
-            f.half_step(final, True)
-            goal = f.scores.any(-1)
-            late = f.events[..., 4].bool() & ~dodged
-            used = torch.cat((torch.where(late[..., None], final[..., :5], controls[..., :5]),
-                              torch.maximum(controls[..., 5:], final[..., 5:])), -1)
-            # Reuse the league's verified attribution. No fabricated match
-            # result or reward from the recorded post-handover trajectory.
-            earned = score.step(f, f.scores, torch.zeros_like(f.scores), goal, torch.zeros_like(goal),
-                                x, used, late_pitch=final[..., 2], first_dodge=dodged,
-                                boost_commands=(controls, final, mid))
-            if trace is not None:
-                trace.after(f, score, final)
-            live = live & ~goal
-            end = ((~live[:, None]) | (f.cars[..., 18] > .5)).flatten()
-            rollout.append(Step(x.flatten(0, 1), mid.flatten(0, 1), history,
-                                action.view(length, 8), extra.view(length, 8), prob+chance*refined,
-                                value, earned.flatten(), active, refined, end))
-            history = torch.cat((history[:, 1:], motion(x.flatten(0, 1))[:, None]), 1)
-            history.masked_fill_((end | ~active)[:, None, None], 0.)
-            previous.copy_(final)
-            previous[..., 0].copy_(f.pedal)
-            previous.masked_fill_((end | ~active).view(f.n, f.c, 1), 0.)
-            # Remove scored plays from training even though the GPU fields
-            # must keep a common shape until the end of this batch.
-            f.reset(goal.byte()*2, torch.arange(f.n, device=f.device)+seed+t)
-            memory.reset(goal)
-            extras.reset(goal)
-            x = observe(t+1)
-        return rollout, {name: (g, students[name].model(x.flatten(0, 1)[g], history[g])[0][:, -1])
+            row = batch.advance(act, history, n, t, trace)
+            rollout.append(row)
+            history = torch.cat((history[:, 1:], motion(row.x)[:, None]), 1)
+            history.masked_fill_((row.terminal | ~row.active)[:, None, None], 0.)
+        x = batch.x[:n].flatten(0, 1)
+        return rollout, {name: (g, students[name].model(x[g], history[g])[0][:, -1])
                          for name, g in groups.items()}
 
     def practice(self, students, frames, seed, *, count=64, ticks=60, seconds=None, viewer=None):
