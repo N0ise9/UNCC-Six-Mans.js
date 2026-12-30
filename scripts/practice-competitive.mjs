@@ -440,6 +440,38 @@ function designValidation(row) {
   return output;
 }
 
+// The dashboard receives aggregate scores only. Never publish game pins, paths,
+// worker messages, or arbitrary additional properties from checkpoint history.
+function learningProgress(state, trained) {
+  if (state?.version !== 1 || state.interval !== 100 || state.games !== 9 ||
+      !Array.isArray(state.rows) || state.rows.length > 160 || !record(state.best)) return;
+  const limits = { approaches:120, defense:24, recovery:18, positioning:24 };
+  const errors = ["steer","throttle","pitch","yaw","roll","changes"];
+  const rates = ["buttons", ...["jump","boost","handbrake"].flatMap(k => [k,k+"Recall",k+"Precision"]),
+    ...[100,250,500,1000,3000].map(ms => "forecast"+ms)];
+  const keys = [...Object.keys(limits), ...errors, ...rates];
+  const valid = (key, value) => limits[key] ? count(value) && value <= limits[key] :
+    points(value) && value <= (errors.includes(key) ? 2 : 1);
+  const rows = [], best = {};
+  for (const row of state.rows) {
+    if (!count(row?.trained) || row.trained > trained || row.trained <= (rows.at(-1)?.trained ?? -1) ||
+        !record(row.values)) return;
+    const values = {};
+    for (const key of keys) if (valid(key, row.values[key])) values[key] = row.values[key];
+    if (Object.keys(values).length) rows.push({trained:row.trained, values});
+  }
+  for (const key of keys) {
+    const entry = state.best[key];
+    if (count(entry?.trained) && entry.trained <= trained && valid(key, entry.value))
+      best[key] = {trained:entry.trained, value:entry.value};
+  }
+  const result = { version:1, interval:100, games:9, rows, best };
+  if (count(state.pending) && state.pending <= trained) result.pending = state.pending;
+  if (count(state.next) && state.next >= trained && state.next <= trained+100) result.next = state.next;
+  for (const key of ["drillIssue","replayIssue"]) if (state[key] === true) result[key] = true;
+  return result;
+}
+
 function architectureSearch(row) {
   const large = row?.large === true;
   const keys = ["cycle", "rung", "rungs", "trained", "validation", "skipped", "index", "total",
@@ -459,6 +491,8 @@ function architectureSearch(row) {
     output.comparison = designMatch(row.comparison);
     if (count(row.candidate)) output.candidate = row.candidate;
     if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;
+    const progress = learningProgress(row.progress, row.trained);
+    if (progress && count(output.learner)) output.progress = progress;
     if (count(row.history) && row.history > 0) output.history = row.history;
     if (count(row.regulationSeats) && row.regulationSeats && row.regulationSeats % 192 === 0 &&
         count(row.pendingRegulation) && row.pendingRegulation < row.regulationSeats / 192) {

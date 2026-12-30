@@ -699,6 +699,53 @@ footer{margin:20px 3px;max-width:1030px}
   .inline{gap:7px 10px}
 }
 #trainingViews{margin-top:16px}
+#progressPanel{margin-top:16px}
+#progressHead{gap:12px}
+#progressHead h2{font-size:17px}
+#progressHead label{color:var(--muted);font-size:13px}
+#progressRange{margin-left:8px}
+#progressNotice{margin:8px 0 0}
+#progressData{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(490px,1fr);align-items:start;gap:16px;margin-top:14px}
+#progressData section{padding:clamp(15px,1.2vw,24px)}
+#progressSkill{min-width:0;font-size:17px;background:#101923;text-overflow:ellipsis}
+#progressNumbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:22px 0 12px}
+#progressNumbers dd{font-size:clamp(18px,1.6vw,28px);font-weight:650;letter-spacing:-.03em}
+#progressNumbers small{display:block;font-size:12px}
+#progressPlot{width:100%;height:clamp(200px,16vw,310px);margin-top:14px}
+#progressPlot svg{display:block;width:100%;height:100%;overflow:visible}
+#progressPlot text{fill:var(--muted);font-size:12px;user-select:none}
+#progressPlot .benchDot{cursor:crosshair}
+#progressPlot .benchDot:is(:hover,:focus){stroke:var(--text);stroke-width:2;outline:none}
+#progressReadout{display:block;text-align:center;color:var(--blue);min-height:20px}
+#progressData p{margin:8px 0 0}
+#progressGroups{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 10px}
+#progressGroups button{font-size:13px;padding:6px 9px;min-height:33px}
+#progressRows button,.progressColumns{display:grid;grid-template-columns:minmax(0,1.6fr) 1fr 1fr 1fr;gap:4px;align-items:center;text-align:right;width:100%;padding:9px 10px}
+.progressColumns{font-size:12px;color:var(--muted)}
+#progressRows button{background:transparent;border:1px solid transparent;border-top-color:var(--line);border-radius:0;min-height:44px;font-size:14px;font-weight:500}
+#progressRows button[aria-pressed=true]{background:#163831;border:1px solid #32695b;border-radius:8px}
+#progressRows button:hover{background:#203444}
+#progressRows button span:first-child,.progressColumns span:first-child{text-align:left;font-weight:600}
+#progressRows button span:first-child{overflow-wrap:anywhere}
+#progressRows button span:nth-child(3){font-size:.94em}
+#progressRows button[aria-pressed=true] span.sub{color:var(--muted)}
+#progressRows button span:last-child{color:var(--muted)}
+#progressGuide{margin:12px 0}
+#progressGuide p{max-width:98ch}
+@media(max-width:1099px){
+  #progressData{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:560px){
+  #progressData section{padding:12px}
+  #progressSkill{font-size:15px}
+  #progressGroups button{font-size:12px;padding:5px 7px}
+  #progressNumbers{gap:4px}
+  #progressNumbers dt{font-size:10px;letter-spacing:.02em}
+  #progressNumbers dd{font-size:16px}
+  #progressNumbers small,.progressColumns{font-size:11px}
+  #progressRows button,.progressColumns{grid-template-columns:minmax(0,1.35fr) 1fr 1fr 1fr;padding-inline:3px}
+  #progressRows button{font-size:12px}
+}
 #competitivePanel{overflow-wrap:anywhere}
 #competitiveActions{padding-block:14px}
 #competitiveActions>div:first-child{flex:1 1 420px}
@@ -1396,9 +1443,42 @@ header>.right{max-width:490px}
   <div id="practice" hidden>
     <div id="trainingViews" class="inline" role="group" aria-label="Training phase" hidden>
       <button id="competitiveView" type="button" aria-controls="competitivePanel" hidden>Autonomous League</button>
+      <button id="progressView" type="button" aria-controls="progressPanel" hidden>Learning progress</button>
       <button id="matchView" type="button" aria-controls="matchPanel">Match training</button>
       <button id="brainView" type="button" aria-controls="brainPanel">Brain</button>
       <button id="academyView" type="button" aria-controls="academy">Academy</button>
+    </div>
+    <div id="progressPanel" hidden>
+      <div class="row" id="progressHead">
+        <div><h2 id="progressSummary">Fixed benchmarks</h2><p id="progressScope"></p></div>
+        <label>Compare with<select id="progressRange">
+          <option value="100">100 replays ago</option><option value="500">500 replays ago</option>
+          <option value="1000">1,000 replays ago</option>
+        </select></label>
+      </div>
+      <p class="amber" id="progressNotice" hidden></p>
+      <p class="block quiet" id="progressEmpty">Waiting for the first benchmark. Norm tests the same replays and driving scenarios every 100 training replays.</p>
+      <div id="progressData" hidden>
+        <section aria-label="Skill history">
+          <div class="row"><select aria-label="Skill to chart" id="progressSkill"></select><span class="tag" id="progressTrend"></span></div>
+          <dl id="progressNumbers"></dl>
+          <div id="progressPlot"></div><small id="progressReadout"></small>
+          <p id="progressMeaning"></p>
+        </section>
+        <section aria-label="Scores by skill">
+          <div class="row"><h2>Skill scores</h2><small id="progressCount"></small></div>
+          <div id="progressGroups" role="group" aria-label="Skill group"></div>
+          <div class="progressColumns" aria-hidden="true"><span>Skill</span><span>Latest</span><span>Change</span><span>Best</span></div>
+          <div id="progressRows"></div>
+          <p id="progressLegend"></p>
+        </section>
+      </div>
+      <details id="progressGuide">
+        <summary>How to read these results</summary>
+        <p>Every 100 training replays, Norm takes the same tests. Driving uses 120 approaches, 18 recoveries and 24 incoming shots. Replay scores use every player in nine games held out of training, three each for 1v1, 2v2 and 3v3.</p>
+        <p>Change compares two measured generations exactly the selected distance apart. A dash means a measurement is missing. The graph keeps recent checks and samples older history. Personal bests include every check since tracking began.</p>
+        <p>Steady means a change smaller than two approaches, one other driving success, 0.001 error or 0.2 percentage points. A possible plateau means the last five consecutive scores also stayed within that range. Check whether gains hold up in full matches.</p>
+      </details>
     </div>
     <div id="competitivePanel" hidden>
       <section class="block row" id="competitiveActions" aria-label="Training controls">
@@ -6538,14 +6618,203 @@ header>.right{max-width:490px}
       preference(){if(!automatic())queued=null;if(open){status();schedulePoll();}}
     };
   })();
+  const showProgress=(()=>{
+    const skill=$('progressSkill'),range=$('progressRange'),plot=$('progressPlot');
+    const definitions=[],groups=new Map(),nodes=new Map();
+    const add=(group,key,label,help,total=0,lower=false)=>{
+      if(!groups.has(group)){
+        const menu=el('optgroup'),button=el('button',group);
+        menu.label=group;skill.append(menu);
+        button.type='button';button.dataset.group=group;
+        button.onclick=()=>select(key);
+        $('progressGroups').append(button);
+        groups.set(group,{button,menu});
+      }
+      const option=el('option',label),row=el('button');
+      option.value=key;groups.get(group).menu.append(option);
+      row.type='button';row.dataset.skill=key;
+      row.onclick=()=>select(key);
+      $('progressRows').append(row);nodes.set(key,row);
+      definitions.push({group,key,label,help,total,lower});
+    };
+    add('Driving','approaches','Ball approaches','Reach a stationary ball within four seconds from either side.',120);
+    add('Driving','recovery','Recoveries','Turn back and reach the ball after overshooting it at speed.',18);
+    add('Driving','positioning','Shot coverage','Get between the ball and goal in time to cover the shot lane.',24);
+    add('Driving','defense','Saves','Touch the shot, prevent a goal and leave no immediate threat.',24);
+    for(const [key,name] of Object.entries({steer:'Steering',throttle:'Throttle',pitch:'Pitch',yaw:'Yaw',roll:'Roll'}))
+      add('Controls',key,name+' error','Average distance from the recorded '+name.toLowerCase()+' input. Only available control labels count.',0,true);
+    add('Controls','changes','Change error','Steering and throttle error when the recorded input changes by more than 0.5.',0,true);
+    add('Controls','buttons','Button F1','Average F1 for jump, boost and powerslide across all labeled frames, including held inputs.');
+    for(const [key,name] of Object.entries({jump:'Jump',boost:'Boost',handbrake:'Powerslide'})){
+      add('Timing',key,name+' F1','Balances starts Norm missed against false presses. Only the first frame counts.');
+      add('Timing',key+'Recall',name+' recall','Share of recorded starts Norm matched on the exact frame.');
+      add('Timing',key+'Precision',name+' precision','Share of Norm’s predicted starts that matched an actual press.');
+    }
+    for(const ms of [100,250,500,1000,3000]){
+      const duration=ms<1000?ms+' ms':(ms/1000)+' s';
+      add('Forecasts','forecast'+ms,duration+' ahead','Brier error for predicting a new jump or boost press within '+duration+'. Zero is perfect.',0,true);
+    }
+    let state,base,stamp,active;
+    const generation=n=>number(n)?'G'+fmt(n+base):'—';
+    const display=(item,value)=>!number(value)?'—':item.total?fmt(value)+' / '+item.total:
+      item.lower?fmt(value,4):fmt(value*100,2)+'%';
+    function compare(item){
+      const history=state.rows.filter(r=>number(r.values[item.key]));
+      // A driving run finishes after the replay scores. Keep the last
+      // finished driving test visible with its own generation while it runs.
+      const latest=state.rows.at(-1),target=item.total&&state.pending===latest.trained?state.rows.at(-2):latest;
+      const end=target&&number(target.values[item.key])?target:null;
+      const earlier=end&&history.find(r=>r.trained===end.trained-Number(range.value));
+      const best=state.best[item.key],value=end?.values[item.key],prior=earlier?.values[item.key];
+      const diff=number(prior)?value-prior:null;
+      const sign=diff>0?'+':diff<0?'−':'';
+      const delta=diff===null?'—':sign+(item.total?fmt(Math.abs(diff)):item.lower?
+        fmt(Math.abs(diff),4):fmt(Math.abs(diff)*100,2)+' pp');
+      const small=item.total?(item.total===120?2:1):item.lower ? .001 : .002;
+      const recent=history.slice(-5),scores=recent.map(r=>r.values[item.key]);
+      const flat=end&&recent.length===5&&end.trained-recent[0].trained===4*state.interval&&
+        Math.max(...scores)-Math.min(...scores)+1e-9<small&&value!==(item.lower?0:item.total||1);
+      const trend=diff===null?'Waiting':Math.abs(diff)+1e-9<small?(flat?'Possible plateau':'Steady'):
+        (item.lower?diff<0:diff>0)?'Improving':'Regressing';
+      const color=trend==='Improving'?'mint':trend==='Regressing'?'amber':'sub';
+      return {item,history,end,earlier,value,prior,best,delta,trend,color};
+    }
+    function graph(){
+      if(!active||!plot.clientWidth)return;
+      const {item,history,earlier}=active,end=history.at(-1);
+      plot.replaceChildren();
+      const note=$('progressReadout');
+      if(!history.length){
+        note.textContent='Waiting for a measured score.';
+        return;
+      }
+      const w=plot.clientWidth,h=plot.clientHeight,left=item.total?30:56,right=w-12,bottom=h-30;
+      const points=history.map(r=>r.values[item.key]);
+      const first=history[0].trained,last=end.trained;
+      const max=item.total|| (item.lower&&item.group==='Controls'?2:1);
+      const gap=Math.max((Math.max(...points)-Math.min(...points))*.14,item.total?1:item.lower ? .002 : .005);
+      let lo=Math.max(0,Math.min(...points)-gap),hi=Math.min(max,Math.max(...points)+gap);
+      if(item.total){lo=Math.floor(lo);hi=Math.ceil(hi);}
+      const x=t=>first===last?(left+right)/2:left+(right-left)*(t-first)/(last-first);
+      const y=v=>12+(bottom-12)*(hi-v)/(hi-lo||1);
+      const canvas=svg('svg',{role:'group','aria-label':item.label+' by generation'},plot);
+      for(let i=0;i<=4;i++){
+        const v=lo+(hi-lo)*i/4;
+        if(item.total&&i>0&&i<4&&hi-lo<4&&(i!==2||hi-lo===1))continue;
+        const n=item.total?Math.round(v):v;
+        svg('line',{x1:left,y1:y(n),x2:right,y2:y(n),stroke:'var(--line)'},canvas);
+        svg('text',{x:left-6,y:y(n)+4,'text-anchor':'end'},canvas).textContent=
+          item.total?fmt(n):item.lower?fmt(n,4):fmt(n*100,2)+'%';
+      }
+      for(const [t,anchor] of first===last?[[last,'middle']]:[[first,'start'],[last,'end']])
+        svg('text',{x:x(t),y:h-6,'text-anchor':anchor},canvas).textContent=generation(t);
+      if(earlier)svg('line',{x1:x(earlier.trained),y1:10,x2:x(earlier.trained),y2:bottom,
+        stroke:'var(--muted)','stroke-dasharray':'4 5'},canvas);
+      const label=r=>generation(r.trained)+' · '+display(item,r.values[item.key]);
+      const reset=()=>{note.textContent=!active.end?'Last available · '+label(end):earlier?label(earlier)+'  →  '+label(end):
+        history.length===1?'First measurement · '+label(end):'Select a point to see its score.';};
+      reset();
+      // Leave missing measurements as gaps. Old samples can be farther apart.
+      const path=history.map((r,i)=>(i&&(
+        r.trained-history[i-1].trained===state.interval||i<=history.length-96)?'L':'M')+
+        x(r.trained)+' '+y(points[i])).join(' ');
+      svg('path',{d:path,stroke:'var(--blue)','stroke-width':2.4,fill:'none','stroke-linejoin':'round'},canvas);
+      const dots=history.map((r,i)=>{
+        const highlight=r===earlier||r===end;
+        const dot=svg('circle',{cx:x(r.trained),cy:y(points[i]),r:highlight?5:history.length>50?2:3.5,
+          class:'benchDot',fill:r===end?'var(--mint)':r===earlier?'var(--violet)':'var(--blue)',
+          tabindex:r===end?0:-1,role:'img','aria-label':label(r)},canvas);
+        svg('title',{},dot).textContent=label(r);
+        dot.onfocus=dot.onpointerenter=()=>{note.textContent=label(r);};
+        dot.onblur=dot.onpointerleave=reset;
+        dot.onkeydown=e=>{
+          const target=dots[i+(e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0)];
+          if(target&&target!==dot){e.preventDefault();target.focus();}
+        };
+        return dot;
+      });
+    }
+    new ResizeObserver(()=>{if(!$('progressPanel').hidden)graph();}).observe(plot);
+    function select(key){
+      skill.value=key;draw();
+    }
+    function draw(){
+      if(!state?.rows.length)return;
+      const all=definitions.map(compare);
+      active=all.find(r=>r.item.key===skill.value);
+      const {item,end,earlier,value,prior,best,trend,color,delta}=active;
+      const summary=$('progressSummary');
+      summary.replaceChildren();
+      for(const [name,css] of [['Improving','mint'],['Steady',''],['Possible plateau','blue'],['Regressing','amber'],['Waiting','sub']]){
+        const n=all.filter(r=>r.trend===name).length;
+        const title=name==='Possible plateau'?'flat over 5 checks':name.toLowerCase();
+        if(n)summary.append(summary.childElementCount?'  ·  ':'',el('span',fmt(n)+' '+title,css));
+      }
+      if(all.every(r=>r.trend==='Waiting'))summary.textContent=state.rows.length===1?
+        'First benchmark recorded':'Waiting for a '+fmt(Number(range.value))+'-replay comparison';
+      for(const [label,group] of groups)group.button.setAttribute('aria-pressed',String(label===item.group));
+      for(const row of all){
+        const def=row.item,button=nodes.get(def.key);
+        button.hidden=def.group!==item.group;
+        button.setAttribute('aria-pressed',String(def===item));
+        button.title=row.trend+' · '+generation(row.end?.trained);
+        button.replaceChildren(el('span',def.label),el('span',display(def,row.value)),
+          el('span',row.delta,row.color),el('span',display(def,row.best?.value)));
+        button.setAttribute('aria-label',def.label+', '+row.trend+', latest '+display(def,row.value)+
+          ', change '+row.delta+', best '+display(def,row.best?.value));
+      }
+      $('progressCount').textContent=(end?generation(end.trained)+' · ':'')+
+        fmt(active.history.length)+' saved '+(active.history.length===1?'check':'checks');
+      $('progressLegend').textContent=item.group==='Driving'?'Successful cases out of a fixed total.':
+        item.group==='Forecasts'?'Lower forecast error is better.':
+        'Lower errors and higher percentages are better. Percentage changes are in percentage points (pp).';
+      $('progressTrend').className='tag '+color;
+      $('progressTrend').textContent=trend+(earlier?' · '+delta:'');
+      list('progressNumbers').append(desc('Latest',display(item,value),generation(end?.trained)),
+        desc('Prior',display(item,prior),earlier?generation(earlier.trained):'No exact match'),
+        desc('Best',display(item,best?.value),generation(best?.trained)));
+      $('progressMeaning').textContent=item.help+' '+(item.lower?'Lower':'Higher')+' is better.'+
+        (trend==='Possible plateau'?' The last five consecutive scores changed very little.':'')+
+        (!earlier?' Waiting for two scores exactly '+fmt(Number(range.value))+' replays apart.':'');
+      graph();
+    }
+    skill.onchange=range.onchange=draw;
+    return c=>{
+      const s=c.architecture,p=s?.progress,has=!!p?.rows.length;
+      $('progressData').hidden=!has;
+      $('progressEmpty').hidden=has;
+      range.disabled=!has;
+      if(!has){active=stamp=state=null;$('progressSummary').textContent='Fixed benchmarks';}
+      base=s?.learner-s?.trained;
+      const scope=[];
+      if(number(s?.learner))scope.push((c.running?'Live learner ':'Saved learner ')+generation(s.trained));
+      if(has)scope.push('Latest check '+generation(p.rows.at(-1).trained));
+      if(number(p?.pending))scope.push('Driving tests '+(c.running?'running':'paused')+' for '+generation(p.pending));
+      if(number(p?.next))scope.push('Next check in '+fmt(p.next-s.trained)+' replays');
+      $('progressScope').textContent=scope.join(' · ');
+      const issue=[p?.replayIssue?'Fixed replay test unavailable.':'',p?.drillIssue?'Driving check missed.':''].filter(Boolean);
+      $('progressNotice').hidden=!issue.length;
+      $('progressNotice').textContent=issue.join(' ')+' Missing scores are excluded. Norm will retry at the next check.';
+      if(!has)return;
+      const signature=JSON.stringify([base,p.rows,p.best,p.pending]);
+      if(stamp===signature)return;
+      if(!stamp&&!p.rows.some(r=>number(r.values[skill.value]))){
+        const first=definitions.find(d=>p.rows.some(r=>number(r.values[d.key])));
+        if(first)skill.value=first.key;
+      }
+      stamp=signature;state=p;draw();
+    };
+  })();
   const initialTrainingView=new URLSearchParams(location.search).get('view');
   let archiveSelected=false,brainSelected=initialTrainingView==='brain';
+  let progressSelected=initialTrainingView==='progress';
   let competitiveSelected=initialTrainingView==='competitive',chooseLeague=initialTrainingView===null;
   const leagueHome=ai=>!!ai?.competitive&&!ai.watching&&!ai.stopping&&
     (ai.competitive.league||ai.match?.stage===7||!!ai.competitive.parentGeneration);
-  function trainingView(archive,inspect=false,competitive=false){
+  function trainingView(archive,inspect=false,competitive=false,progress=false){
     chooseLeague=false;
     archiveSelected=archive;brainSelected=inspect;competitiveSelected=competitive;
+    progressSelected=progress;
     switchView();
     showPractice();
   }
@@ -6553,6 +6822,7 @@ header>.right{max-width:490px}
   $('academyView').onclick=()=>trainingView(true);
   $('brainView').onclick=()=>trainingView(false,true);
   $('competitiveView').onclick=()=>trainingView(false,false,true);
+  $('progressView').onclick=()=>trainingView(false,false,false,true);
 
   let competitiveExpiry;
   const searchStages={practice:'Training designs',assessment:'Testing designs',confirmation:'Confirming results',complete:'Comparison complete'};
@@ -8554,7 +8824,7 @@ header>.right{max-width:490px}
   let leagueLan=false;
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(!ai?.match)archiveSelected=brainSelected=false;
-    if(!ai?.match||!ai.competitive)competitiveSelected=false;
+    if(!ai?.match||!ai.competitive)competitiveSelected=progressSelected=false;
     const league=leagueHome(ai);
     if(chooseLeague&&ai?.match&&league){
       competitiveSelected=true;
@@ -8564,30 +8834,37 @@ header>.right{max-width:490px}
       league!==leagueHome(previous)))switchView(ai);
     const match=!!ai?.match&&!archiveSelected;
     $('trainingViews').hidden=!ai?.match;
-    $('matchPanel').hidden=!match||brainSelected||competitiveSelected;
+    $('matchPanel').hidden=!match||brainSelected||competitiveSelected||progressSelected;
     const playing=league&&!$('matchPanel').hidden;
     if(playing!==leagueLan){
       leagueLan=playing;
       $('matchTeams').open=playing;
     }
-    $('aiControls').hidden=league||brainSelected||competitiveSelected;
+    $('aiControls').hidden=league||brainSelected||competitiveSelected||progressSelected;
     $('matchArchive').hidden=league;
     $('competitivePanel').hidden=!competitiveSelected;
     $('competitiveView').hidden=!ai?.competitive;
+    $('progressPanel').hidden=!progressSelected;
+    $('progressView').hidden=!progressSelected&&!ai?.competitive?.architecture?.large;
     $('matchView').textContent=league?'Play on LAN':'Match training';
     brain.show(match&&brainSelected,league?ai.competitive:null);
     $('academy').hidden=!ai?.academy||match;
     if(!ai?.academy||match)$('lessonPath').hidden=$('roadmap').hidden=true;
     if(ai?.match){
       $('academyView').textContent='Academy · '+fmt(ai.academy.suite.completed.length)+'/'+fmt(ai.academy.suite.lessons.length);
-      $('matchView').setAttribute('aria-pressed',String(match&&!brainSelected&&!competitiveSelected));
+      $('matchView').setAttribute('aria-pressed',String(match&&!brainSelected&&!competitiveSelected&&!progressSelected));
       $('competitiveView').setAttribute('aria-pressed',String(competitiveSelected));
+      $('progressView').setAttribute('aria-pressed',String(progressSelected));
       $('competitiveView').textContent='Autonomous League'+(ai.competitive?.league&&ai.competitive.running?' · Live':'');
       $('brainView').setAttribute('aria-pressed',String(brainSelected));
       $('academyView').setAttribute('aria-pressed',String(!match));
     }
     $('aiArchive').hidden=!!ai?.academy;
     if(brainSelected)return;
+    if(progressSelected){
+      showProgress(ai.competitive);
+      return;
+    }
     showTrainingControls(ai);
     if(competitiveSelected){
       $('leagueReport').hidden=!ai.competitive.league;
@@ -9185,7 +9462,7 @@ header>.right{max-width:490px}
   const showLan=configureLan();
   function showSavedTime(){
     const ai=location.hash==='#practice'&&practiceSnapshot;
-    if(competitiveSelected&&ai?.practice?.competitive){
+    if((competitiveSelected||progressSelected)&&ai?.practice?.competitive){
       const at=ai.practice.competitive.updatedAt;
       $('updated').textContent=at&&ai.practice.competitive.league?'League report '+date(at):'Waiting for league training';
       return;
@@ -9204,9 +9481,9 @@ header>.right{max-width:490px}
     $('studyTabs').hidden=$('studyFooter').hidden=academy;
     $('brand').textContent=academy?'Norm  /  Training':'Norm  /  Match lab';
     const match=!!ai?.match&&!archiveSelected;
-    const name=competitiveSelected?'Autonomous League':brainSelected?'Norm’s brain':leagueHome(ai)?'Play on LAN':'Match training';
+    const name=progressSelected?'Learning progress':competitiveSelected?'Autonomous League':brainSelected?'Norm’s brain':leagueHome(ai)?'Play on LAN':'Match training';
     $('matchPageTitle').textContent=name;
-    $('matchIntro').hidden=brainSelected||competitiveSelected||leagueHome(ai);
+    $('matchIntro').hidden=brainSelected||competitiveSelected||progressSelected||leagueHome(ai);
     document.title=match?(brainSelected?'Brain':name)+' · Norm':academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
     if(academy)$('notice').hidden=true;
     $('matchHeading').hidden=!match;

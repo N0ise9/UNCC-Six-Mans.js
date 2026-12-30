@@ -10,7 +10,7 @@ Run `npm run practice:setup-neural` once to install the neural trainer. The sepa
 
 ## Autonomous League
 
-**Autonomous League** is the Study dashboard home once the league is active. **Play on LAN** controls the game, **Brain** shows individual decisions and **Academy** keeps the original 84 lessons and their results.
+**Autonomous League** is the Study dashboard home once the league is active. **Learning progress** tracks the large learner between champion checks. **Play on LAN** controls the game, **Brain** shows individual decisions and **Academy** keeps the original 84 lessons and their results.
 
 1. Complete Academy and enable match training. The first league start requires a ready Stage 7 autonomous driver in `match/training.pt`. Keep `academy/enabled` and `match/enabled` in the practice data folder.
 2. Build the current CUDA simulator with `npm run practice:setup-gpu`. The league needs at least 5 GiB of free GPU memory at startup. Install the [verified Nexto files](TEACHER-PILOT.md) in `sparring/nexto` under the practice data folder.
@@ -31,6 +31,14 @@ An existing large checkpoint keeps its learned controls, value estimate and opti
 * **Targeted practice** alternates aerial setups with the weakest jump, boost or powerslide start F1 measured on training games. Other buttons still rotate in. Matched starts and releases have twice the imitation loss weight of steady button states. Air attempts require an actual launch and climb toward the ball. Completion requires at least four consecutive controlled airborne observations and two contact readings. These counts describe simulated opportunities, including repeats of the same position. No extra points come from the choice to launch.
 * **Checks** start after 384 training replays, then every 1,024. An immutable candidate plays 12 mirrored games against the saved residual driver, then the existing independent champion and Nexto test. The comparison is diagnostic. Only a qualifying league result can publish the tested candidate to LAN. GPU learning continues during the matches up to the next review boundary.
 * **Recovery** uses `league/large-training.pt` for weights, optimizers, source position, deduplication, random states, candidate, champion and completed results. The trainer saves about once a minute, at stage transitions and on pause. After a restart, unfinished exam games replay on their original draws and in-progress GPU fields start fresh. Approved snapshots live under `league/champions/large-<update>.pt`. LAN loads `league/large-champion.npz` at match boundaries once approved. Earlier checkpoint and champion files remain separate.
+
+#### Learning progress
+
+Choose a skill and compare it with exactly 100, 500 or 1,000 training replays earlier. Arrow keys on the graph inspect individual generations. Change is latest minus earlier, so a drop in error is an improvement. F1 balances precision and recall. A possible plateau requires a steady comparison and five consecutive scores within the display threshold. A player can imitate controls more closely without winning more games. Only independent match checks can promote a driver.
+
+Every 100 trained replays the learner measures all seats from nine fixed held-out games, three per team size. It checks the exact decoded observations against saved fingerprints. These replays never supply gradients, rehearsal selection or promotion scores. Each checkpoint also sends a frozen copy to a low-priority CPU worker for the same 120 approaches, 18 recoveries and 24 defensive scenarios. These run alongside training, so their results may arrive later. The separate **Autonomous League** tab still shows rolling validation and the latest champion candidate.
+
+The large learner checkpoint retains the latest 96 checks, up to 64 sampled older checks and each personal best since tracking began. Replay data stays in the original library. If the pinned games cannot be reproduced, a driving test is interrupted or the worker lacks memory, affected comparisons can be missing. No older or easier sample fills those gaps. The dashboard receives only aggregate scores.
 
 #### Reading the large network
 

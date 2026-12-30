@@ -16,6 +16,7 @@ from league_large_play import LeaguePractice, GROUP, SEATS
 from league_search import CHECKPOINT, Corpus, Search, initial, restore
 from match_freedom import _parameters
 from league_large_accuracy import BUTTONS
+from league_progress import Progress
 
 FILE = "large-training.pt"
 ENABLED = "large.enabled"
@@ -54,6 +55,14 @@ class LargeTraining(Search):
         super().__init__(home, workers)
         self.file = self.folder/FILE
         self.sim = LeaguePractice()
+        self.progress = None
+
+    def run(self, watch=True):
+        try:
+            super().run(watch)
+        finally:
+            if self.progress is not None:
+                self.progress.close()
 
     def stopped(self):
         return super().stopped() or not (self.folder/ENABLED).is_file()
@@ -114,9 +123,16 @@ class LargeTraining(Search):
             torch.cuda.set_rng_state(saved["cuda"])
         self.pool = SimulationPool(_pool_capacity(self.workers, capacity_check=league_capacity),
                                    capacity_check=league_capacity)
+        self.progress = Progress(self.home, s)
+        self.progress.tick(student, self.inverse, self.template)
         self.save()
         if self.champion.get("design", {}).get("name") == "large":
             self.promote()
+
+    def study_one(self):
+        super().study_one()
+        if self.progress is not None and not self.stopped():
+            self.progress.tick(self.students["large"], self.inverse, self.template)
 
     @torch.no_grad()
     def measure_training(self, student, batch):
@@ -162,6 +178,8 @@ class LargeTraining(Search):
             s["message"] = "Testing against the champion and Nexto while learning continues"
 
     def record(self, changed):
+        if self.progress is not None:
+            self.progress.poll()
         if monotonic()-self.last_save > self.save_interval:
             self.save()
         if changed or monotonic()-self.last_news >= 1.:

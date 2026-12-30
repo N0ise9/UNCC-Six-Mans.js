@@ -446,6 +446,95 @@ async function verify(firstVisit, skills) {
   const auto = byId("autoRefresh");
   const visible = (id) => byId(id).getClientRects().length > 0;
   const scores = () => ["motionScores", "tacticScores"].every((id) => byId(id).querySelector(".meter"));
+  async function learningProgress(architecture) {
+    const view = byId("progressView"), skill = byId("progressSkill"), range = byId("progressRange");
+    const panel = byId("progressPanel"), trend = () => byId("progressTrend").textContent;
+    const row = name => byId("progressRows").querySelector('button[data-skill="' + name + '"]');
+    const valid = () => !/NaN|undefined|Infinity|\bnull\b/.test(panel.innerText);
+    check(visible("progressView") && !visible("progressPanel"), "Learning progress should open separately");
+    view.click();
+    check(view.getAttribute("aria-pressed")==="true" && visible("progressEmpty") && !visible("progressData") && !visible("competitivePanel") &&
+      !visible("matchPanel") && !visible("brainPanel") && valid(), "A driver without benchmarks invented progress");
+    layout();
+    const bench = i => ({ trained:i*100, values:{
+      approaches:42+4*i, defense:[3,5,7,9,10,11,12,13,14,15,11,8][i-1],
+      positioning:0, recovery:8, steer:.25-i*.01, throttle:.14, buttons:.78,
+      jump:.35, boost:.02, forecast500:.18
+    } });
+    const publish = count => {
+      // Use a fresh snapshot so a poll must detect the change without a full page reload.
+      const rows = Array.from({ length:count }, (_,i) => bench(i+1));
+      const {trained, values} = rows.at(-1);
+      const best = Object.fromEntries(Object.entries(values).map(([key,value]) => [key, { trained,value }]));
+      if(count >= 10) best.defense = {trained:1000,value:15};
+      window.competitiveLesson = { ...window.competitiveLesson, architecture:{
+        ...architecture, trained, learner:500000+trained, progress:{version:1,interval:100,games:9,rows,best}
+      } };
+      window.fastRevision++;
+    };
+    publish(1);
+    byId("refresh").click();
+    await until(() => visible("progressData") && !visible("progressEmpty"), "Missing the first fixed benchmark");
+    check(skill.value==="approaches" && range.value==="100" && trend().includes("Waiting") && valid(),
+      "A single snapshot cannot establish a trend");
+    publish(11);
+    byId("refresh").click();
+    await until(() => trend().includes("Improving"), "Repeated fixed approaches did not show an improvement");
+    const chart = byId("progressPlot");
+    check(chart.querySelector("svg")?.getBoundingClientRect().width>0 && chart.querySelectorAll("circle").length===11 &&
+      row("steer") && row("defense") && valid(), "Missing progress chart, controls or driving tests");
+    const last = chart.querySelector('circle[tabindex="0"]');
+    last.focus();
+    last.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft"}));
+    check(byId("progressReadout").textContent.includes("G501,000") &&
+      byId("progressReadout").textContent.includes("82 / 120"), "Arrow key did not inspect the prior generation");
+    change("progressSkill","defense");
+    check(trend().includes("Regressing") && row("defense").lastElementChild.textContent==="15 / 24" &&
+      byId("progressNumbers").textContent.includes("G501,000"), "Missed the latest drop or best result in saves");
+    change("progressRange","500");
+    check(trend().includes("Steady"), "Comparison did not use the same score from 500 replays ago");
+    change("progressRange","1000");
+    check(trend().includes("Improving"), "Missed the longer improvement in saves");
+    change("progressSkill","recovery");
+    check(trend().includes("Possible plateau"), "Five consecutive flat scores should flag a possible plateau");
+    byId("progressGroups").querySelector('button[data-group="Controls"]').click();
+    check(row("steer").getClientRects().length && !row("defense").getClientRects().length,
+      "Skill list should isolate the selected group");
+    row("steer").click();
+    check(skill.value==="steer" && trend().includes("Improving"), "Lower steering error should be better");
+    layout();
+    if (window.parent !== window) {
+      for (const width of [2560,1024,760,360]) {
+        window.parent.postMessage({width},"*");
+        await until(() => innerWidth===width,"Unable to resize progress view");
+        layout();
+        const graph = byId("progressPlot").querySelector("svg").getBoundingClientRect();
+        check(graph.width>0 && graph.right<=innerWidth+1 && skill.value==="steer" && range.value==="1000",
+          "Learning chart clipped or filters lost after resizing to "+width);
+      }
+    }
+    byId("competitiveView").click();
+    check(visible("leagueSearch") && !visible("progressPanel"), "Learning progress leaked into the live report");
+    view.click();
+    check(skill.value==="steer" && range.value==="1000" && visible("progressData"), "Tab switch lost the comparison");
+    check(!auto.checked, "Learning progress changed the refresh preference");
+    auto.click();
+    skill.focus();
+    const y = scrollY, polls = window.polls;
+    publish(12);
+    await until(() => window.polls>polls && panel.innerText.includes("501,200"), "No live benchmark refresh");
+    check(visible("progressData") && skill.value==="steer" && row("steer").getClientRects().length && range.value==="1000" &&
+      document.activeElement===skill && scrollY===y && valid(), "A poll moved the reader or reset the selected skill");
+    auto.click();
+    publish(12);
+    delete window.competitiveLesson.architecture.progress.rows[1].values.steer;
+    byId("refresh").click();
+    await until(() => trend().includes("Waiting"), "An absent 1,000-replay baseline borrowed an unrelated sample");
+    check(valid() && skill.value==="steer" && range.value==="1000" &&
+      chart.querySelector("path").getAttribute("d").split("M").length===3, "Chart joined across an unmeasured checkpoint");
+    layout();
+    byId("competitiveView").click();
+  }
   async function academyDashboard() {
     if (!visible("practice")) document.querySelector('a[href="#practice"]').click();
     await until(() => visible("practice") && !auto.checked, "Lost refresh preference on academy switch");
@@ -2070,7 +2159,7 @@ async function verify(firstVisit, skills) {
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>visible("leagueSearch")&&!visible("leagueTraining"),"Network comparison missing");
-      check(!visible("leagueExams")&&!visible("leagueBenchmarks")&&
+      check(!visible("leagueExams")&&!visible("leagueBenchmarks")&&!visible("progressView")&&
         byId("competitiveState").textContent==="Training designs"&&
         byId("leagueSearchMetrics").textContent.includes("5 / 6")&&
         byId("leagueSearchMetrics").textContent.includes("LAN champion293")&&
@@ -2160,6 +2249,7 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Planning confused attempts, held-out timing, simulation outcomes or opponent results");
       layout();
+      await learningProgress(architecture);
       delete window.competitiveLesson.architecture;
     }
     Object.assign(study,{replayPct:75,validation:45});

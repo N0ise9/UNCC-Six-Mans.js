@@ -150,6 +150,34 @@ test("large network keeps mirrored games apart from confirmation while GPU pract
   assert.equal(project(), undefined);
 });
 
+test("learning history projects only bounded aggregate scores and exact generations", () => {
+  const design = {name:"large", active:true, params:100, updates:22, examples:5401, simSteps:320};
+  const progress = {version:1, interval:100, games:9, keys:["private"], pending:310, next:410,
+    rows:[{trained:210, values:{defense:5, jump:.25, boostPrecision:.7, source:"private", steer:.18,
+      handbrakeRecall:.03, recovery:0, forecast100:.2, forecast250:2, positioning:25, roll:-1}},
+      {trained:310, values:{buttons:.8, approaches:120, steer:.16, private:45}}],
+    best:{defense:{trained:210,value:5, id:"private"}, steer:{trained:310,value:.16},
+      recovery:{trained:400,value:13}, jump:{trained:310,value:9}, path:"private"}};
+  const architecture = {version:1, large:true, stage:"practice", cycle:1, rung:1, rungs:1, trained:316,
+    validation:20, index:336, total:500, skipped:0, waves:5, target:512, champion:18, games:0, planned:0,
+    offset:300, designs:[design], progress};
+  const snapshot = () => competitiveSnapshot({...leagueReport(), architecture}).metrics.architecture;
+  const read = snapshot().progress;
+  assert.deepEqual(read.rows[0].values, {defense:5, jump:.25, boostPrecision:.7, steer:.18,
+    handbrakeRecall:.03, recovery:0, forecast100:.2});
+  assert.deepEqual(read.best, {defense:{trained:210,value:5}, steer:{trained:310,value:.16}});
+  assert.equal(read.pending, 310);
+  assert.equal(read.next, 410);
+  assert.equal(JSON.stringify(read).includes("private"), false);
+  for (const bad of [210, 207, 317]) {
+    progress.rows[1].trained = bad;
+    assert.equal(snapshot().progress, undefined);
+    assert.equal(snapshot().learner, 616);
+  }
+  progress.rows = Array(161).fill(progress.rows[0]);
+  assert.equal(snapshot().progress, undefined);
+});
+
 test("planning separates held-out starts and forecast errors from simulation outcomes", () => {
   const event = { presses:12, matched:5, predicted:8, late:3 };
   const planning = { version:1, mix:[35,35,20,10], focus:"air", replay:21, regulation:7,
