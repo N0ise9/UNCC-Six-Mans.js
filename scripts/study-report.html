@@ -1406,7 +1406,7 @@ header>.right{max-width:490px}
               <p>Replay examples cover individual players. The decision count measures active cars in the simulator.</p>
               <div id="leagueLargeSimulation" hidden>
                 <h3>GPU self-play</h3>
-                <p>Each training replay adds one simulation batch. Three in four batches aim to advance five-minute matches by 6.4 seconds. The others start from replay positions when available.</p>
+                <p id="leagueLargeSchedule"></p>
                 <div class="leagueTable" id="leagueLargeBatches" tabindex="0" role="region" aria-label="Self-play batches by mode and starting point"></div>
                 <p id="leagueLargeOutcomes"></p>
                 <p id="leagueLargeUpdates"></p>
@@ -5641,7 +5641,7 @@ header>.right{max-width:490px}
       const schedule=testing?'New clips pause during full-game tests.':
         !practicing&&large?'Resume large network training for new clips.':
         !practicing?'Resume the network comparison for new clips.':
-        large?'Each training replay adds GPU self-play. Clips show up to 6.4 seconds from ongoing five-minute matches or replay positions. Each clip finishes before the next one plays.':
+        large?'Clips show up to 6.4 seconds from ongoing five-minute matches or replay positions. Each clip finishes before the next one plays.':
         'About every 24 training replays, Norm practices for up to four seconds in the GPU simulator. Each clip finishes before the next one plays.';
       return {state,help:shown+schedule};
     }
@@ -7027,6 +7027,10 @@ header>.right{max-width:490px}
   };
   function largePractice(s){
     const stats=s.simStats??{};
+    $('leagueLargeSchedule').textContent=s.regulationSeats?
+      'Each batch advances '+fmt(s.regulationSeats)+' cars together for 6.4 seconds of regulation play. Every fourth replay supplies separate practice positions when possible. '+
+      fmt(s.pendingRegulation)+' of '+fmt(s.regulationSeats/192)+' replays collected for the next regulation batch.':
+      'Each training replay adds one simulation batch. Three in four batches aim to advance five-minute matches by 6.4 seconds. The others start from replay positions when available.';
     $('leagueLargeModel').textContent='Norm uses '+fmt(s.history)+' previous motion samples and the current field. '+
       'During replay training he predicts controls 0.1, 0.25, 0.5 and 1 second ahead, plus the movement of the ball and other cars at 0.5 and 1 second.';
     $('leagueLargeBatches').replaceChildren(leagueGrid('Simulation batches by mode and starting point',

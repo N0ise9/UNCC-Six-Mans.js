@@ -20,6 +20,16 @@ from league_senses import DeviceSenses
 SEATS = 192
 TICKS = 96
 HANDOVER = 4
+GROUP = 3
+
+
+def schedule(pending, regulation, handover):
+    """One 192-seat allowance per replay without an actual handover."""
+    if handover:
+        return 0, pending
+    if pending+1 < GROUP:
+        return None, pending+1
+    return 1+regulation%3, 0
 
 
 class Regulation:
@@ -55,11 +65,11 @@ class Regulation:
             self.close()
             raise
 
-    def observe(self):
+    def observe(self, forecast=None):
         f, t = self.f, self.timer
         x = obs.observe(f.cars, f.ball, f.pads, self.previous, scores=f.scores,
                         remaining=t.left/HZ, touched=f.touched, kickoff=t.kickoff,
-                        opening=self.opening, history=self.context)
+                        opening=self.opening, history=self.context, forecast=forecast)
         self.extra.write(x, f.cars, f.ball)
         return x
 
@@ -123,7 +133,9 @@ class Regulation:
         self.history[:, :-1].copy_(h[:, 1:])
         self.history[:, -1].copy_(motion(x.flatten(0, 1)))
         self.history.masked_fill_(clear.flatten()[:, None, None], 0.)
-        self.x.copy_(self.observe())
+        # The reward has already projected the post-reset fields at the
+        # driver's exact sampling times, including the next kickoff on a goal.
+        self.x.copy_(self.observe(self.reward.attack.forecast))
         refined = refined.flatten()
         return Step(x.flatten(0, 1), mid.flatten(0, 1), h, a, b, first+second*refined,
                     value, earned.flatten(), alive.flatten(), refined, (lost | done[:, None]).flatten())
@@ -178,27 +190,27 @@ class LeaguePractice:
             try:
                 if mode not in self.pool:
                     try:
-                        self.pool[mode] = Regulation(mode, student, seed)
+                        self.pool[mode] = Regulation(mode, student, seed, seats=SEATS*GROUP)
                     except (RuntimeError, NotImplementedError, MemoryError) as exc:
                         warnings.warn(f"Running ordinary GPU self-play after capture failed: {exc}")
-                        self.pool[mode] = Regulation(mode, student, seed, capture=False)
+                        self.pool[mode] = Regulation(mode, student, seed, seats=SEATS*GROUP, capture=False)
                 game = self.pool[mode]
-                cycle = scene//HANDOVER
+                cycle = scene//3
                 trace = DesignTrace(viewer, "large", cycle%game.f.n, cycle%2, mode) if viewer else None
                 return game.play(TICKS, trace)
             finally:
                 self.stream.synchronize()
 
-    def run(self, student, frames, seed, scene, viewer=None):
+    def run(self, student, frames, seed, scene, regulation, pending, viewer=None):
         began = monotonic()
         initial = None
         if scene % HANDOVER == HANDOVER-1:
             initial = starts(frames, 64, seed, student.bias.device)
-        if initial is None:
-            # Cycle regulation evenly, regardless of the downloaded rank mix.
-            # Rotate the fallback as well when no safe replay positions exist.
-            mode = 1+(scene//HANDOVER if scene%HANDOVER == HANDOVER-1 else scene%HANDOVER)%3
-            rows, bootstrap, events = self.regulation(student, mode, seed, scene, viewer)
+        mode, pending = schedule(pending, regulation, initial is not None)
+        if mode is None:
+            return None, {}, 0., pending
+        if mode:
+            rows, bootstrap, events = self.regulation(student, mode, seed, regulation, viewer)
             stats = dict(regulation=1, touches=events[0], goals=events[1]+events[2],
                          finished=events[5], draws=events[6])
         else:
@@ -211,4 +223,4 @@ class LeaguePractice:
             stats = dict(handovers=1)
         samples, optimized, steps = reinforce(student, rows, bootstrap)
         torch.cuda.synchronize()
-        return mode, dict(stats, decisions=samples, optimized=optimized, steps=steps), monotonic()-began
+        return mode, dict(stats, decisions=samples, optimized=optimized, steps=steps), monotonic()-began, pending

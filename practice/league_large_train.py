@@ -12,7 +12,7 @@ from league_design import NAMES
 import league_design_check as check
 from league_inverse import Inverse
 from league_large_lessons import LargeStudent, Reference
-from league_large_play import LeaguePractice
+from league_large_play import LeaguePractice, GROUP, SEATS
 from league_search import CHECKPOINT, Corpus, Search, initial, restore
 
 FILE = "large-training.pt"
@@ -72,6 +72,9 @@ class LargeTraining(Search):
                 (s["stage"] == "assessment") != (self.trial is not None) or
                 (s["stage"] != "practice") != bool(s.get("parallel"))):
             raise ValueError("Inconsistent large-driver checkpoint")
+        s["regulationSeats"] = GROUP*SEATS
+        if not 0 <= s.setdefault("pendingRegulation", 0) < GROUP:
+            raise ValueError("Invalid number of pending regulation windows")
         self.report.update(architecture=s, device=torch.cuda.get_device_name(0))
         self.corpus = Corpus(self.home, s, design["corpus"]["cursor"], saved and saved["corpus"])
         self.inverse = Inverse.restore((saved or design)["inverse"], "cuda")
@@ -88,11 +91,15 @@ class LargeTraining(Search):
     def simulate(self, students, frames):
         s, row = self.s, self.rows["large"]
         viewer = watch(self.home, self.report["parentGeneration"], s["offset"]+s["trained"])
-        mode, report, seconds = self.sim.run(students["large"], frames, 104321+s["trained"],
-                                             s["simulations"], viewer)
+        stats = s["simStats"]
+        mode, report, seconds, s["pendingRegulation"] = self.sim.run(
+            students["large"], frames, 104321+s["trained"], s["trained"]-1,
+            stats["regulation"], s["pendingRegulation"], viewer)
+        if mode is None:
+            s["message"] = "Learning from replays and preparing the next GPU match batch"
+            return
         s["simulations"] += 1
         report[("duel", "doubles", "standard")[mode-1]] = 1
-        stats = s["simStats"]
         for metric, value in report.items():
             stats[metric] = stats.get(metric, 0)+value
         row["simSteps"] += report["decisions"]

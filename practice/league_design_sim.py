@@ -2,6 +2,7 @@
 from math import log, pi
 from time import monotonic
 from typing import NamedTuple
+import warnings
 
 import numpy as np
 import torch
@@ -119,6 +120,43 @@ def learn(student, rollout, bootstrap):
     return len(ids)
 
 
+class _ActionGraph:
+    """One exact-size stochastic forward, shared by main and midpoint calls."""
+
+    def __init__(self, student, observation, history):
+        self.x = torch.zeros_like(observation)
+        self.history = torch.zeros_like(history)
+        self.model, self.bias = student.model, student.bias
+        self.owner = torch.cuda.current_stream(history.device)
+        self.storage = self._addresses()
+        # Capture on the arena stream. Warmup must not advance either the
+        # training generator or the first sampled command of this handover.
+        with torch.random.fork_rng(devices=[history.device]):
+            for _ in range(3):
+                distribution(self.model, self.bias, self.x, self.history)
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph, stream=self.owner):
+                self.output = distribution(self.model, self.bias, self.x, self.history)
+
+    def _addresses(self):
+        return tuple(v.data_ptr() for v in (*self.model.parameters(), *self.model.buffers(), self.bias))
+
+    def compatible(self, student, history):
+        # Ordinary optimizer updates write in place and are visible to the
+        # captured kernels. Replacing the policy or its storage is different.
+        return (self.model is student.model and self.bias is student.bias
+                and self.owner == torch.cuda.current_stream(history.device)
+                and self.history.shape == history.shape and self.history.dtype == history.dtype
+                and self.storage == self._addresses())
+
+    def sample(self, observation, history):
+        self.x.copy_(observation)
+        self.history.copy_(history)
+        self.graph.replay()
+        # The next call reuses the output storage, even on the same tick.
+        return tuple(v.clone() for v in self.output)
+
+
 class _Rollout:
     """A reusable pair of environment steps with a real policy call between them.
 
@@ -129,6 +167,7 @@ class _Rollout:
     def __init__(self, fields):
         f = self.f = fields
         self.graphs = None
+        self.action_graph = None
         self.memory = obs.History(f.cars)
         self.extras = DeviceSenses(f.cars)
         self.score = Reward(f)
@@ -214,6 +253,28 @@ class _Rollout:
             self._second()
         self.graphs = first, second
 
+    def sampler(self, students, history):
+        # Arena graphs may contain spare fields. Never draw random commands
+        # for those fields, or capture a different graph for every tail size.
+        if (not self.graphs or len(students) != 1 or len(history) != self.f.n*self.f.c
+                or not history.is_cuda or self.action_graph is False):
+            return None
+        student, = students.values()
+        if student.model.name != "large" or not student.capture:
+            return None
+        if self.action_graph is not None and not self.action_graph.compatible(student, history):
+            self.action_graph = None
+        if self.action_graph is None:
+            if torch.cuda.mem_get_info(history.device)[0] < 2*2**30:
+                return None
+            try:
+                self.action_graph = _ActionGraph(student, self.x.flatten(0, 1), history)
+            except (RuntimeError, NotImplementedError, MemoryError) as exc:
+                warnings.warn(f"Using eager handover controls after graph capture failed: {exc}")
+                self.action_graph = False
+                return None
+        return self.action_graph
+
     def advance(self, act, history, n, tick, trace):
         if trace is not None:
             trace.before(self.f, self.clock)
@@ -242,7 +303,7 @@ class _Rollout:
                     extra.flatten(0, 1), prob+chance*refined, value, earned, active, refined, end)
 
     def close(self):
-        self.graphs = None
+        self.graphs = self.action_graph = None
         self.f.__exit__(None, None, None)
 
 
@@ -305,8 +366,12 @@ class Practice:
         batch.load(state.repeat(len(groups), 1), clock.repeat(len(groups), 1), seed)
         shape, = {getattr(s.model, "history_shape", (6, 32)) for s in students.values()}
         history = state.new_zeros((n*size*2, *shape))
+        sampler = batch.sampler(students, history)
 
         def act(x):
+            if sampler is not None:
+                a, p, v = sampler.sample(x.flatten(0, 1), history)
+                return a.view(n, size*2, 8), p, v
             output = [distribution(s.model, s.bias, x.flatten(0, 1)[groups[name]], history[groups[name]])
                       for name, s in students.items()]
             a, p, v = (torch.cat(values) for values in zip(*output, strict=True))

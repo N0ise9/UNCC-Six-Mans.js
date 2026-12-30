@@ -422,6 +422,11 @@ function architectureSearch(row) {
     if (count(row.candidate)) output.candidate = row.candidate;
     if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;
     if (count(row.history) && row.history > 0) output.history = row.history;
+    if (count(row.regulationSeats) && row.regulationSeats && row.regulationSeats % 192 === 0 &&
+        count(row.pendingRegulation) && row.pendingRegulation < row.regulationSeats / 192) {
+      output.regulationSeats = row.regulationSeats;
+      output.pendingRegulation = row.pendingRegulation;
+    }
     if (record(row.simStats)) {
       const stats = {};
       for (const key of ["decisions", "optimized", "steps", "regulation", "handovers", "finished",

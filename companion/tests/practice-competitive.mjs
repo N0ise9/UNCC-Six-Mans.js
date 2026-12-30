@@ -106,10 +106,16 @@ test("large network keeps mirrored games apart from confirmation while GPU pract
   const architecture = { version:1, large:true, stage:"assessment", cycle:1, rung:1, rungs:1, trained:8,
     validation:1, index:9, total:109, skipped:0, waves:2, target:1024, champion:18, games:2, planned:12,
     parallel:true, comparison, designs:[design], incumbent:"large", simulations:8, candidate:106, offset:100,
-    actorParams:4669045, history:32, simStats:{ ...simStats, path:"private" } };
+    actorParams:4669045, history:32, regulationSeats:576, pendingRegulation:2,
+    simStats:{ ...simStats, path:"private" } };
   const project = () => competitiveSnapshot({ ...leagueReport(), architecture }).metrics.architecture;
   const report = project();
   assert.equal(report.large, true);
+  assert.equal(report.regulationSeats, 576);
+  assert.equal(report.pendingRegulation, 2);
+  architecture.pendingRegulation = 3;
+  assert.equal(project().pendingRegulation, undefined);
+  assert.equal(project().regulationSeats, undefined);
   assert.equal(report.parallel, true);
   assert.equal(report.history, 32);
   assert.equal(report.candidate, 106);

@@ -10,12 +10,53 @@ import torch
 from gpu_fields import LIBRARY
 from gpu_match import SECONDS, HZ
 from league_large_lessons import LargeStudent
-from league_large_play import Regulation
+from league_large_play import Regulation, GROUP, HANDOVER, SEATS, schedule
+from league_rewards import KEYS
+from neural_league_design_sim_fast_test import scenes
 import league_large_train as training
 
 
 @skipUnless(torch.cuda.is_available() and LIBRARY.is_file(), "Native CUDA physics required")
 class LongGames(TestCase):
+    @torch.no_grad()
+    def test_regulation_and_overtime_goals_pay_once_on_both_teams(self):
+        torch.manual_seed(817)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            game = Regulation(2, LargeStudent("cuda"), 817, seats=16)
+            self.addCleanup(game.close)
+            state, _ = scenes(2, 4, 46)
+            state[:, :9] = state[0, :9].clone()
+            state[1::2, 1:6:3].neg_()
+            game.f.load_device(state, 817)
+            game.timer.kickoff.zero_()
+            game.timer.overtime[2:] = True
+            game.timer.last_ball.copy_(game.f.ball)
+            game.x.copy_(game.observe())
+            credits, rewards, pickups = [], [], []
+            for _ in range(6):
+                game.graph.replay()
+                rewards.append(game.output.earned.view(4, 4).clone())
+                credits.append(game.reward.credits.clone())
+                pickups.append(game.events[..., 3].clone())
+            ledger = torch.stack(credits)
+            torch.testing.assert_close(torch.stack(rewards), ledger.sum(-1))
+            expected = state.new_tensor([[6., -5.], [-5., 6.], [8., -7.], [-7., 8.]])
+            shared = ledger[..., 0]
+            torch.testing.assert_close(shared.sum(0), expected.repeat_interleave(2, 1))
+            self.assertTrue((shared.count_nonzero(0) == 1).all())
+            # Some seats drive over pads at midfield while the ball rolls in.
+            # Only a verified pickup can earn a positive individual reward.
+            self.assertEqual(game.totals[0].item(), 0)
+            personal = ledger.clone()
+            pickup = personal[..., KEYS.index("pickup")]
+            safe = expected.repeat_interleave(2, 1) > 0
+            torch.testing.assert_close(pickup, .00005*torch.stack(pickups)*safe)
+            pickup.zero_()
+            self.assertFalse((personal[..., 1:] > 0.).any())
+            stream.synchronize()
+
     @torch.no_grad()
     def test_graph_replay_preserves_clock_credit_history_and_matches_real_steps(self):
         torch.manual_seed(203)
@@ -58,6 +99,21 @@ class LongGames(TestCase):
 
 
 class Review(TestCase):
+    def test_equal_regulation_budget_even_at_resume_or_missing_handover(self):
+        for missing in (set(), {3, 7, 35}, set(range(40))):
+            pending, batches, handovers = 0, 0, 0
+            for i in range(40):
+                mode, pending = schedule(pending, batches,
+                                         (i+1)%HANDOVER == 0 and i not in missing)
+                if mode == 0:
+                    handovers += 1
+                elif mode is not None:
+                    self.assertEqual(mode, 1+batches%3)
+                    batches += 1
+                self.assertLess(pending, GROUP)
+                self.assertEqual((batches*GROUP + pending)*SEATS, (i+1-handovers)*192)
+            self.assertEqual(handovers, 10-len(set(range(3,40,4)) & missing))
+
     def setUp(self):
         home = Path(self.enterContext(TemporaryDirectory()))
         t = self.t = training.LargeTraining(home, 1)
