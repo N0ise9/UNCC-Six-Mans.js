@@ -1618,22 +1618,35 @@ async function verify(firstVisit, skills) {
     check(byId("leagueBreakdown").children.length===1&&byId("leagueBreakdown").textContent.includes("3v3")&&
       byId("leagueBreakdown").textContent.includes("32–52"),"League filter lost touch results");
     check(!visible("leagueSignals")&&!visible("leagueRules")&&!visible("leagueLearning"), "Old snapshots invented adaptive practice data");
-    check(!visible("leagueStrength")&&!visible("leagueSparring")&&!visible("leaguePromotionRules"),
+    check(!visible("leagueStrength")&&!visible("leagueSparring")&&!visible("leaguePromotionRules")&&!visible("leagueMemory"),
       "Legacy results invented strength or confirmation details");
     const point=(update,champion,wins)=>{
       const score=n=>({games:8*n,wins:wins*n,draws:2*n,losses:(6-wins)*n,goalsFor:9*n,goalsAgainst:8*n});
       return {candidateUpdate:update,championUpdate:champion,promote:update===11,
         headToHead:score(3),modes:{1:score(1),2:score(1),3:score(1)}};
     };
+    const inspected=point(21,11,2);
+    inspected.modes[1].goalsFor=7;
+    inspected.modes[3].goalsFor=11;
     Object.assign(window.competitiveLesson,{championUpdate:11,historyUpdate:21,
       drivingSince:21,driveTrials:1617,steeringSince:33,routeExamples:35,routeTests:235,turnExamples:1024,
       fundamentals:[11,21,33].map(update=>({update,
-        left:{hits:4,total:60},right:{hits:25,total:60},recovery:{hits:1,total:18},
+        left:{hits:update===11?12:4,total:60},right:{hits:25,total:60},recovery:{hits:1,total:18},
         positioning:{hits:12,total:24},defense:{hits:5,total:24}})),
-      strengthHistory:[point(11,0,6),point(21,11,2),point(33,11,4)],sparring:{
+      strengthHistory:[point(11,0,6),inspected,point(33,11,4)],sparring:{
         recent:8,retained:2,distinct:9,selected:"specialist",capacity:6,updates:[21,33]},
       skillRecords:{1:{control:{update:10,value:62.8,games:8}},2:{},3:{
         defense:{update:21,value:5.25,games:8},kickoffs:{update:33,value:50,games:8}}},
+      practiceProfiles:{
+        1:{waves:5,firstUpdate:41,lastUpdate:54,previousWaves:0,previousFirstUpdate:null,previousLastUpdate:null,
+          skills:{challenge:{hits:1,attempts:1,previousHits:0,previousAttempts:0}}},
+        3:{waves:64,firstUpdate:41,lastUpdate:64,previousWaves:64,previousFirstUpdate:11,previousLastUpdate:40,
+          skills:{defense:{hits:21,attempts:30,previousHits:15,previousAttempts:30},
+            kickoff:{hits:0,attempts:0,previousHits:1,previousAttempts:2},
+            aerial:{hits:29,attempts:29,previousHits:15,previousAttempts:31}}}},
+      playMemory:{since:12,modes:{3:{
+        shot:{kept:2,fromUpdate:35,offers:101,uses:24,successes:9,failures:6,retired:1},
+        save:{kept:0,fromUpdate:null,offers:15,uses:5,successes:0,failures:5,retired:1}}}},
       lastExam:{...prior,activeSeconds:204.5},examHistory:[{...prior,activeSeconds:204.5}],
       exam:{...exam,phase:"confirmation",total:144,completed:89,championUpdate:11,activeSeconds:391.9,
         initial:point(52,11,4),headToHead:{...vs,games:30,wins:18,draws:6,losses:6,goalsFor:39,goalsAgainst:24},
@@ -1678,6 +1691,34 @@ async function verify(firstVisit, skills) {
       byId("leagueDriveTable").textContent.includes("(5/24)")&&
       byId("leagueLearning").textContent.includes("Driving trials"),"Missing mirrored driving results");
     byId("leagueSkillRecords").open=true;
+    byId("leagueMemory").open=true;
+    const matchResult=byId("leagueGenerationResult"),driveChecks=byId("leagueGenerationChecks");
+    check(visible("leagueGeneration")&&matchResult.textContent.includes("Update 33 vs champion 11"),
+      "Inspector failed to default to the latest completed check");
+    change("leagueGenerationSelect","11");
+    check(matchResult.textContent.includes("Update 11 vs champion 0")&&matchResult.textContent.includes("Promoted")&&
+      byId("leagueGenerationNote").textContent.includes("No checks on file for champion 0")&&
+      driveChecks.querySelectorAll("tbody tr").length===1,"Inspector assumed an absent champion baseline");
+    change("leagueGenerationSelect","21");
+    check(matchResult.textContent.includes("Update 21 vs champion 11 · First round 3v3 · 2–2–4 W–D–L · Goals 11–8")&&
+      matchResult.textContent.includes("Champion retained")&&byId("leagueGenerationNote").textContent.includes("Separate driving checks")&&
+      driveChecks.textContent.includes("Update 214 / 56")&&driveChecks.textContent.includes("Champion 1112 / 48"),
+      "Inspector mixed first-round results with the wrong generation, mode or driving check");
+    const profile=byId("leagueProfileTable"),plays=byId("leaguePlayTable");
+    check(visible("leaguePlayMemory")&&!visible("leagueMemoryMode")&&
+      byId("leagueMemorySummary").textContent.includes("3v3 · 2 examples kept")&&
+      byId("leaguePlayWindow").textContent.includes("Since update 12")&&
+      byId("leaguePlayMemory").textContent.includes("a missed challenge or an own goal")&&
+      byId("leaguePlayMemory").textContent.includes("three failures without a success in between")&&
+      plays.textContent.includes("ShotUpdate 35")&&!plays.textContent.includes("SaveUpdate")&&
+      Array.from(plays.querySelectorAll("tr:last-child td"),cell=>cell.textContent).join(",")==="2,101,24,9,6,9,1",
+      "Play memory omitted retired plays, counted unclear uses as failures or showed the wrong source");
+    check(byId("leagueProfileTitle").textContent.includes("3v3 practice vs champion 11")&&
+      byId("leagueProfileWindow").textContent.includes("updates 41–64. Earlier 64 · updates 11–40")&&
+      profile.textContent.includes("+20 pp")&&profile.textContent.includes("21 / 30")&&profile.textContent.includes("9 other")&&
+      profile.textContent.includes("Few samples")&&!/NaN|100%/.test(profile.textContent)&&
+      Array.from(profile.querySelectorAll("tbody td:last-child"),cell=>cell.textContent).join(",")==="+20 pp,—,—",
+      "Champion practice compared sparse or empty windows");
     check(byId("leagueSkillSummary").textContent.includes("2 / 6")&&
       byId("leagueSkillTable").textContent.includes("5.25Update 21")&&
       byId("leagueSkillTable").textContent.includes("50%Update 33")&&
@@ -1712,12 +1753,18 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(()=>byId("leagueSampleStatus").textContent.includes("completed"), "Completed interval did not replace the partial one");
-    check(byId("leagueDefinitionsPanel").open,"Automatic refresh hid practice metric definitions");
+    check(byId("leagueDefinitionsPanel").open&&byId("leagueMemory").open,"Automatic refresh hid practice details");
     check(byId("leagueLedger").open&&byId("leagueBaseline").value==="0",
       "Automatic refresh reset the historical champion comparison");
     change("leagueBaseline","");
     byId("leagueLedger").open=false;
     byId("leagueModes").children[0].click();
+    check(visible("leagueMemoryMode")&&byId("leagueMemoryMode").value==="1"&&!visible("leaguePlayMemory")&&
+      byId("leagueGenerationSelect").value==="21"&&matchResult.textContent.includes("First round 1v1 · 2–2–4 W–D–L · Goals 7–8")&&
+      byId("leagueProfileWindow").textContent.includes("5 / 64 batches")&&!profile.textContent.includes("Earlier"),
+      "Partial practice invented earlier results or inherited another mode’s plays");
+    change("leagueMemoryMode","3");
+    check(visible("leaguePlayMemory")&&profile.textContent.includes("+20 pp"),"Play memory selector ignored");
     check(byId("leagueSkillRecords").open&&byId("leagueSkillSummary").textContent.includes("3 / 18")&&
       byId("leagueSkillTable").textContent.includes("62.8%Update 10")&&
       byId("leagueSkillTable").querySelectorAll("tbody td").length===18,
@@ -1731,15 +1778,23 @@ async function verify(firstVisit, skills) {
       details.children[2].textContent.includes("32.5% → 35%"),"Field target or review progress lost in summary");
     layout();
     byId("leagueModes").children[1].click();
+    check(!visible("leagueMemoryMode")&&!visible("leaguePlayMemory")&&visible("leaguePracticeProfile")&&
+      byId("leagueProfileTitle").textContent.includes("1v1"),"Memory selector overrode the selected league mode");
     check(byId("leagueSignalTitle").textContent.includes("1v1")&&!byId("leagueChanges")&&
       details.textContent.includes("Gathering evidence."),"Stale changes from the previous mode");
     byId("leagueModes").children[3].click();
     byId("leagueDefinitionsPanel").open=false;
+    window.competitiveLesson.strengthHistory.push(point(45,11,1));
     Object.assign(window.competitiveLesson,{updates:160,outcomeSince:47});
     window.fastRevision++;
     byId("refresh").click();
     await until(()=>learning.textContent.includes("Steering warmup · 127 / 128 updates"),
       "Steering warmup ended too early");
+    check(byId("leagueGenerationSelect").value==="21","A new result reset the chosen generation");
+    change("leagueGenerationSelect","45");
+    check(!visible("leagueGenerationChecks")&&!driveChecks.textContent&&
+      byId("leagueGenerationNote").textContent.includes("No separate driving checks on file for update 45"),
+      "Inspector reused driving results from the previous selection");
     check(learning.textContent.includes("Since update 47")&&!learning.textContent.includes("Champion penaltyOff")&&
       !learning.textContent.includes("Bonuses awarded")&&!learning.textContent.includes("Learning rate"),
       "Warmup lost its reward start or champion penalty");

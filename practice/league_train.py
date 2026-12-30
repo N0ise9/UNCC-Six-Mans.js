@@ -16,6 +16,7 @@ import league_exploration
 from league_schedule import Schedule
 from league_pool import Pool
 from league_records import Records
+from league_profiles import Profiles
 from policy import HOME, save_snapshot
 from run import academy_complete, exclusive
 
@@ -153,11 +154,16 @@ class Training:
         self.pick_history(0)
         self.prepare_controls()
 
-    def prepare_controls(self, jumps=None):
+    def prepare_controls(self, jumps=None, play_memory=None, profiles=None):
         """Upgrade only the mutable learner. Every snapshot owns its cadence."""
         import torch
         from league_jumps import JumpPractice
+        from league_play_memory import PlayMemory
         r = self.report
+        self.play_memory = PlayMemory(r["updates"], play_memory)
+        self.profiles = Profiles(profiles)
+        r["playMemory"] = self.play_memory.report()
+        r["practiceProfiles"] = self.profiles.report()
         self.jumps = JumpPractice(self.model.bias.device, jumps)
         r.setdefault("jumpPracticeSince", r["updates"])
         r["jumpPractice"] = self.jumps.report()
@@ -233,7 +239,7 @@ class Training:
                     not r["championUpdate"] < result["candidateUpdate"] <= r["updates"]):
                 raise ValueError("League assessment belongs to a different update")
             driver(self.test["candidate"])
-        self.prepare_controls(saved.get("jumps"))
+        self.prepare_controls(saved.get("jumps"), saved.get("playMemory"), saved.get("practiceProfiles"))
 
     def open(self):
         import torch
@@ -273,7 +279,8 @@ class Training:
                  sessions=r["sessions"]+1, fieldSecondsPerSecond=0.)
         moments = self.model.optimizer.state_dict() if r["updates"] else None
         self.gpu = League(self.model, self.champion, self.opponent, moments,
-                          fields=fields, window=WINDOW, seed=randbits(31), jump_practice=self.jumps)
+                          fields=fields, window=WINDOW, seed=randbits(31), jump_practice=self.jumps,
+                          play_memory=self.play_memory)
         self.gpu.viewer = lambda update: watch(self.home, r["parentGeneration"], update)
         self.gpu.steering_since = r["steeringSince"]
         self.gpu.mixes = self.schedule.targets()
@@ -307,7 +314,8 @@ class Training:
                              foundation=self.foundation, champion=self.champion, history=self.history,
                              index=self.index, test=self.test, schedule=self.schedule.rows,
                              sparring=self.sparring.state(), records=self.records.state(),
-                             jumps=self.jumps.state()))
+                             jumps=self.jumps.state(), playMemory=self.play_memory.state(),
+                             practiceProfiles=self.profiles.state()))
         self.export(self.folder / "candidate.pt", freeze(self.model, self.report["updates"]))
 
     def finish_exam(self, result):
@@ -328,6 +336,8 @@ class Training:
             self.history.append(self.champion)
             self.champion = tested
             r["championUpdate"] = tested["update"]
+            self.profiles = Profiles()
+            r["practiceProfiles"] = self.profiles.report()
             r["promotions"] += 1
             league_exploration.initialize(r, reset=True)
         else:
@@ -398,8 +408,13 @@ class Training:
         self.gpu.actor.anchor_weight = r["anchorWeight"]
         for group in self.gpu.actor.optimizer.param_groups:
             group["lr"] = r["learningRate"]
-        result = self.gpu.train(self.model, mode, r["updates"])
+        played = r["updates"]
+        result = self.gpu.train(self.model, mode, played)
         record(r, result)
+        if result.get("profileReady", result.get("championReady", True)):
+            self.profiles.observe(mode, played, result["measures"]["champion"])
+        r["practiceProfiles"] = self.profiles.report()
+        r["playMemory"] = self.play_memory.report()
         r["fineDecisions"] += result.get("fineDecisions", 0)
         r["driveTrials"] += result.get("driveTrials", 0)
         for key, amounts in result.get("rewardTotals", {}).items():

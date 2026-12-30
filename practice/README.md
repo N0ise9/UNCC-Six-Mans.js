@@ -65,7 +65,19 @@ The learner can correct direct inputs every four physics ticks, up to 30 times p
 
 The driver tracks ball motion and spin changes, nearby cars' orientations and closest-approach estimates, and short and long trends in pressure and field position. The trends use two-second and thirty-second half-lives and clear on restarts. These inputs reuse empty previous-skill slots in the autonomous model. The upgrade starts their learned influence at zero and preserves it on future resumes. An older frozen driver continues to see its original observations.
 
-Up to 128 short movement sequences can inform future decisions. The trainer checks the outcome of shots, saves, aerial touches, challenges and recoveries before offering them again. It skips control changes that cannot be represented reliably at the movement library's original cadence. The learner can reject a proposal or modify its controls. These are examples of useful movements, not proofs of skill mastery.
+The rolling library holds 128 short movement sequences. The trainer checks the outcome of shots, saves, aerial touches, challenges and recoveries before offering them again. It skips control changes that cannot be represented reliably at the movement library's original cadence. The learner can reject a proposal or modify its controls.
+
+### What Norm remembers
+
+In **Match training → Practice results**, select a team size and expand **What Norm remembers**. The practice checkpoint keeps up to three distinct examples per skill in each mode. The skills are saves, shots that scored, aerial touches, challenges, recoveries, passes in team games, close control and attacking pressure. A play keeps the update number of the driver that made it, even if that driver never becomes champion. Older checkpoints begin collecting examples on their first run with this feature.
+
+Use **Inspect a generation** to compare a candidate with the champion it faced. The match record covers the first eight head-to-head games in the selected mode. The final promotion decision can include additional games. Fixed driving checks show hits and misses across the same scenarios regardless of mode. A score can remain available after the original driver and its inputs have expired.
+
+The trainer verifies eight consecutive direct decisions and their consequences. For example, a pass requires a teammate to receive the ball and personal pass credit to reach the original player. A goal after somebody else's touch cannot certify a shot. The archive stores only the starting situation, controls, source update and evidence for ranking and retirement. It never uses exam footage or labels.
+
+During GPU practice, similar situations can trigger a suggestion through the existing movement selector. Only new match outcomes contribute to learning. A hit can finish a sequence early after at least four consecutive commands if the same car produces the required result. Reusing an example cannot create another record. Repeating a result protects that example. When all three have repeated successfully, a new record in a distinct situation can compete for the weakest slot. Three confirmed personal failures without an intervening success retire that example. Declined, interrupted and unresolved attempts provide no success or failure evidence. The extra examples stay in practice. Frozen opponents, champion checks and LAN use their own exported libraries.
+
+Skill trends compare the latest 64 practice batches against the same champion with the previous 64 for that mode. Each rate needs at least 30 opportunities in both periods for a comparison. A new champion clears these windows and keeps the saved plays. Practice trends help diagnose weaknesses. Promotion still depends on independent games.
 
 ### Adaptive practice
 

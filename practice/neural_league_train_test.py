@@ -544,3 +544,38 @@ class Checkpoints(TestCase):
         self.assertEqual(v.report["historyUpdate"], u.report["historyUpdate"])
         torch.testing.assert_close(v.records.snapshots[0]["model"]["0.weight"],
                                    t.test["candidate"]["model"]["0.weight"])
+
+    def test_practice_memory_persists_and_champion_windows_reset_independently(self):
+        from neural_league_play_memory_test import play, run
+        t = self.trainer
+        t.advance()
+        t.checkpoint()
+        old = league.load(t.path)
+        for name in ("practiceProfiles", "playMemory"):
+            del old[name], old["report"][name]
+        torch.save(old, t.path)
+        t.resume("cpu", ACADEMY)
+        self.attach(t)
+        self.assertEqual(t.report["playMemory"]["since"], 1)
+        run(t.play_memory, play(), 1)
+        for ready in (False, True):
+            mode = 1 + t.report["waves"] % 3
+            result = wave(mode)
+            result["profileReady"] = ready
+            result["measures"]["champion"].update(ticks=100, shots=5, conversions=2)
+            with patch.object(t.gpu, "train", return_value=result):
+                t.advance()
+            data = t.report["practiceProfiles"][str(mode)]
+            self.assertEqual(data["waves"], int(ready))
+            self.assertEqual(data["skills"]["finishing"]["hits"], 2*int(ready))
+        t.checkpoint()
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.assertEqual(u.report["practiceProfiles"], t.report["practiceProfiles"])
+        self.assertEqual(u.report["playMemory"], t.report["playMemory"])
+        self.assertEqual(u.report["playMemory"]["modes"]["2"]["shot"]["fromUpdate"], 1)
+        self.assessment(False)
+        self.assertEqual(t.report["practiceProfiles"]["3"]["waves"], 1)
+        self.assessment(True)
+        self.assertEqual(t.report["practiceProfiles"]["3"]["waves"], 0)
+        self.assertEqual(t.report["playMemory"], u.report["playMemory"])

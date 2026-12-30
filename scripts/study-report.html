@@ -738,6 +738,13 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueFundamentals td{white-space:nowrap}
 #leagueSkillTable small{display:block;white-space:nowrap}
 #leagueSkillTable td{min-width:82px}
+#leagueMemory .leagueSplit{margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,465px),1fr))}
+#leagueMemory select{min-height:30px;padding:4px 8px;font-size:13px}
+#leagueMemory :is(td,th){white-space:nowrap}
+#leagueMemory :is(td,th) small{display:block;font-size:12px}
+#leagueMemory th:first-child{position:sticky;left:0;background:var(--panel)}
+#leagueGeneration{margin-top:12px}
+#leagueGeneration label{font-size:14px;font-weight:600}
 #leaguePracticeNotes{margin:12px 0 0}
 .leagueMix{display:flex;height:6px;gap:2px;border-radius:4px;overflow:hidden;margin:12px 0 6px}
 .leagueMix i,.leagueName:before{background:var(--rival)}
@@ -1269,6 +1276,38 @@ footer{margin:20px 3px;max-width:1030px}
           <div id="leagueBreakdown"></div>
           <p id="leaguePracticeNotes"></p>
           <p id="leagueSparring" hidden></p>
+          <details id="leagueMemory" hidden>
+            <summary id="leagueMemorySummary">What Norm remembers</summary>
+            <div class="row">
+              <p id="leagueMemoryGuide"></p>
+              <select id="leagueMemoryMode" aria-label="Show play memory for one mode">
+                <option value="1">1v1</option><option value="2">2v2</option><option value="3">3v3</option>
+              </select>
+            </div>
+            <div id="leagueGeneration" hidden>
+              <div class="row">
+                <label for="leagueGenerationSelect">Inspect a generation</label>
+                <select id="leagueGenerationSelect"></select>
+              </div>
+              <p id="leagueGenerationResult"></p>
+              <small id="leagueGenerationNote"></small>
+              <div class="leagueTable" id="leagueGenerationChecks"></div>
+            </div>
+            <div class="leagueSplit">
+              <div id="leaguePlayMemory">
+                <h3>Plays kept for practice</h3>
+                <p id="leaguePlayWindow"></p>
+                <div id="leaguePlayTable" class="leagueTable"></div>
+                <p class="leagueNote">Norm keeps up to three examples per skill. The update identifies the strongest example still held. Used counts plays Norm chose to start. Worked requires finishing the move and confirming the outcome. Failed means a missed challenge or an own goal. Norm retires an example after three failures without a success in between. Totals include retired plays.</p>
+              </div>
+              <div id="leaguePracticeProfile">
+                <h3 id="leagueProfileTitle">Practice against the champion</h3>
+                <p id="leagueProfileWindow"></p>
+                <div id="leagueProfileTable" class="leagueTable"></div>
+                <p class="leagueNote">Counts show successes / opportunities. Other outcomes include ties and threats that missed. Boost counts ticks with a speed gain of at least 30 units per second. Changes in percentage points require 30 opportunities in each window. Practice alone can’t show whether a remembered play caused a change.</p>
+              </div>
+            </div>
+          </details>
           <details id="leagueRules" hidden>
             <summary>How Norm adjusts practice</summary>
             <p>Each mode collects three intervals with the same mix and champion. An interval closes at a champion check once every opponent has enough practice games and at least five simulated minutes per field. Only practice results guide the mix.</p>
@@ -5948,6 +5987,116 @@ footer{margin:20px 3px;max-width:1030px}
     target.replaceChildren(leagueGrid('Skill records against Nexto',['Skill',...keys.map(format)],rows));
     target.scrollLeft=scroll;
   }
+  function memoryTable(id,caption,columns,rows){
+    const target=$(id),scroll=target.scrollLeft;
+    target.replaceChildren(leagueGrid(caption,columns,rows));
+    target.scrollLeft=scroll;
+  }
+  function leagueProfile(size,champion,p){
+    const title=format(size)+' practice vs champion '+fmt(champion);
+    $('leagueProfileTitle').textContent=title;
+    const range=(first,last)=>first===last?'update '+fmt(first):'updates '+fmt(first)+'–'+fmt(last);
+    $('leagueProfileWindow').textContent='Latest '+fmt(p.waves)+' / 64 batches · '+range(p.firstUpdate,p.lastUpdate)+
+      (p.previousWaves?'. Earlier 64 · '+range(p.previousFirstUpdate,p.previousLastUpdate)+'.':
+        '. Comparison starts after 128 batches against the same champion.');
+    const labels={defense:'Threats stopped by touch',finishing:'Shots converted',challenge:'Challenges won',
+      kickoff:'Kickoffs won',aerial:'Aerials with contact',recovery:'Quick recoveries',boost:'Boost with speed gain'};
+    const result=(n,total)=>{
+      if(!total)return '—';
+      const cell=el('div',fmt(n)+' / '+fmt(total));
+      cell.append(el('small',(total<30?'Few samples':leaguePercent(n/total))+' · '+fmt(total-n)+' other'));
+      return cell;
+    };
+    const rows=[];
+    for(const [key,name] of Object.entries(labels)){
+      if(!p.skills[key])continue;
+      const {hits,attempts,previousHits,previousAttempts}=p.skills[key];
+      const cells=[name];
+      if(p.previousWaves)cells.push(result(previousHits,previousAttempts));
+      cells.push(result(hits,attempts));
+      if(p.previousWaves){
+        const enough=attempts>=30&&previousAttempts>=30;
+        const change=enough?Math.round(1000*(hits/attempts-previousHits/previousAttempts))/10:null;
+        cells.push(enough?signed(change)+' pp':'—');
+      }
+      rows.push(cells);
+    }
+    memoryTable('leagueProfileTable',title,p.previousWaves?['Outcome','Earlier','Latest','Change']:['Outcome','Latest'],rows);
+  }
+  function leaguePlays(size,since,plays){
+    const names={save:'Save',shot:'Shot',aerial:'Aerial',challenge:'Challenge',recovery:'Recovery',
+      pass:'Pass',control:'Control',pressure:'Pressure'};
+    const rows=[];
+    for(const [key,name] of Object.entries(names)){
+      const play=plays[key];
+      if(!play)continue;
+      const skill=el('div',name);
+      if(play.kept)skill.append(el('small','Update '+fmt(play.fromUpdate),'blue'));
+      rows.push([skill,fmt(play.kept),fmt(play.offers),fmt(play.uses),fmt(play.successes),fmt(play.failures),
+        fmt(play.uses-play.successes-play.failures),fmt(play.retired)]);
+    }
+    $('leaguePlayWindow').textContent=format(size)+' · Since update '+fmt(since);
+    memoryTable('leaguePlayTable',format(size)+' remembered plays',
+      ['Play','Kept','Offered','Used','Worked','Failed','Unclear','Retired'],rows);
+  }
+  let generationOptions='';
+  function leagueGeneration(c,size){
+    const panel=$('leagueGeneration'),select=$('leagueGenerationSelect'),history=c.strengthHistory??[];
+    panel.hidden=!history.length;
+    if(panel.hidden)return;
+    const ids=history.map(p=>p.candidateUpdate).reverse();
+    if(generationOptions!==ids.join(',')){
+      const selected=select.value;
+      select.replaceChildren(new Option('Latest check',''),...ids.map(id=>new Option('Update '+fmt(id),String(id))));
+      if(selected&&ids.includes(+selected))select.value=selected;
+      generationOptions=ids.join(',');
+    }
+    const point=select.value?history.find(p=>p.candidateUpdate===+select.value):history.at(-1);
+    const {candidateUpdate,championUpdate,promote}=point,score=point.modes[size];
+    $('leagueGenerationResult').textContent='Update '+fmt(candidateUpdate)+' vs champion '+fmt(championUpdate)+
+      ' · First round '+format(size)+' · '+leagueRecord(score)+' W–D–L · Goals '+fmt(score.goalsFor)+'–'+fmt(score.goalsAgainst)+
+      ' · '+(promote?'Promoted':'Champion retained')+' after review';
+    const checks=id=>c.fundamentals?.find(row=>row.update===id);
+    const candidate=checks(candidateUpdate),champion=checks(championUpdate);
+    const note=$('leagueGenerationNote'),table=$('leagueGenerationChecks');
+    table.hidden=!candidate;
+    if(!candidate){
+      note.textContent='No separate driving checks on file for update '+fmt(candidateUpdate)+'.';
+      table.replaceChildren();
+      return;
+    }
+    note.textContent='Separate driving checks · Hits / misses on fixed starts, independent of match mode.'+
+      (champion?'':' No checks on file for champion '+fmt(championUpdate)+'.');
+    const rows=[candidate,champion].filter(Boolean).map((row,i)=>[(i?'Champion ':'Update ')+fmt(row.update),
+      ...['left','right','recovery','positioning','defense'].map(k=>fmt(row[k].hits)+' / '+fmt(row[k].total-row[k].hits))]);
+    memoryTable('leagueGenerationChecks','Driving check hits and misses',
+      ['Driver','Left','Right','After a miss','Shot coverage','Saves'],rows);
+  }
+  $('leagueGenerationSelect').onchange=()=>leagueMemory(practiceSnapshot.practice.competitive);
+  $('leagueMemoryMode').onchange=()=>leagueMemory(practiceSnapshot.practice.competitive);
+  function leagueMemory(c){
+    const panel=$('leagueMemory'),select=$('leagueMemoryMode'),memory=c.playMemory;
+    const available=m=>c.strengthHistory?.length||c.practiceProfiles?.[m]||Object.keys(memory?.modes[m]??{}).length;
+    const size=leagueMode||(available(select.value)?+select.value:[1,2,3].find(available));
+    panel.hidden=!size||!available(size);
+    if(panel.hidden)return;
+    select.hidden=!!leagueMode;
+    if(!leagueMode){
+      for(const option of select.options)option.disabled=!available(option.value);
+      select.value=String(size);
+    }
+    const profile=c.practiceProfiles?.[size],plays=memory?.modes[size]??{};
+    const held=sum(Object.values(plays),p=>p.kept);
+    $('leagueMemorySummary').textContent='What Norm remembers · '+format(size)+
+      (memory?' · '+fmt(held)+(held===1?' example kept':' examples kept'):'');
+    $('leagueMemoryGuide').textContent=memory?'Norm can keep individual plays even when the driver never becomes champion.':
+      'Only saved results are available here.';
+    leagueGeneration(c,size);
+    $('leaguePlayMemory').hidden=!Object.keys(plays).length;
+    if(!$('leaguePlayMemory').hidden)leaguePlays(size,memory.since,plays);
+    $('leaguePracticeProfile').hidden=!profile;
+    if(profile)leagueProfile(size,c.championUpdate,profile);
+  }
   function checkTime(row){
     if(!number(row.activeSeconds)||row.activeSeconds<0)return '';
     const seconds=Math.floor(row.activeSeconds);
@@ -6163,6 +6312,7 @@ footer{margin:20px 3px;max-width:1030px}
     leagueStrength(c);
     leagueFundamentals(c);
     leagueSkills(c.skillRecords);
+    leagueMemory(c);
     $('leagueRules').hidden=!c.allocation;
     $('leagueGuide').textContent=c.allocation&&leagueMode?
       'Norm reviews the mix after three practice intervals. A review can shift five percentage points between opponents as games finish.':

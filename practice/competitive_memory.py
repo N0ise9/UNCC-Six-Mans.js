@@ -111,8 +111,108 @@ def _league(x, commands, clean, sole, blocked, offer):
     offer("recovery", recovery, _future(speed).amin(-1))
 
 
+def _next(mask, clock):
+    """Time of the first matching decision per car, or the rollout boundary."""
+    return torch.where(mask, clock, len(mask)).flip(0).cummin(0).values.flip(0)
+
+
+def _archive(batch, size, clean, sole, team, invalid, clock, end, outcomes):
+    """Stricter, per-car evidence for generation records, independent of Retention."""
+    from league_rewards import KEYS
+
+    x, credits = batch.x, batch.credits
+    ticks, seats = team.shape
+    seat = torch.arange(seats, device=x.device)
+
+    def paid(name):
+        return credits[..., KEYS.index(name)] > 0.
+
+    # Never hide a penalty behind a teammate's goal or a positive sum of
+    # other rewards. Evaluate outcomes equally on original and reused moves.
+    harmless = ((credits >= 0.) & (credits < torch.inf)).all(-1)
+    verified = clean & _past(harmless).all(-1)
+    danger = x[..., 27].bool()
+    stop = invalid | ~harmless | batch.terminal | batch.contested | danger
+    ball = 5200.*x[..., 1]+10400.*x[..., 16]
+    # The action at t changes the ball in x[t+1]. Reject even a temporary
+    # reversal on the way to a favorable endpoint. Never use x after reset.
+    ahead = (x[1:, :, 19] > 0.) & (ball[1:] > ball[:-1])
+    advancing = torch.nn.functional.pad(ahead, (0, 0, 1, 0))
+    broken = _next(stop | ~advancing, clock)[LENGTH:]
+    arrival = end.clamp_max(ticks-1)
+    strike = slice(LENGTH-1, -1)
+    launch = verified[:-1] & paid("touch")[strike] & ~danger[strike]
+    shot, impulse = outcomes["shot"]
+    # A confirmed goal is itself a terminal decision. Judge the incoming
+    # ball on that frame and stop reading there, before the kickoff reset.
+    arrives = (advancing & harmless & ~danger)[arrival, seat]
+    yield "shot", shot & launch & (broken == end) & arrives, impulse
+
+    # A repeat touch by the same player doesn't erase own-goal attribution.
+    # Reuse this clock to check that the receiver kept the pass intact.
+    cutoff = _next(invalid | batch.terminal | batch.contested | ((team > 0) & ~sole), clock)
+
+    if size > 1:
+        # Credit is paid to the original passer, sometimes several decisions
+        # after reception. The *first* event after release must be one other
+        # teammate. Only that recipient may touch again before confirmation.
+        payment = _next(paid("pass"), clock)[LENGTH:]
+        receiver = (team == 1) & ~batch.touched
+        identity = torch.where(batch.touched, seat, -1).unflatten(1, (-1, size)).amax(-1)
+        identity = identity.repeat_interleave(size, 1)
+        player = identity[arrival, seat].clamp_min(0)
+        gain = ball[arrival, seat]-ball[LENGTH:]
+        passed = (launch & sole[strike] & receiver[arrival, seat]
+                  & (end >= clock[strike]+3) & (payment >= end)
+                  & (payment-clock[strike] <= FOLLOW) & (broken > payment+1)
+                  & (cutoff[arrival, player] > payment) & (gain >= 300.))
+        yield "pass", passed, gain
+
+    if ticks < LENGTH+AFTER:
+        return
+    now = slice(LENGTH-1, -AFTER)
+    later = slice(LENGTH-1+AFTER, None)
+    # The existing physical tests prove clearances, active aerials, duels
+    # and landings. Match delayed payments to the exact frame of the play.
+    # Follow a direct own goal even if the untouched ball takes more than
+    # half a second to reach the net.
+    last = cutoff[LENGTH:1-AFTER]
+    lost = batch.conceded[last.clamp_max(ticks-1), seat] & (last < ticks)
+    good = verified[:-AFTER] & ~_future(stop).any(-1) & ~lost
+    forward = _future(advancing).all(-1)
+    cleared = forward & paid("touch")[now]
+    # Wide saves may travel slightly back as long as they keep moving
+    # toward the same touchline. The save reward arrives at t+5.
+    vx = _future(x[..., 18])
+    wide = (vx.amin(-1) > 0.) | (vx.amax(-1) < 0.)
+    for kind, proof in (
+            ("save", _future(paid("save"))[..., 4] & (forward | wide)),
+            ("challenge", cleared & paid("challenge")[later]),
+            ("aerial", cleared),
+            ("recovery", ~danger[now])):
+        viable, score = outcomes[kind]
+        yield kind, viable & good & proof, score
+
+    # A real touch starts a carry. Allow repeated touches by this car only.
+    # Demand close, advancing control all the way through the final observed
+    # state, with personal credit on all five decisions from t+3 to t+7.
+    gap2 = ((x[..., 15]*8200.).square() + (x[..., 16]*10400.).square()
+            + (x[..., 17]*2050.).square())
+    relative = x[..., 3:6]*2300.-x[..., 18:21]*6000.
+    keeping = (((team == 0) | sole) & (gap2 <= 290.**2) & (x[..., 4] > 0.)
+               & (relative.square().sum(-1) <= 750.**2))
+    gain = ball[later]-ball[now]
+    carry = (good & sole[now] & ~danger[now] & forward & (gain >= 220.)
+             & _future(keeping).all(-1))
+    pressure = (_future(paid("pressure"))[..., 2:-1].all(-1)
+                & (_future(ball)[..., 3:] > 700.).all(-1))
+    possession = _future(paid("possession"))[..., 2:-1].all(-1)
+    yield "pressure", carry & pressure, gain
+    yield "control", carry & possession, gain
+
+
 @torch.no_grad()
-def remember(memory, batch, size):
+def remember(memory, batch, size, *, archive=None, update=None):
     """Keep at most one example per skill per training wave, never exam data."""
     hit = batch.touched.bool()
     ticks, seats = hit.shape
@@ -130,21 +230,28 @@ def remember(memory, batch, size):
     active = ((commands[..., 0].abs() > .15) | commands[..., 5].bool()
               | (commands[..., 6].bool() & (x[..., 10] > 0.))
               | (~x[..., 11].bool() & (commands[..., 2:5].abs().amax(-1) > .2)))
-    clean = (~_past(invalid | batch.terminal | incompatible).any(-1)
-             & _past(batch.policy & active).any(-1))
+    clean = ~_past(invalid | batch.terminal | incompatible).any(-1)
+    autonomous = _past(batch.policy & active).any(-1)
     # A rival's touch on the approach may be exactly what prompted the
     # response. Simultaneous or subsequent touches invalidate attribution.
     blocked = invalid | batch.contested | batch.terminal | (team > 0)
-    candidates = {}
+    candidates, outcomes = {}, {}
+    recording = (archive is not None and update is not None
+                 and hasattr(batch, "learner") and hasattr(batch, "credits"))
+
+    def winner(record, kind, viable, score):
+        values = torch.where(viable & torch.isfinite(score), score, -1.)
+        candidates[record, kind] = values.flatten().max(0)
 
     def offer(kind, viable, score):
-        values = torch.where(viable & torch.isfinite(score), score, -1.)
-        candidates[kind] = values.flatten().max(0)
+        winner(False, kind, viable & autonomous[:len(viable)], score)
+        if recording:
+            outcomes[kind] = viable, score
 
     # The very next contact or reset after the strike must be a clean goal.
     # A later goal cannot validate a deflection or a shot from another play.
     clock = torch.arange(ticks, device=device)[:, None]
-    event = torch.where(blocked, clock, ticks).flip(0).cummin(0).values.flip(0)
+    event = _next(blocked, clock)
     end = event[LENGTH:]
     seat = torch.arange(seats, device=device)
     clean_goal = batch.goals & batch.terminal & ~invalid & ~batch.contested & (team == 0)
@@ -157,12 +264,33 @@ def remember(memory, batch, size):
     offer("shot", shot, added)
     if hasattr(batch, "learner") and ticks >= LENGTH+AFTER:
         _league(x, commands, clean, sole, blocked, offer)
+    if recording:
+        # A replay can prove the move works again but cannot set a new record.
+        # Reject a single move takeover or missing half-step anywhere in the
+        # original demonstration, including follow-through during a carry.
+        raw = batch.policy & batch.learner
+        if hasattr(batch, "mid_active"):
+            raw = raw & batch.mid_active
+        original = _past(raw).all(-1)
+        verified = {}
+        for kind, viable, score in _archive(batch, size, clean & _past(active).any(-1),
+                                            sole, team, invalid, clock, end, outcomes):
+            verified[kind] = viable
+            eligible = viable & original[:len(viable)]
+            if kind in ("control", "pressure"):
+                eligible &= _future(raw).all(-1)
+                if kind == "control":
+                    # Prefer a specific pressure record for a dual success.
+                    eligible &= ~verified["pressure"]
+            winner(True, kind, eligible, score)
+        if hasattr(archive, "review"):
+            archive.review(size, batch, verified)
 
     # One small result per category on device. Avoid synchronizing between
     # decisions, seats or kinds. Gather copies so PPO observations stay intact.
     # One strike can both save and score. Prefer the strongest label when
     # Retention deduplicates their identical starts.
-    kinds = sorted(candidates, key=QUALITY.get, reverse=True)
+    kinds = sorted(candidates, key=lambda key: QUALITY[key[1]], reverse=True)
     scores, indices = (torch.stack(rows) for rows in zip(*(candidates[k] for k in kinds)))
     starts, players = indices // seats, indices % seats
     window = starts[:, None]+torch.arange(LENGTH, device=device)
@@ -173,7 +301,10 @@ def remember(memory, batch, size):
     before = memory.accepted
     states = obs.half().cpu().numpy()
     controls = actions.float().cpu().numpy()
-    for kind, score, states_i, controls_i in zip(kinds, scores.tolist(), states, controls):
+    for (record, kind), score, states_i, controls_i in zip(kinds, scores.tolist(), states, controls):
         if score > 0. and _valid(states_i, controls_i):
-            memory.admit("autonomous", kind, states_i, controls_i)
+            if record:
+                archive.offer(size, update, kind, score, states_i, controls_i)
+            else:
+                memory.admit("autonomous", kind, states_i, controls_i)
     return memory.accepted-before

@@ -185,6 +185,56 @@ function skillRecords(rows, updates) {
   return output;
 }
 
+function practiceProfiles(rows, updates, champion) {
+  const output = {};
+  for (const mode of modes) {
+    const row = rows[mode];
+    if (!record(row) || !record(row.skills)) continue;
+    const { waves, firstUpdate, lastUpdate, previousWaves, previousFirstUpdate, previousLastUpdate } = row;
+    if (!count(waves) || !waves || waves > 64 || !count(firstUpdate) || !count(lastUpdate) ||
+        firstUpdate < champion || firstUpdate > lastUpdate || lastUpdate > updates) continue;
+    if (previousWaves === 0) {
+      if (previousFirstUpdate !== null || previousLastUpdate !== null) continue;
+    } else if (previousWaves !== 64 || waves !== 64 ||
+        !count(previousFirstUpdate) || !count(previousLastUpdate) ||
+        previousFirstUpdate < champion || previousFirstUpdate > previousLastUpdate ||
+        previousLastUpdate > firstUpdate) continue;
+    const skills = {};
+    for (const key of ["defense", "finishing", "challenge", "kickoff", "aerial", "recovery", "boost"]) {
+      const skill = row.skills[key];
+      if (!record(skill)) continue;
+      const { hits, attempts, previousHits, previousAttempts } = skill;
+      if (![hits, attempts, previousHits, previousAttempts].every(count) ||
+          hits > attempts || previousHits > previousAttempts || (!previousWaves && previousAttempts)) continue;
+      skills[key] = { hits, attempts, previousHits, previousAttempts };
+    }
+    if (Object.keys(skills).length) output[mode] = {
+      waves, firstUpdate, lastUpdate, previousWaves, previousFirstUpdate, previousLastUpdate, skills,
+    };
+  }
+  return output;
+}
+
+function playMemory(row, updates) {
+  if (!record(row) || !count(row.since) || row.since > updates || !record(row.modes)) return null;
+  const output = { since:row.since, modes:{} };
+  for (const mode of modes) {
+    const plays = row.modes[mode];
+    if (!record(plays)) continue;
+    const entries = output.modes[mode] = {};
+    for (const key of ["save", "shot", "aerial", "challenge", "recovery", "pass", "control", "pressure"]) {
+      const play = plays[key];
+      if (!record(play) || (mode === "1" && key === "pass")) continue;
+      const { kept, fromUpdate, offers, uses, successes, failures, retired } = play;
+      if (![kept, offers, uses, successes, failures, retired].every(count) || kept > 3 ||
+          uses > offers || successes + failures > uses || 3 * retired > failures ||
+          (kept ? !count(fromUpdate) || fromUpdate < row.since || fromUpdate > updates : fromUpdate !== null)) continue;
+      entries[key] = { kept, fromUpdate, offers, uses, successes, failures, retired };
+    }
+  }
+  return output;
+}
+
 function fundamentals(rows, updates) {
   const checks = [];
   const attempts = { left:60, right:60, recovery:18, positioning:24, defense:24 };
@@ -234,6 +284,10 @@ function leagueSnapshot(row) {
   const pool = sparring(row.sparring, row.updates, row.championUpdate);
   if (pool) metrics.sparring = pool;
   if (record(row.skillRecords)) metrics.skillRecords = skillRecords(row.skillRecords, row.updates);
+  if (record(row.practiceProfiles))
+    metrics.practiceProfiles = practiceProfiles(row.practiceProfiles, row.updates, row.championUpdate);
+  const plays = playMemory(row.playMemory, row.updates);
+  if (plays) metrics.playMemory = plays;
   if (Array.isArray(row.fundamentals)) metrics.fundamentals = fundamentals(row.fundamentals, row.updates);
   if (count(row.rewardsSince) && row.rewardsSince <= row.updates) {
     metrics.rewardsSince = row.rewardsSince;

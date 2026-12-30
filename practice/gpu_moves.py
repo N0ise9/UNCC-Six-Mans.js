@@ -137,6 +137,9 @@ class Library:
         mean, log_std, shift = _parameters(output, torch.tanh)
         toggles = shift - torch.where(launch, 8., 6.)[..., None]
         if training:
+            # Per-decision identity for retrospective practice accounting.
+            # Never include a kickoff in the open-play proposal namespace.
+            self.proposal = row.masked_fill(~available | launch, -1)
             taken = available & (torch.rand_like(odds) < odds.sigmoid())
             mean = mean + log_std.exp()*torch.randn_like(mean)
             flips = torch.rand_like(toggles) < toggles.sigmoid()

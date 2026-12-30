@@ -14,6 +14,7 @@ from gpu_match import Clock, HZ, Sparring
 from gpu_moves import Library, approach, restore
 from league_rewards import KEYS as REWARDS, Reward
 from league_metrics import Metrics
+from league_play_memory import SLOTS, PlayMemory
 from league_precision import device_midpoint
 from league_senses import DeviceSenses
 from league_routes import RoutePractice
@@ -121,6 +122,7 @@ class Rivals(Library):
         self.net = tuple(map(bank, direct))
         self.precision = torch.zeros(4, dtype=torch.bool, device=f.device)
         self.version = None
+        self.champion_update = None
         self.current = 0
         self.load(packets, 0, 0)
         # No uninitialized values during speculative, vectorized inference.
@@ -149,7 +151,15 @@ class Rivals(Library):
             self.actions[slot].copy_(actions)
             self.launches[slot].copy_(launches)
         self.target.copy_((self.active//2)*2+bank)
+        self.champion_changed = self.champion_update is not None and self.champion_update != packets[0]["update"]
+        self.champion_update = packets[0]["update"]
         self.current, self.version = bank, version
+
+    def profile_ready(self, version, labels):
+        # Swapping the historical opponent also switches banks for the
+        # champion. Both banks can contain the exact same champion.
+        return self.version == version and (not self.champion_changed or not (
+            (self.active != self.target) & (labels[self.fields] == 1)).any().item())
 
     def advance(self, restart, done):
         self.reset(restart.index_select(0, self.fields))
@@ -228,6 +238,7 @@ class Turn(NamedTuple):
     trial: torch.Tensor
     opponent: torch.Tensor
     credits: torch.Tensor
+    proposal: torch.Tensor
     events: torch.Tensor
 
     @property
@@ -286,7 +297,12 @@ class Games:
         self.sparring = NextoPool(f, self.labels, team)
         self.metrics = Metrics(f)
         self.library = Library(_moves(model), f)
-        self.library.starts, self.library.actions = _pad((self.library.starts, self.library.actions))
+        # Stable slots in front of the rolling library. Prefer a verified
+        # example on exact ties. Rivals keep their original frozen libraries.
+        keys, controls = _pad((self.library.starts, self.library.actions))
+        self.library.starts = torch.cat((keys.new_full((SLOTS, keys.shape[1]), 1.e3), keys))
+        self.library.actions = torch.cat((controls.new_zeros((SLOTS, LENGTH, 8)), controls))
+        self.play_version = -1
         self.memory_version = model.memory.accepted
         self.clock = Clock(f)
         self.history = inputs.History(f.cars)
@@ -324,7 +340,7 @@ class Games:
         self.x.copy_(self.observe())
 
     @torch.no_grad()
-    def refresh(self, model, packets, version, mix):
+    def refresh(self, model, packets, version, mix, archive):
         self.fixed.load(packets, version)
         if self.mix != mix:
             if (self.active != self.target).any().item():
@@ -337,16 +353,26 @@ class Games:
             self.mix = mix.copy()
         for target, src in zip(self.library.network, model.strategy.model.parameters(), strict=True):
             target.copy_(src)
+        lib = self.library
+        if self.play_version != archive.version[self.size]:
+            keys, controls = archive.export(self.size)
+            controls = controls.to(self.f.device)
+            changed = (lib.actions[:SLOTS] != controls).any(dim=(1, 2))
+            # Never splice two sequences together when replacing a slot.
+            lib.row.masked_fill_(~lib.attempted & (lib.row < SLOTS)
+                                 & changed[lib.row.clamp(0, SLOTS-1)], -1)
+            lib.starts[:SLOTS].copy_(keys)
+            lib.actions[:SLOTS].copy_(controls)
+            self.play_version = archive.version[self.size]
         if self.memory_version != model.memory.accepted:
             # Eviction changes row indices. Drop stale saved runs, preserving
             # active kickoffs and the actual car/ball histories.
             starts, actions = model.memory.export()
             keys = approach(torch.from_numpy(starts[:, :STATE]).to(self.f.device))
             keys, controls = _pad((keys, torch.from_numpy(actions)))
-            lib = self.library
-            lib.starts.copy_(keys)
-            lib.actions.copy_(controls)
-            lib.row.masked_fill_(~lib.attempted, -1)
+            lib.starts[SLOTS:].copy_(keys)
+            lib.actions[SLOTS:].copy_(controls)
+            lib.row.masked_fill_(~lib.attempted & (lib.row >= SLOTS), -1)
             self.memory_version = model.memory.accepted
 
     def observe(self, forecast=None):
@@ -436,7 +462,7 @@ class Games:
               (contacts.flip(-1).bool(), delta.bool(), delta.flip(-1).bool())),
             restart[:, None].expand(-1, f.c), driving, mx, mid.action, mid.log_prob, enabled,
             final, trial, self.active[:, None].expand(-1, f.c),
-            self.reward.credits)),
+            self.reward.credits, self.library.proposal)),
             self.categories @ torch.cat((scores.float(), measured), -1))
         self.active.copy_(torch.where(done, self.target, self.active))
         self.categories.copy_(self.active[None] == self.names)
@@ -480,9 +506,12 @@ class Graph:
         self.graph = self.batch = None
         self.fields.__exit__(None, None, None)
 
-    def train(self, model, packets, version, mix, viewer=None, steering_age=None):
+    def train(self, model, packets, version, mix, archive, update, viewer=None, steering_age=None):
         game, b = self.game, self.batch
-        game.refresh(model, packets, version, mix)
+        game.refresh(model, packets, version, mix, archive)
+        # Check before the wave, including the last window of an old matchup.
+        fixed = game.fixed
+        profile_ready = fixed.profile_ready(version, game.active)
         game.steps.zero_()
         for tick in range(self.window):
             if viewer is not None:
@@ -503,7 +532,8 @@ class Graph:
             metrics.update(steeringSteps=practice.steps, turnExamples=len(practice.x),
                            routeTests=self.routes.attempts if example is not None else 0,
                            routeExamples=self.routes.accepted if example is not None else 0)
-        accepted = remember(model.memory, b, game.size) if metrics["epochs"] else 0
+        accepted = (remember(model.memory, b, game.size, archive=archive, update=update)
+                    if metrics["epochs"] else 0)
         events = b.events.sum(0)
         useful, prepared, fast = torch.stack([((credit > 0) & b.learner).sum()
                                               for credit in (b.impact, b.preparation, b.speed)]).tolist()
@@ -523,19 +553,20 @@ class Graph:
                     rewardTotals=breakdown,
                     acceptedSequences=accepted, updates=int(metrics["epochs"] > 0),
                     opponents=summary(events[:, :len(STATS)].tolist()), measures=measured,
-                    actual=active, championReady=ready)
+                    actual=active, championReady=ready, profileReady=profile_ready)
 
 
 class League:
     """Train one policy across rotating 1v1, 2v2 and 3v3 full games."""
     def __init__(self, model, champion, history, state=None, *, fields=120, window=128, seed=42,
-                 jump_practice=None):
+                 jump_practice=None, play_memory=None):
         if (type(fields) is not int or fields < 40 or fields % 40 or type(window) is not int
                 or not 16 <= window <= 512 or fields*3*8//5*window > Actor.max_rows
                 or type(seed) is not int or not 0 <= seed < 2**63-300010):
             raise ValueError("Invalid league rollout size or seed")
         self.fields, self.window, self.seed = fields, window, seed
         self.graphs = {}
+        self.play_memory = play_memory if play_memory is not None else PlayMemory(0)
         self.mixes = {mode: DEFAULT.copy() for mode in (1, 2, 3)}
         self.viewer = None
         self.exploration = None
@@ -592,7 +623,8 @@ class League:
                 self.actor.set_exploration(self.exploration)
             viewer = self.viewer(update) if self.viewer else None
             age = None if self.steering_since is None else update-self.steering_since
-            result = self.graphs[mode].train(model, self.packets, self.version, self.mixes[mode], viewer, age)
+            result = self.graphs[mode].train(model, self.packets, self.version, self.mixes[mode],
+                                             self.play_memory, update, viewer, age)
             # Diagnostic samples never enter the optimizer or its random stream.
             if result["updates"]:
                 self.jump_practice.collect(self.graphs[mode].batch)

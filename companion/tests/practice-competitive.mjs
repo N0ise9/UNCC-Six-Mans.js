@@ -266,6 +266,42 @@ test("only bounded mode-specific skill summaries reach the dashboard", () => {
   assert.ok(!JSON.stringify(c).includes("private"));
 });
 
+test("champion practice exposes only comparable batches and bounded opportunity counts", () => {
+  const row = { ...leagueReport(), championUpdate:5, updates:500 };
+  const skill = { hits:14, attempts:40, previousHits:8, previousAttempts:32 };
+  const current = { hits:0, attempts:1, previousHits:0, previousAttempts:0 };
+  const full = { waves:64, firstUpdate:211, lastUpdate:400, previousWaves:64,
+    previousFirstUpdate:19, previousLastUpdate:208, skills:{ defense:skill } };
+  const partial = { waves:4, firstUpdate:19, lastUpdate:28, previousWaves:0,
+    previousFirstUpdate:null, previousLastUpdate:null, skills:{ kickoff:current } };
+  const project = patch=>competitiveSnapshot({ ...row, practiceProfiles:patch }).metrics.practiceProfiles;
+  const mixed = project({
+    1:{ ...full, rows:[[1,2]], skills:{ defense:{ ...skill, coordinates:[1,2] }, madeUp:skill,
+      challenge:{ ...skill, hits:41 }, finishing:{ ...skill, previousHits:33 }, boost:{ ...skill, attempts:-1 } } },
+    2:{ ...partial, skills:{ kickoff:current, aerial:skill } },
+    3:{ ...full, previousLastUpdate:222 }, 4:full,
+  });
+  assert.deepEqual(mixed,{ 1:full, 2:partial });
+  for (const bad of [{ waves:65 }, { previousWaves:63 }, { firstUpdate:401 }, { lastUpdate:501 },
+    { previousFirstUpdate:4 }, { previousLastUpdate:212 }, { skills:[] }])
+    assert.deepEqual(project({ 1:{ ...full, ...bad } }),{});
+  assert.equal(competitiveSnapshot(row).metrics.practiceProfiles,undefined);
+});
+
+test("remembered plays expose current examples and cumulative outcomes without trajectories", () => {
+  const row = leagueReport();
+  const play = { kept:3, fromUpdate:29, offers:17, uses:12, successes:6, failures:3, retired:1 };
+  const retired = { ...play, kept:0, fromUpdate:null };
+  const project = (entries,since=23)=>competitiveSnapshot({ ...row, playMemory:{ since,
+    modes:{ 1:{ shot:{ ...play, states:[1,2] }, private:play, pass:play }, 2:{ pass:retired }, 3:entries, 4:entries } } }).metrics.playMemory;
+  assert.deepEqual(project({ control:play }),{ since:23, modes:{ 1:{ shot:play }, 2:{ pass:retired }, 3:{ control:play } } });
+  for (const bad of [{ kept:4 }, { kept:0 }, { fromUpdate:22 }, { fromUpdate:69 }, { fromUpdate:null },
+    { offers:11 }, { successes:11 }, { failures:-1 }, { uses:10.5 }, { retired:2 }, { uses:Infinity }])
+    assert.deepEqual(project({ aerial:{ ...play, ...bad } }).modes[3],{});
+  assert.equal(project({},69),undefined);
+  assert.equal(competitiveSnapshot(row).metrics.playMemory,undefined);
+});
+
 test("earlier trainer snapshots support a safe stop without publishing obsolete drills", () => {
   const row = { version:1, pid:71, phase:"placement", updatedAt:new Date().toISOString(),
     parentGeneration:16257, skills:[{name:"old test"}], gpuPractice:{starts:2300} };

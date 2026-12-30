@@ -36,6 +36,51 @@ def fields(n=1):
 
 
 class LeagueRules(TestCase):
+    def test_memory_offers_use_the_normal_gate_and_never_override_kickoff(self):
+        from gpu_league import Games, Library, _moves, _pad
+        from league_play_memory import PlayMemory, SLOTS
+        from neural_league_play_memory_test import play, run
+        from unittest.mock import Mock
+        game = Games.__new__(Games)
+        current = model()
+        game.f, game.size, game.mix = fields(2), 2, {}
+        game.fixed = Mock()
+        game.play_version = game.memory_version = -1
+        lib = game.library = Library(_moves(current), game.f)
+        lib.starts, lib.actions = _pad((lib.starts, lib.actions))
+        lib.starts = torch.cat((torch.zeros(SLOTS, lib.starts.shape[-1]), lib.starts))
+        lib.actions = torch.cat((torch.zeros(SLOTS, 8, 8), lib.actions))
+        # Isolate the proposal network and exercise both sides of its gate.
+        lib.network = [w.clone() for w in lib.network]
+        archive = PlayMemory(0)
+        b = play(("save",))
+        run(archive, b, 1)
+        game.refresh(current, None, 0, {}, archive)
+        x = b.x[4, 0].expand(2, 4, -1).clone()
+        x[:, 1, 27] = 0.
+        x[:, 2, 13] = 1.
+        x[:, 3, 26] = .5
+        raw = torch.zeros(2, 4, 8)
+        ptr = lib.actions.data_ptr()
+        for gate in (-100., 100.):
+            lib.reset(torch.ones(2, dtype=torch.bool))
+            lib.network[-1][13] = gate
+            out, chosen, _ = lib.select(x, raw, game.f.cars[..., 18], training=True)
+            self.assertTrue((lib.proposal[:, 0] == 0).all())
+            self.assertTrue((lib.proposal[:, 1:] == -1).all())
+            self.assertTrue((chosen[:, 0] == (gate > 0)).all())
+            if gate < 0:
+                torch.testing.assert_close(out, raw)
+        self.assertTrue((lib.row[:, 0] == 0).all())
+        game.memory_version = -1
+        game.refresh(current, None, 0, {}, archive)
+        self.assertTrue((lib.row[:, 0] == 0).all())
+        archive.rows[2][0] = None
+        archive.version[2] += 1
+        game.refresh(current, None, 0, {}, archive)
+        self.assertTrue((lib.row[:, 0] == -1).all())
+        self.assertEqual(lib.actions.data_ptr(), ptr)
+
     def test_exact_allocation_and_no_rival_gradient_seats(self):
         for size in [1, 2, 3]:
             category, side, learner, frozen, external = roster(120, size, 561)
@@ -96,6 +141,8 @@ class LeagueRules(TestCase):
         a, b = model(), model(sign=-1.)
         snapshots = (freeze(a, 0), freeze(b, 3))
         rivals = Rivals(f, seats, h, snapshots, a.bias)
+        labels = torch.tensor([1, 3])
+        self.assertTrue(rivals.profile_ready(0, labels))
         x = torch.zeros(2, 4, INPUTS)
         run = torch.ones(2, dtype=torch.bool)
         def actions():
@@ -108,8 +155,10 @@ class LeagueRules(TestCase):
         self.assertEqual(actions()[:, 1].tolist(), [1., -1.])
         rivals.load(snapshots[::-1], 1)
         rivals.advance(run, ~run)
+        self.assertFalse(rivals.profile_ready(1, labels))
         self.assertEqual(actions()[:, 1].tolist(), [1., -1.])
         rivals.advance(run, torch.tensor([True, False]))
+        self.assertTrue(rivals.profile_ready(1, labels))
         self.assertEqual(actions()[:, 1].tolist(), [-1., -1.])
         rivals.load(snapshots, 2)
         self.assertEqual(rivals.version, 1)
@@ -119,6 +168,11 @@ class LeagueRules(TestCase):
         self.assertEqual(actions()[:, 0].sign().tolist(), [-1., 1.])
         rivals.load(snapshots, 2)
         self.assertEqual(rivals.version, 2)
+        self.assertFalse(rivals.profile_ready(2, labels))
+        rivals.advance(run, run)
+        rivals.load((snapshots[0], snapshots[0]), 3)
+        self.assertTrue((rivals.active != rivals.target).all())
+        self.assertTrue(rivals.profile_ready(3, labels))
 
 
 @skipUnless(LIBRARY.is_file() and torch.cuda.is_available() and available(HOME / "sparring/nexto"),
@@ -179,6 +233,10 @@ class Native(TestCase):
 
     def test_graph_persists_when_modes_rotate_and_trains_only_norm(self):
         current = model("cuda")
+        # The first 1v1 window can legitimately contain only timed launches
+        # if every driver accepts. Give the fixture both raw and timed starts
+        # instead of depending on a random rejection to test fine inputs.
+        current.launches[::2, 1:] = 0.
         champion = freeze(current, 0)
         older = freeze(model(sign=-1.), 1)
         league = League(current, champion, older, fields=40, window=16, seed=324)
