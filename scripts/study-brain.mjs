@@ -2,6 +2,7 @@
 // identities out of the dashboard, even if future writers add more fields.
 import fs from "node:fs";
 import path from "node:path";
+import { architectures } from "./practice-competitive.mjs";
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const bit = n => n === 0 || n === 1;
@@ -38,11 +39,17 @@ function project(row, source) {
       !Array.isArray(row.frames) || !row.frames.length || row.frames.length > (lan ? 12 : 180)) return null;
   const { version, driver, generation, updated, rival, side, mode } = row;
   const league = row.leagueUpdate;
+  const design = driver === "autonomous" && architectures.includes(row.architecture) &&
+    row.hiddenWidth === (row.architecture === "baseline" ? 96 : 128);
   if (lan) {
     if (league !== undefined || rival !== "LAN" || !["autonomous", "assisted"].includes(driver)) return null;
   } else {
     if (driver !== "autonomous") return null;
-    if (league !== undefined) {
+    if (row.architecture !== undefined) {
+      // All cars in a design trial use this policy. An old "self" clip without
+      // a league identity must never be presented as a design comparison.
+      if (!design || row.precision !== true || rival !== "self" || !count(league) || league >= generation) return null;
+    } else if (league !== undefined) {
       // Older league clips can predate the opponent label or show Nexto.
       if (!count(league) || league > generation || ![undefined, "Nexto", "Champion"].includes(rival)) return null;
     } else if (!["Nexto", "protected", "self", "standard"].includes(rival)) return null;
@@ -68,6 +75,7 @@ function project(row, source) {
     frames.push(sample);
   }
   return { version, source, driver, generation, updated, rival, side, mode, frames,
+    ...(design ? { architecture:row.architecture, hiddenWidth:row.hiddenWidth } : {}),
     ...(typeof row.precision === "boolean" ? { precision: row.precision } : {}),
     ...(league !== undefined && row.contactCredit === true ? { contactCredit: true } : {}),
     ...(league === undefined ? {} : { leagueUpdate: league }) };

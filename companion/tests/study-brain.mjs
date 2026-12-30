@@ -47,6 +47,39 @@ test("league traces preserve zero and reject impossible or mislabeled driver ide
   assert.equal(read("lan").sample, null);
 });
 
+test("Brain traces expose only known network names and the actual hidden width", t => {
+  const { save, read } = home(t);
+  for (const [architecture, hiddenWidth, valid] of [["motion",128,true],["baseline",96,true],
+    ["motion",96,false],["baseline",128,false],["private",128,false]]) {
+    save({ ...trace("lan"), driver:"autonomous", architecture, hiddenWidth });
+    const sample = read("lan").sample;
+    assert.equal(sample.architecture, valid ? architecture : undefined);
+    assert.equal(sample.hiddenWidth, valid ? hiddenWidth : undefined);
+  }
+});
+
+test("network practice accepts verified self-play with optional credits and keeps older self clips separate", t => {
+  const { save, read } = home(t);
+  const row = { ...trace("training", 60), driver:"autonomous", leagueUpdate:231, generation:350,
+    architecture:"motion", hiddenWidth:128, precision:true, rival:"self" };
+  const project = overrides => {
+    save({ ...row, ...overrides });
+    return read("training").sample;
+  };
+  assert.deepEqual(project({}), row);
+  assert.equal(project({ architecture:"baseline", hiddenWidth:96, leagueUpdate:0 }).architecture, "baseline");
+  for (const invalid of [{ architecture:"unknown" }, { architecture:undefined }, { hiddenWidth:96 },
+    { rival:"Nexto" }, { rival:"Champion" }, { rival:undefined }, { leagueUpdate:undefined },
+    { precision:false }, { driver:"assisted" }, { generation:231 }, { generation:230 }])
+    assert.equal(project(invalid), null);
+  row.frames[0].credits = [-.18,.02,.01,0];
+  row.frames[0].boost = { mid:0, burn:false, pickup:0, end:50 };
+  assert.deepEqual(project({ contactCredit:true }), { ...row, contactCredit:true });
+  const legacy = { ...trace(), rival:"self" };
+  save(legacy);
+  assert.deepEqual(read("training").sample, legacy);
+});
+
 test("only league practice can label a champion, with no assumption for older clips", t => {
   const { save, read } = home(t);
   for (const rival of ["Champion", "Nexto", undefined]) {

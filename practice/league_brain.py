@@ -67,6 +67,11 @@ class Trace:
         # Use its actual pre-reset events rather than a fuel difference.
         boost = host(torch.stack((batch.mid_executed[take, seat, 6], batch.burn[take, seat],
                                   batch.pickup[take, seat], batch.boost_end[take, seat]), -1))
+        return self._render(side, size, states, x, h1, h2, policy, path, valid,
+                            value, reward, actions, credits, boost, raw, moves)
+
+    def _render(self, side, size, states, x, h1, h2, policy, path, valid,
+                value, reward, actions, credits, boost, raw=None, moves=None):
         frames = []
         me = size*side
         for i, state in enumerate(states):
@@ -76,7 +81,7 @@ class Trace:
                 return [j//size, *map(round, c[:3]), round(atan2(c[10], c[9]), 4), int(c[18])]
 
             p = policy[i].tolist()
-            if not raw[i]:
+            if raw is not None and not raw[i]:
                 row = moves[i]
                 features = np.concatenate((x[i, :STATE], row[1:12]))
                 command, odds = center(Decision(features, row[12:26], True, row[26:]))
@@ -108,3 +113,44 @@ class Trace:
         except (OSError, ValueError, TypeError, IndexError, ArithmeticError):
             # A locked snapshot or invalid display sample must not interrupt training.
             return
+
+
+class DesignTrace(Trace):
+    """Observe one actual seat through its first terminal event, before PPO updates."""
+    def __init__(self, viewer, name, field, side, size):
+        super().__init__(viewer.folder, viewer.base, viewer.update)
+        self.name, self.field, self.side, self.size = name, field, side, size
+        self.car = size*side
+        self.seat = field*size*2+self.car
+        self.credits, self.boost = [], []
+
+    def before(self, f, clock):
+        i = self.field
+        self.states.append(torch.cat((clock[i, 1:]+f.scores[i], f.ball[i], f.cars[i].flatten())))
+
+    def after(self, f, score, final):
+        i, j = self.field, self.car
+        self.credits.append(score.credits[i, j].clone())
+        self.boost.append(torch.stack((final[i,j,6], f.events[i,j,6], f.events[i,j,3], f.cars[i,j,15])))
+
+    @torch.no_grad()
+    def packet(self, student, rollout):
+        from league_design_lessons import joint_raw
+        from match_freedom import _parameters
+        def sample(key):
+            return torch.stack([getattr(row, key)[self.seat] for row in rollout])
+        end = sample("terminal").nonzero()
+        length = int(end[0, 0])+1 if end.numel() else len(rollout)
+        states = torch.stack(self.states)[:length]
+        x, h, actions = (sample(k)[:length] for k in ("x", "past", "a"))
+        output, second, first = student.model(x, h, inspect=True)
+        # In the joint design the sampled buttons determine the axis means.
+        output = joint_raw(student.model, second, output, actions[:, 5:])
+        mean, _, shift = _parameters(output, torch.tanh)
+        policy = torch.cat((mean.clamp(-1, 1), (shift+student.bias).sigmoid()), 1)
+        path, valid, _ = _flight(states[:, 2:11], _constants(x.device, self.size*2)[5])
+        values = (states, x, first[:, :96], second[:, :96], policy, path, valid, sample("value"),
+                  sample("earned"), actions.clamp(-1, 1), torch.stack(self.credits), torch.stack(self.boost))
+        packet = self._render(self.side, self.size, *(v[:length].cpu().numpy() for v in values))
+        packet.update(architecture=self.name, hiddenWidth=student.model.width, rival="self")
+        return packet

@@ -2053,6 +2053,67 @@ async function verify(firstVisit, skills) {
     }
     await resourceMeters();
     layout();
+    {
+      const record={games:2,wins:1,losses:1,draws:0,goalsFor:4,goalsAgainst:3};
+      const architecture=window.competitiveLesson.architecture={
+        cycle:1,stage:"practice",rung:1,rungs:3,trained:8,validation:2,skipped:1,index:11,total:321000,
+        waves:48,target:96,champion:293,incumbent:null,games:0,planned:0,epoch:1,peakVRAMMiB:1536,
+        inverseEnabled:true,simulations:14,airLabels:10811,
+        inverseValidation:{validation:2035,maxError:.02,maxP95:.07},
+        designs:["baseline","residual","attention","motion","gru","joint"].map((name,i)=>({
+          name,active:i!==0,updates:20,params:206500,examples:1204000,simSteps:125,seconds:65.3,latencyMs:.234,
+          validation:i?{steer:.3,throttle:.2,pitch:.342,yaw:.3,roll:.2,buttons:.663,airSamples:128,
+            pitchExtreme:.5,expectedExtreme:.14}:null,
+          match:null,drills:null
+        }))
+      };
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(()=>visible("leagueSearch")&&!visible("leagueTraining"),"Network comparison missing");
+      check(!visible("leagueExams")&&!visible("leagueBenchmarks")&&
+        byId("competitiveState").textContent==="Training designs"&&
+        byId("leagueSearchMetrics").textContent.includes("5 / 6")&&
+        byId("leagueSearchMetrics").textContent.includes("LAN champion293")&&
+        byId("brainTraining").textContent==="GPU self-play"&&
+        byId("leagueSearchBar").firstElementChild.style.width==="50%"&&
+        byId("leagueSearchMeta").textContent.includes("Peak GPU memory 1.5 GiB")&&
+        byId("leagueSearchMeta").textContent.includes("Air input estimator on")&&
+        byId("leagueAirEstimate").textContent.includes("2,035 known inputs")&&
+        byId("leagueAirEstimate").textContent.includes("95th percentile error was 0.07")&&
+        byId("leagueSearchMeta").textContent.includes("10,811 pitch estimates")&&
+        byId("leagueSearchDetails").textContent.includes("65.3 s0.234 ms")&&
+        byId("leagueDesignControls").textContent.includes("66.3%")&&
+        byId("leagueDesignControls").textContent.includes("0.342")&&
+        byId("leagueDesignControls").textContent.includes("50% / 14%")&&
+        !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
+        "Search combined previous results, lost air metrics or fabricated missing data");
+      layout();
+      byId("leagueSearchArchive").click();
+      check(visible("leagueTraining")&&visible("leagueCheck")&&
+        byId("leagueTrainingTitle").textContent==="Saved league report"&&
+        !byId("leagueMeta").textContent.includes("examples/s")&&
+        !byId("leagueCheckHelp").textContent.includes("continues during"),
+        "Archive showed the old training worker as still active");
+      Object.assign(architecture,{stage:"confirmation",rung:3,incumbent:"motion",games:15,planned:60,
+        lastDecision:"Motion cleared the previous comparison."});
+      architecture.designs[3].match={games:6,wins:3,draws:0,losses:3,goalsFor:12,goalsAgainst:9,
+        byMode:{1:record,2:record,3:record}};
+      architecture.designs[3].drills={defense:16,recovery:9,approaches:67};
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(()=>byId("competitiveState").textContent==="Confirming results","Network stage did not advance");
+      check(visible("leagueTraining")&&byId("leagueSearchMetrics").textContent.includes("Motion")&&
+        visible("leagueSearchDecision")&&byId("leagueSearchDecision").textContent.includes("Motion cleared")&&
+        byId("leagueSearchBar").firstElementChild.style.width==="25%"&&
+        byId("leagueDesignScope").textContent.includes("Nexto")&&
+        byId("leagueDesignMatches").textContent.includes("3–0–3")&&
+        byId("leagueDesignMatches").textContent.includes("12–9")&&
+        byId("leagueDesignDrills").textContent.includes("16 / 24"),
+        "Confirmation mixed scores with round progress or lost the open archive");
+      byId("leagueSearchArchive").click();
+      layout();
+      delete window.competitiveLesson.architecture;
+    }
     Object.assign(study,{replayPct:75,validation:45});
     window.fastRevision++;
     byId("refresh").click();
@@ -2485,8 +2546,53 @@ async function verify(firstVisit, skills) {
     check(breakdown(9).startsWith("Wrong side -0.00050 · Idle in net -0.00100.")&&
       byId("brainReward").textContent==="-0.00150","Positioning penalties lost their labels or signs");
     layout();
+    const savedLeague=window.competitiveLesson;
+    const stage=(stage,running=true)=>{
+      window.competitiveLesson={...savedLeague,running,paused:!running,phase:running?"learning":"paused",
+        replayStudy:{replayPct:100},architecture:{stage}};
+      window.fastRevision++;
+      byId("refresh").click();
+    };
+    stage("practice");
+    await until(()=>byId("brainStatus").textContent==="Paused · Saved league clip",
+      "Paused league sample was presented as current self-play");
+    check(byId("brainHelp").textContent.includes("previous league")&&
+      byId("brainGeneration").textContent==="League update 69","Old clip lost its identity");
+    Object.assign(training,{architecture:"motion",hiddenWidth:128,rival:"self",leagueUpdate:70,
+      contactCredit:false,frames:[0,5,10,15].map(tick=>({...frame,tick}))});
+    change("brainSpeed","1");
+    byId("brainPause").click();
+    await until(()=>byId("brainGeneration").textContent==="Practice update 70","Missing design clip");
+    check(byId("brainRival").textContent.includes("self-play")&&byId("brainDriver").textContent==="Norm · Motion"&&
+      byId("brainHelp").textContent.includes("24 training replays")&&
+      byId("brainRewardLabel").textContent==="Decision reward"&&
+      byId("brainRewardNote").textContent.includes("simulated play"),"Incorrect design or reward identity");
+    const prior=reads;
+    training.leagueUpdate=71;
+    byId("refresh").click();
+    await until(()=>reads>prior,"New self-play clip was not polled");
+    await until(()=>byId("brainTime").textContent==="1.0 / 1.0s","Self-play skipped the final frame");
+    check(byId("brainGeneration").textContent==="Practice update 70","Newer self-play interrupted the current clip");
+    await until(()=>byId("brainGeneration").textContent==="Practice update 71","Newer self-play never started");
+    breakdown(1);
+    stage("confirmation");
+    await until(()=>byId("brainHelp").textContent.includes("pause during full-game tests"),
+      "Brain promised new self-play during confirmation");
+    stage("practice",false);
+    await until(()=>byId("brainStatus").textContent==="Paused · Saved self-play"&&
+      byId("brainHelp").textContent.includes("Resume the network comparison"),"Paused trainer marked practice as live");
+    layout();
+    change("brainSpeed","2");
+    window.competitiveLesson=savedLeague;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>byId("brainTraining").textContent==="League training","Saved league did not restore");
     byId("brainLan").click();
     await until(() => visible("brainScene") && byId("brainRival").textContent.includes("on LAN"), "League blocked LAN traces");
+    check(byId("brainDriver").textContent==="Norm · Motion"&&visible("brainWidthNote")&&
+      byId("brainWidth1").textContent==="96 / 128"&&byId("brainWidth2").textContent==="96 / 128",
+      "Brain mislabeled a wider network as a 96-unit driver");
+    layout();
     check(!visible("brainRewardBox") && !byId("brainRewardNote").textContent && !byId("brainGeneration").textContent.includes("League") &&
       !/learner|champion/i.test(byId("brainHelp").textContent), "LAN inherited league or legacy learner details");
     delete training.leagueUpdate;

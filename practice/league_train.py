@@ -582,4 +582,8 @@ if __name__ == "__main__":
     parser.add_argument("--watch", action="store_true")
     args = parser.parse_args()
     with exclusive("match-learning"), exclusive("competitive"):
-        Training(HOME, args.workers).run(args.watch)
+        if (HOME/"competitive/league/design.enabled").is_file():
+            from league_search import Search
+            Search(HOME, args.workers).run(args.watch)
+        else:
+            Training(HOME, args.workers).run(args.watch)

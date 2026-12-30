@@ -57,11 +57,17 @@ def infer(frames, device):
     if rows.ndim != 2 or rows.shape[1] not in (58, 100, 142):
         raise ValueError("Expected native replay frames")
     n, count = len(rows), (rows.shape[1]-16)//21
-    out = rows.new_full((n, count, 3), torch.nan)
     if n < 2:
-        return out
+        return rows.new_full((n, count, 3), torch.nan)
     raw = rows[:, 16:].reshape(n, count, 21)
-    free = _free(rows, raw)
+    return solve_flight(rows, raw, _free(rows, raw))
+
+
+def solve_flight(rows, raw, free):
+    """Estimate average axes between two distinct, uninterrupted car packets."""
+    n, count = raw.shape[:2]
+    device = rows.device
+    out = rows.new_full((n, count, 3), torch.nan)
     # Frame timestamps describe the recording, not the individual network
     # updates. A car can repeat for several frames and then advance 7-11
     # physics ticks. Label only the first occurrence of a distinct packet.

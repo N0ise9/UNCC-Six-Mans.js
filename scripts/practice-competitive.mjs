@@ -360,11 +360,85 @@ function replayStudy(row, updates) {
   return result;
 }
 
+export const architectures = Object.freeze(["baseline", "residual", "attention", "motion", "gru", "joint"]);
+
+function designMatch(row) {
+  if (!record(row) || !record(row.byMode)) return null;
+  const read = entry => record(entry) && result({ ...entry, games:entry.games ?? entry.wins + entry.draws + entry.losses });
+  const combined = read(row);
+  if (!combined) return null;
+  const byMode = {};
+  for (const mode of modes) {
+    const part = row.byMode[mode];
+    if (part == null) continue;
+    const score = read(part);
+    if (!score) return null;
+    byMode[mode] = score;
+  }
+  if (Object.keys(combined).some(k =>
+      Object.values(byMode).reduce((sum, entry) => sum + entry[k], 0) !== combined[k])) return null;
+  return { ...combined, byMode };
+}
+
+function designValidation(row) {
+  if (!record(row) || !count(row.airSamples)) return null;
+  const output = { airSamples:row.airSamples };
+  for (const k of ["pitch", "yaw", "roll", "steer", "throttle", "buttons", "pitchExtreme", "expectedExtreme"]) {
+    const usable = row.airSamples || !["pitch", "pitchExtreme", "expectedExtreme"].includes(k);
+    const limit = ["buttons", "pitchExtreme", "expectedExtreme"].includes(k) ? 1 : 2;
+    output[k] = usable && points(row[k]) && row[k] <= limit ? row[k] : null;
+  }
+  return output;
+}
+
+function architectureSearch(row) {
+  const keys = ["cycle", "rung", "rungs", "trained", "validation", "skipped", "index", "total",
+    "waves", "target", "champion", "games", "planned"];
+  if (row?.version !== 1 || !keys.every(k => count(row[k])) || !row.cycle || !row.rung ||
+      row.rung > row.rungs || row.games > row.planned || row.index > row.total ||
+      !["practice", "assessment", "confirmation", "complete"].includes(row.stage) ||
+      !Array.isArray(row.designs) || row.designs.length > architectures.length) return;
+  const output = Object.fromEntries(keys.map(k => [k, row[k]]));
+  output.stage = row.stage;
+  output.incumbent = architectures.includes(row.incumbent) ? row.incumbent : null;
+  if (label(row.message)) output.message = row.message;
+  if (label(row.lastDecision)) output.lastDecision = row.lastDecision;
+  if (count(row.epoch) && row.epoch) output.epoch = row.epoch;
+  if (points(row.peakVRAMMiB)) output.peakVRAMMiB = row.peakVRAMMiB;
+  if (typeof row.inverseEnabled === "boolean") output.inverseEnabled = row.inverseEnabled;
+  const inverse = row.inverseValidation;
+  if (count(inverse?.validation) && inverse.validation > 0 &&
+      [inverse.mae, inverse.p95].every(values => Array.isArray(values) && values.length === 3 && values.every(points)))
+    output.inverseValidation = { validation:inverse.validation, maxError:Math.max(...inverse.mae),
+      maxP95:Math.max(...inverse.p95) };
+  for (const key of ["airLabels", "simulations"]) if (count(row[key])) output[key] = row[key];
+  output.designs = [];
+  const fields = ["params", "updates", "examples", "simSteps"];
+  for (const entry of row.designs) {
+    if (!architectures.includes(entry?.name) || output.designs.some(d => d.name === entry.name) ||
+        typeof entry.active !== "boolean" || !fields.every(k => count(entry[k]))) continue;
+    const drills = entry.drills;
+    output.designs.push({
+      name:entry.name, active:entry.active, ...Object.fromEntries(fields.map(k => [k, entry[k]])),
+      seconds:points(entry.seconds) ? entry.seconds : null,
+      latencyMs:points(entry.latencyMs) ? entry.latencyMs : null,
+      validation:designValidation(entry.validation), match:designMatch(entry.match),
+      drills:record(drills) && count(drills.defense) && drills.defense <= 24 &&
+        count(drills.recovery) && drills.recovery <= 18 && count(drills.approaches) && drills.approaches <= 120
+        ? { defense:drills.defense, recovery:drills.recovery, approaches:drills.approaches,
+            ...(count(drills.positioning) && drills.positioning <= 24 ? { positioning:drills.positioning } : {}) } : null
+    });
+  }
+  return output;
+}
+
 function leagueSnapshot(row) {
   const metrics = { league:true, phase:row.phase, updatedAt:row.updatedAt };
   // An incomplete first report still needs live stop controls.
   if (count(row.parentGeneration)) metrics.parentGeneration = row.parentGeneration;
   if (label(row.device)) metrics.device = row.device;
+  const search = architectureSearch(row.architecture);
+  if (search) metrics.architecture = search;
   if (!count(row.updates) || !count(row.championUpdate) || row.championUpdate > row.updates) return metrics;
   for (const key of ["updates", "championUpdate", "historyUpdate", "historyAcademyUpdate", "workers", "nextExam",
     "sessions", "promotions", "fields", "window", "waves", "decisions", "fineDecisions", "moveUpdates", "moveChosen", "moveOffered"])

@@ -25,6 +25,69 @@ function leagueReport() {
     exam, lastExam, examHistory:[lastExam], private:"private" };
 }
 
+test("network search exports aggregate design results separately from the saved league", () => {
+  const game = { games:4, wins:2, losses:1, draws:1, goalsFor:7, goalsAgainst:4, seed:"private" };
+  const match = { games:12, wins:6, draws:3, losses:3, goalsFor:21, goalsAgainst:12,
+    byMode:{ 1:game, 2:game, 3:game }, starts:"private" };
+  const validation = { pitch:.37, yaw:.25, roll:.26, steer:.12, throttle:.1, buttons:.75, airSamples:145,
+    pitchExtreme:.6, expectedExtreme:.14, file:"private" };
+  const design = { name:"baseline", active:false, params:95438, updates:19, examples:11025, simSteps:180, seconds:77.45, latencyMs:.04,
+    validation, match, drills:{ approaches:84, defense:14, recovery:10, attempts:"private" }, packet:"private" };
+  const architecture = { version:1, stage:"assessment", cycle:1, rung:2, rungs:3, trained:28, validation:9,
+    index:41, total:315, waves:5, target:12, skipped:4, champion:0, games:15, planned:36, incumbent:"motion",
+    designs:[design, { ...design, name:"motion", active:true, validation:null, match:null, drills:null }],
+    message:"Running mirrored games", cursor:"private", lastDecision:"Motion cleared confirmation.", epoch:4, peakVRAMMiB:1355,
+    airLabels:7714, inverseEnabled:true, simulations:14,
+    inverseValidation:{ validation:2035, mae:[.01,.02,.015], p95:[.03,.04,.07], weights:"private" } };
+  const row = { ...leagueReport(), architecture };
+  const project = () => competitiveSnapshot(row).metrics;
+  const report = project();
+  assert.equal(report.architecture.designs[0].match.byMode[1].goalsFor, 7);
+  assert.equal(report.architecture.designs[0].match.games, 12);
+  assert.equal(report.architecture.designs[0].validation.buttons, .75);
+  assert.equal(report.architecture.designs[0].validation.pitchExtreme, .6);
+  assert.equal(report.architecture.designs[0].validation.expectedExtreme, .14);
+  assert.equal(report.architecture.designs[0].seconds, 77.45);
+  assert.equal(report.architecture.designs[0].latencyMs, .04);
+  assert.equal(report.architecture.designs[1].match, null);
+  assert.equal(report.architecture.incumbent, "motion");
+  assert.equal(report.architecture.message, "Running mirrored games");
+  assert.equal(report.architecture.lastDecision, "Motion cleared confirmation.");
+  assert.equal(report.architecture.peakVRAMMiB, 1355);
+  assert.equal(report.architecture.epoch, 4);
+  assert.equal(report.architecture.airLabels, 7714);
+  assert.equal(report.architecture.inverseEnabled, true);
+  assert.deepEqual(report.architecture.inverseValidation, { validation:2035, maxError:.02, maxP95:.07 });
+  assert.equal(report.architecture.simulations, 14);
+  assert.equal(report.exam.completed, 36);
+  assert.equal(JSON.stringify(report).includes("private"), false);
+  game.wins++;
+  design.drills.recovery = 19;
+  validation.airSamples=0;
+  validation.buttons=72;
+  design.latencyMs=-1;
+  design.seconds=Infinity;
+  architecture.inverseValidation.mae[0]=Infinity;
+  architecture.message="D:\\private\\file";
+  architecture.designs.push(design, { ...design, name:"unknown" });
+  const changed = project().architecture;
+  assert.equal(changed.message, undefined);
+  assert.equal(changed.inverseValidation, undefined);
+  assert.equal(changed.designs.length, 2);
+  const first=changed.designs[0];
+  assert.equal(first.match, null);
+  assert.equal(first.drills, null);
+  assert.equal(first.validation.pitch, null);
+  assert.equal(first.validation.pitchExtreme, null);
+  assert.equal(first.latencyMs, null);
+  assert.equal(first.seconds, null);
+  assert.equal(first.validation.buttons, null);
+  assert.equal(first.validation.steer, .12);
+  architecture.rung=4;
+  assert.equal(project().architecture, undefined);
+  assert.equal(project().exam.completed, 36);
+});
+
 test("champion checks expose only verified replay control and kickoff totals", () => {
   const row = leagueReport(), read = () => competitiveSnapshot(row).metrics.exam.handoff;
   assert.equal(read(), undefined);

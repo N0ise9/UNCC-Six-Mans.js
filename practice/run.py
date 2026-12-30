@@ -90,6 +90,14 @@ def status():
             path = HOME / "competitive/status.json"
             if path.is_file():
                 c = json.loads(path.read_bytes())
+                if search := c.get("architecture"):
+                    print(f"Architecture search | {c.get('phase')} | {search['stage']} | "
+                          f"cycle {search['cycle']}, round {search['rung']} | "
+                          f"champion {search['champion']:,}")
+                    print(f"Trained on {search['trained']:,} games | "
+                          f"{search['validation']:,} validation games | "
+                          f"{search['games']}/{search['planned']} assessment games")
+                    return
                 if c.get("league") is True:
                     print(f"Autonomous League | {c.get('phase')} | update {c.get('updates', 0):,} | "
                           f"champion {c.get('championUpdate', 0):,}")

@@ -32,7 +32,13 @@ def driver(snapshot):
         moves = replace(moves, direct_spawns=snapshot["directSpawns"])
         if moves.direct_spawns and not fast:
             raise ValueError("A direct kickoff requires the precision driver")
-    return Direct(copy.export().weights, moves, precision=fast)
+    design = None
+    if "design" in snapshot:
+        from league_live import _design
+        if not fast:
+            raise ValueError("A design requires the precision driver")
+        design = _design(snapshot["design"])
+    return Direct(copy.export().weights, moves, precision=fast, design=design)
 
 
 def pin(trainer):

@@ -21,6 +21,7 @@ from policy import publish_checkpoint
 
 
 FILE = "champion.npz"
+DESIGN_FILE = "design-champion.npz"
 LAYERS = ("0.weight", "0.bias", "2.weight", "2.bias", "4.weight", "4.bias")
 
 
@@ -44,8 +45,33 @@ def _actor(arrays, precision=False, direct_spawns=0):
     return Direct(weights, moves, precision=precision)
 
 
+def _design(packet):
+    """Validate a CPU training export or an unpickled numeric LAN packet."""
+    from league_design_cpu import Policy
+    if not isinstance(packet, dict) or not isinstance(packet.get("weights"), dict):
+        raise ValueError("Incomplete design packet")
+    try:
+        return Policy(dict(version=packet.get("version"), name=packet.get("name"),
+                           weights={k: _array(a) for k, a in packet["weights"].items()}))
+    except (TypeError, AttributeError) as exc:
+        raise ValueError("Invalid design weights") from exc
+
+
 def publish(folder, snapshot, generation, academy):
     """Call after committing champion.pt, never from the learner's save path."""
+    if "design" in snapshot:
+        raise ValueError("Design champions require a separate publication")
+    _publish(folder, snapshot, generation, academy, None)
+
+
+def publish_design(folder, snapshot, generation, academy):
+    """Publish only a confirmed winner, preserving the legacy champion pair."""
+    if snapshot.get("precision") is not True:
+        raise ValueError("A design champion requires midpoint controls")
+    _publish(folder, snapshot, generation, academy, _design(snapshot.get("design")))
+
+
+def _publish(folder, snapshot, generation, academy, design):
     update = snapshot.get("leagueUpdate", snapshot.get("update"))
     metadata = (generation, update, academy["run"], academy["generation"], academy["count"])
     if (any(type(n) is not int or not 0 <= n < 2**63 for n in metadata) or generation+update >= 2**63
@@ -60,15 +86,20 @@ def publish(folder, snapshot, generation, academy):
     _actor(arrays, fast, mask)
     # v3 extends the precision header only when a learned kickoff is selected.
     header = np.asarray((3, *metadata, mask) if mask else (2 if fast else 1, *metadata), np.int64)
+    extra = {}
+    if design is not None:
+        header = np.asarray((4, *metadata, mask), np.int64)
+        extra = {"design."+key: value for key, value in design.w.items()}
+        extra["architecture"] = np.asarray(design.name)
     digest = np.frombuffer(sha256((folder/"champion.pt").read_bytes()).digest(), np.uint8)
     handle = tempfile.NamedTemporaryFile(dir=folder, delete=False)
     temporary = Path(handle.name)
     try:
         with handle:
-            np.savez(handle, *arrays, header=header, digest=digest)
+            np.savez(handle, *arrays, header=header, digest=digest, **extra)
             handle.flush()
             os.fsync(handle.fileno())
-        publish_checkpoint(temporary, folder/FILE)
+        publish_checkpoint(temporary, folder/(DESIGN_FILE if design is not None else FILE))
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -76,17 +107,26 @@ def publish(folder, snapshot, generation, academy):
 def load(home, generation):
     from match_skills import Skills
     folder = home/"competitive/league"
+    design = (folder/"design.enabled").is_file() and (folder/DESIGN_FILE).is_file()
+    path = folder/(DESIGN_FILE if design else FILE)
     # Close Windows handles before decoding, leaving the trainer free to
     # replace files. A mismatched pair is unavailable until both are ready.
     try:
-        with np.load(BytesIO((folder/FILE).read_bytes()), allow_pickle=False) as archive:
+        with np.load(BytesIO(path.read_bytes()), allow_pickle=False) as archive:
             header, digest = archive["header"], archive["digest"]
-            if (header.dtype != np.int64
-                    or not ((header.shape == (6,) and header[0] in (1, 2))
-                            or (header.shape == (7,) and header[0] == 3 and header[6] > 0))
+            valid_header = ((header.shape == (7,) and header[0] == 4) if design else
+                            (header.shape == (6,) and header[0] in (1, 2)) or
+                            (header.shape == (7,) and header[0] == 3 and header[6] > 0))
+            extra, policy = 0, None
+            if design:
+                weights = {k.removeprefix("design."): archive[k] for k in archive.files
+                           if k.startswith("design.")}
+                policy = _design(dict(name=archive["architecture"].item(), version=1, weights=weights))
+                extra = 1+len(weights)
+            if (header.dtype != np.int64 or not valid_header
                     or (header < 0).any() or header[5] != N or header[1] > generation
                     or int(header[1])+int(header[2]) >= 2**63 or digest.dtype != np.uint8
-                    or digest.shape != (32,) or len(archive.files) != len(SHAPES)+MOVE_ARRAYS+2):
+                    or digest.shape != (32,) or len(archive.files) != len(SHAPES)+MOVE_ARRAYS+2+extra):
                 raise ValueError("Invalid league champion export")
             arrays = [archive[f"arr_{i}"] for i in range(len(SHAPES)+MOVE_ARRAYS)]
         if digest.tobytes() != sha256((folder/"champion.pt").read_bytes()).digest():
@@ -94,8 +134,11 @@ def load(home, generation):
         motors = Skills(home/"academy", export=home/"match/skills").rows
         if header[3] != motors["run"][0] or header[4] != motors["generation"][-1]:
             raise ValueError("League champion and Academy do not match")
-        mask = int(header[6]) if header[0] == 3 else 0
-        return int(header[1]), int(header[2]), _actor(arrays, precision=bool(header[0] >= 2), direct_spawns=mask)
+        mask = int(header[6]) if header[0] >= 3 else 0
+        actor = _actor(arrays, precision=bool(header[0] >= 2), direct_spawns=mask)
+        if design:
+            actor = replace(actor, design=policy)
+        return int(header[1]), int(header[2]), actor
     except (OSError, KeyError, IndexError, TypeError, AttributeError, BadZipFile, EOFError, OverflowError) as exc:
         raise ValueError("League champion unavailable") from exc
 

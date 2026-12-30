@@ -177,6 +177,8 @@ class Session:
                            controlUpdates=self.updates, foundationGeneration=self.foundation)
             if isinstance(self.actor, Direct):
                 payload["autonomous"] = True
+                if self.actor.design is not None:
+                    payload["architecture"] = self.actor.design.name
             if self.writer is None:
                 self.report(payload)
             elif self.receipt is None or self.receipt.done():
@@ -226,6 +228,7 @@ class Driver:
         self.last = None
         self.direct = None
         self.trace_play = object()
+        self.design_seat = None
         if self.actor is not None:
             from match_free_play import Adapter
             self.direct = Adapter(self.actor, None, home=getattr(self.session, "home", None),
@@ -239,6 +242,14 @@ class Driver:
         if self.changed:
             self.reset()
         me = f.me
+        if self.autonomous and self.actor.design is not None:
+            # A respawn or substitution can happen on a refinement packet.
+            # Never let the preceding seat's half-tick decision drive it.
+            seat = me.id, me.team, me.demolished, f.scores
+            if self.design_seat is not None and (seat != self.design_seat
+                    or f.kickoff and self.was_kickoff is False):
+                self.reset(same_game=True)
+            self.design_seat = seat
         tick = round(120*f.time)
         self.touch |= f.touched
         if self.last_tick == tick:
@@ -266,7 +277,12 @@ class Driver:
                 action, _ = self.direct.step(frame, assignment, action, prepared=prepared,
                                              key=None if self.autonomous else self.seat.key)
                 if observe:
-                    brain.offer(self.trace_play, self.actor, self.session.generation, frame, prepared, action,
+                    actor = self.actor
+                    if self.autonomous and actor.design is not None:
+                        # The writer can run after the next decision. Freeze
+                        # the exact window without duplicating model weights.
+                        actor = replace(actor, motion_history=self.direct.weights.motion_history.copy())
+                    brain.offer(self.trace_play, actor, self.session.generation, frame, prepared, action,
                                 self.direct.move)
                 if eligible and self.session.control_mode == "learner" and self.session.experience is not None:
                     self.session.experience.offer(frame)

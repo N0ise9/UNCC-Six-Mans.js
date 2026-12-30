@@ -38,6 +38,10 @@ class Direct:
     weights: tuple[np.ndarray, ...]
     moves: object = None
     precision: bool = False
+    # Design weights may be shared by many seats. Only an Adapter binds
+    # the optional per-seat window, which is never part of a checkpoint.
+    design: object = None
+    motion_history: object = None
 
 
 class _DirectRecord(NamedTuple):
@@ -90,9 +94,15 @@ def _validate_observation(x, direct=False):
 
 
 def layers_for(weights, x):
-    """The two signed hidden layers and output from one deterministic forward pass."""
+    """The two hidden layers and output from one deterministic forward pass."""
     direct = isinstance(weights, Direct)
     _validate_observation(x, direct)
+    if direct and weights.design is not None:
+        history = weights.motion_history
+        if history is None:
+            from league_design_cpu import HISTORY
+            history = np.zeros(HISTORY, np.float32)
+        return weights.design.trace(x, history)
     w1, b1, w2, b2, w3, b3 = weights.weights if direct else weights
     hidden = np.tanh(w1 @ x + b1)
     second = np.tanh(w2 @ hidden + b2)
@@ -110,6 +120,10 @@ def output_for(weights, x):
 def sample(weights, x, rng):
     """Sample once per motor interval. None selects deterministic inference."""
     direct = isinstance(weights, Direct)
+    if direct and weights.design is not None and rng is not None:
+        # A joint policy conditions its axes on the sampled buttons.
+        # The GPU training sampler owns that distribution and likelihood.
+        raise ValueError("Design CPU drivers require deterministic evaluation")
     output = output_for(weights, x)
     mean, log_std, shift = _parameters(output, np.tanh)
     logits = (PRESSES if direct else TOGGLES) + shift

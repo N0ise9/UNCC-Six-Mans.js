@@ -24,6 +24,10 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
     """Re-run the exact inference without exploration. Never take a new random draw."""
     direct = isinstance(weights, Direct)
     h1, h2, out = layers_for(weights, x)
+    if direct and weights.design is not None:
+        # The v1 dashboard displays 96 cells per layer. Keep the actual
+        # leading activations and indicate the full width in the packet.
+        h1, h2 = h1[:96], h2[:96]
     if expected is not None and not np.allclose(out, expected, rtol=1e-5, atol=1e-5):
         raise ValueError("Policy changed before inspection")
     mean, _, logits = _parameters(out, np.tanh)
@@ -63,10 +67,13 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
 
 
 def snapshot(source, weights, generation, rival, side, mode, frames):
-    return dict(version=1, source=source, precision=getattr(weights, "precision", False),
+    data = dict(version=1, source=source, precision=getattr(weights, "precision", False),
                 driver="autonomous" if isinstance(weights, Direct) else "assisted",
                 updated=round(time()*1000), generation=int(generation), rival=rival,
                 side=int(side), mode=int(mode), frames=list(frames))
+    if isinstance(weights, Direct) and weights.design is not None:
+        data.update(architecture=weights.design.name, hiddenWidth=weights.design.width)
+    return data
 
 
 def publish(home, weights, generation, game):

@@ -16,6 +16,29 @@ Run `npm run practice:setup-neural` once to install the neural trainer. The sepa
 2. Build the current CUDA simulator with `npm run practice:setup-gpu`. The league needs at least 5 GiB of free GPU memory at startup. Install the [verified Nexto files](TEACHER-PILOT.md) in `sparring/nexto` under the practice data folder.
 3. Pause the previous trainer and wait for it to save. Choose **Start league training** in **Autonomous League**. [Start Norm Practice.cmd](../Start%20Norm%20Practice.cmd) remembers the selected trainer. Training runs independently of Rocket League and never launches the game.
 
+### Comparing neural networks
+
+With a saved replay learner, pause training and wait for the save to finish. Put an empty `league/design.enabled` file under the competitive data folder and resume from **Autonomous League**. The desktop launcher and dashboard use the same exclusive trainer slot. The previous league and its unfinished exam remain saved. **Show saved league report** displays that older run.
+
+The comparison starts six fresh networks. Baseline uses the previous two-layer layout. Residual uses wider layers and skip connections. Attention reads the ball, teammates and opponents as separate objects. Motion adds changes across six previous 15 Hz observations. GRU learns a recurrent summary of that window. Joint controls uses the motion window and conditions all five analog axes on jump, boost and slide together. Every model can refine its controls at 30 Hz. A separate value head learns from simulation.
+
+* The reader starts at the saved replay cursor, wraps to the beginning and covers the skipped prefix before starting the next pass. Each active network sees the same games, frame order and history perturbations. Only the compatible parts of the previous learner's predictions that agree with measured labels influence the initial training. This influence fades over 20 million examples.
+* About one game in ten is reserved by replay fingerprint. No gradients or simulated starts come from these games. Compare average absolute control error and button F1 over the most recent 32 held-out games. Lower error and higher F1 are better. Strong pitch shows how often predicted and estimated stick positions exceed 90% magnitude.
+* Replays omit some inputs. Flight dynamics, measured flip impulses and a separately validated ensemble of three inverse models estimate a subset of them. Uncertain axes receive no imitation loss. Estimator accuracy comes from known RocketSim commands and may differ in recorded matches. The actor sees past and present observations only.
+* Approximately every 24 training games, all active designs run separate GPU self-play from the same set of up to 64 positions for up to four seconds. Both teams supply experience. Resets require all cars to be grounded, separated and have known fuel. Pad timers and wheel state are approximate. The recorded actions stop at handover. PPO uses the simulated consequences and can stop a second optimization pass early if the policy changes too far. With **Brain** open, each new clip follows one seat until the end of the play, a demolition or the four-second cutoff. Clips rotate among designs and pause during assessments.
+
+| Round | Additional training games per active design | Full games per design | Designs kept |
+| --- | ---: | ---: | ---: |
+| 1 | 384 | 12 | 3 of 6 |
+| 2 | 768 | 24 | 2 of 3 |
+| 3 | 1,536 | 36 | 1 of 2 |
+
+Each round uses new mirrored starts in 1v1, 2v2 and 3v3 against the same frozen champion. The trainer checks the exported controller against the GPU, calibrates kickoffs and runs driving diagnostics. Match points decide the ranking. Ties use the weakest mode, goal difference, saves, recoveries, approaches and then parameter count. Only the leader enters the independent league exam. The exam has 72 full games with up to 72 additional games for confirmation and includes Nexto as an external comparison. A leader can lose this exam. LAN keeps the last approved champion until a promotion.
+
+The leader continues studying the library with another exam every 2,048 training replays. After eight exams all six designs resume from their individual checkpoints. They receive matching new examples in a round but may have different lifetime totals. The displayed saved champion and driver records describe actual deployments and evaluations. A higher replay score alone cannot establish stronger play.
+
+The trainer saves weights, optimizer states, replay fingerprints, cursor, random states and finished assessment results to `league/design-search.pt`. Unfinished matches restart on the same draw. Confirmed drivers are archived in `league/champions` and published separately to `league/design-champion.npz`. The original `league/champion.pt`, `league/champion.npz`, `league/training.pt` and `league/replay-training.pt` stay intact. To return to the previous learner, pause, wait for the save, remove only `league/design.enabled`, then resume. The comparison is tied to the original replay checkpoint and refuses to mix runs if that file has changed.
+
 ### Learning from the replay library
 
 For an existing league, pause at a saved checkpoint, create an empty `league/replay.enabled` file under the competitive data folder and start the league. The first run reads the existing learner and saves a separate `league/replay-training.pt`. This file becomes the resume point for the same dashboard and desktop controls. The original `league/training.pt` stays frozen. Only the normal independent promotion test can replace the champion that LAN uses.

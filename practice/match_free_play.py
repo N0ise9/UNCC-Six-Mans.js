@@ -76,6 +76,13 @@ class Adapter:
     def __init__(self, weights, rng, *, home=None, foundation=None):
         self.weights, self.rng = weights, rng
         self.direct = isinstance(weights, match_freedom.Direct)
+        self.design = self.direct and weights.design is not None
+        self.pending_motion = None
+        if self.design:
+            from league_design_cpu import HISTORY
+            if not weights.precision or rng is not None:
+                raise ValueError("Expected a frozen precision design")
+            self.weights = replace(weights, motion_history=np.zeros(HISTORY, np.float32))
         self.context = Context()
         self.senses = self.fast_obs = None
         if self.direct and weights.precision:
@@ -83,7 +90,7 @@ class Adapter:
             self.senses = Senses()
         self.sequence = self.move = None
         self.academy = None
-        if self.direct and weights.moves is not None and home is not None and foundation is not None:
+        if self.direct and not self.design and weights.moves is not None and home is not None and foundation is not None:
             from match_rollout import Seat
             self.academy = Seat(home, foundation, None)
             self.counts, self.skills = Counter(), Counter()
@@ -91,6 +98,21 @@ class Adapter:
         self.last = self.key = self.opening = self.delta = None
 
     def prepare(self, frame, assignment, proposal):
+        if self.design:
+            from league_design_cpu import motion
+            last, window = self.last, self.weights.motion_history
+            if last and (last.me.id != frame.me.id or last.me.team != frame.me.team
+                         or last.me.demolished != frame.me.demolished
+                         or frame.scores != last.scores or (frame.kickoff and not last.kickoff)
+                         or frame.time < last.time or frame.time-last.time > .15):
+                from league_senses import Senses
+                self.context, self.senses = Context(), Senses()
+                self.sequence = self.move = self.opening = self.last = self.pending_motion = None
+                self.previous = Controls()
+                window.fill(0.)
+            elif self.pending_motion is not None:
+                window[:-1] = window[1:]
+                window[-1] = self.pending_motion
         # The rank describes spawn geometry only. Keep it fixed through
         # the approach, including a team-relative left tie on either color.
         if not frame.kickoff:
@@ -101,6 +123,10 @@ class Adapter:
                          self.opening, self.previous, None if self.direct else proposal)
         if self.senses is not None:
             self.senses.write(x, frame)
+        if self.design:
+            # Commit this sample at the next main observation. Both halves
+            # of this decision use exactly the same six prior main ticks.
+            self.pending_motion = None if frame.me.demolished else motion(x)
         return x
 
     def step(self, frame, assignment, proposal, *, key=None, prepared=None):
@@ -108,7 +134,7 @@ class Adapter:
             return proposal, None
         obs = self.prepare(frame, assignment, proposal) if prepared is None else prepared
         if self.direct:
-            if self.weights.moves is not None:
+            if self.weights.moves is not None and (not self.design or frame.kickoff):
                 if self.sequence is None:
                     from match_moves import Sequence
                     self.sequence = Sequence()
@@ -136,6 +162,10 @@ class Adapter:
                         if self.sequence.run > 0:
                             self.sequence.run = 0
             else:
+                # Designs retain the verified kickoff launches. Once play
+                # opens, neither their library nor an old selector can take
+                # over the design's controls or suppress a midpoint.
+                self.sequence = self.move = None
                 self.held, record = match_freedom.sample(self.weights, obs, self.rng)
             if self.senses is not None:
                 self.fast_obs = obs if self.move is None or not self.move.taken else None
