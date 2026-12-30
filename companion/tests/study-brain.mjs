@@ -58,6 +58,26 @@ test("Brain traces expose only known network names and the actual hidden width",
   }
 });
 
+test("all 96 decisions and six LAN frames can carry bounded large-network activity", t => {
+  const { save, read } = home(t);
+  const bytes = Buffer.alloc(18262);
+  for (const offset of [0, 24, 160]) bytes.fill(255, offset, offset+4);
+  const network = bytes.toString("base64");
+  for (const source of ["training", "lan"]) {
+    const row = { ...trace(source, source === "training" ? 96 : 6), driver:"autonomous",
+      architecture:"large", hiddenWidth:512, precision:true };
+    if (source === "training") Object.assign(row,{ leagueUpdate: 4, rival:"self" });
+    row.frames.forEach(v => { v.network=network; });
+    save(row);
+    assert.deepEqual(read(source).sample, row);
+    for (const broken of [network.slice(2), network.replace(/^./," "), Buffer.alloc(18262).toString("base64")]) {
+      row.frames[1].network=broken;
+      save(row);
+      assert.equal(read(source).sample, null);
+    }
+  }
+});
+
 test("network practice accepts verified self-play with optional credits and keeps older self clips separate", t => {
   const { save, read } = home(t);
   const row = { ...trace("training", 60), driver:"autonomous", leagueUpdate:231, generation:350,
@@ -270,6 +290,13 @@ test("only authenticated empty dashboard POSTs can request the two brain feeds",
     assert.deepEqual(await response.json(), { sample: null });
   }
   assert.deepEqual(requests, ["training", "lan"]);
+  const cached = await listenForTraining(assert.fail, null, null, null, () => ({sample:{ updated:777 }}));
+  t.after(() => cached.close());
+  const query = after => fetch("http://127.0.0.1:"+cached.config.port+"/brain/training?after="+after,
+    { method:"POST", headers:{ ...headers, "X-Norm-Token":cached.config.token } });
+  assert.equal((await query("777")).status,204);
+  assert.deepEqual(await (await query("776")).json(), { sample:{ updated:777 } });
+  assert.equal((await query("777&extra=1")).status,403);
   const other = await listenForTraining(assert.fail);
   t.after(() => other.close());
   assert.equal((await fetch("http://127.0.0.1:" + other.config.port + "/brain/lan", {

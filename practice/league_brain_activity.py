@@ -1,0 +1,36 @@
+"""Compact read-only activations from a main control pass. No policy weights."""
+from base64 import b64encode
+
+import numpy as np
+
+
+ATTENTION = (6 + 34 + 32)*4
+WIDTH = ATTENTION + 1024 + 512 + 192 + 72*128 + 192 + 512 + 4*1536 + 13 + 40 + 128 + 1
+
+
+def encode(activity, count=None):
+    """Pack one NumPy decision or a batch of GPU decisions in the same order.
+
+    Use unsigned bytes for attention probabilities and signed softsign bytes
+    elsewhere. A single batched transfer avoids a GPU sync for every layer.
+    """
+    pools = activity["pools"]
+    parts = [weights for weights, _, _ in pools]
+    parts.extend([activity["history"], activity["projection"], activity["queries"]])
+    parts.extend(v for _, keys, values in pools for v in (keys, values))
+    parts.extend([activity["context"], activity["narrow0"]])
+    for i in range(4):
+        parts.extend([activity[f"wide{i}"], activity[f"narrow{i+1}"]])
+    parts.extend(activity[k] for k in ("actor", "offsets", "value", "estimate"))
+    if count is None:
+        rows = np.concatenate([v.reshape(-1) for v in parts])[None]
+    else:
+        import torch
+        rows = torch.cat([v.reshape(count, -1) for v in parts], 1).cpu().numpy()
+    if rows.shape[1] != WIDTH or not np.isfinite(rows).all():
+        raise ValueError("Invalid large network trace")
+    packed = np.empty(rows.shape, dtype=np.uint8)
+    packed[:, :ATTENTION] = np.rint(rows[:, :ATTENTION]*255.)
+    a = rows[:, ATTENTION:]
+    packed[:, ATTENTION:] = np.rint(a/(1.+np.abs(a))*127.).astype(np.int8).view(np.uint8)
+    return [b64encode(row).decode("ascii") for row in packed]

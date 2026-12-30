@@ -9,6 +9,7 @@ import torch.nn.functional as F
 import league_imitation as imitation
 import league_play_targets as play
 import league_large_targets as sequence
+from league_large_accuracy import LargeAccuracy
 from league_design_lessons import Student, control_loss, joint_raw
 from league_design_sim import Step, distribution, advantage
 from match_freedom import _parameters, PRESSES
@@ -33,6 +34,7 @@ class LargeStudent(Student):
 
     def __init__(self, device, saved=None):
         super().__init__("large", device, saved)
+        self.validation = LargeAccuracy(self.validation.rows)
         self.ppo_graph = None
         if not saved:
             self.ppo.param_groups[0]["lr"] = .000004

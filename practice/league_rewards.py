@@ -9,6 +9,7 @@ from league_contests import Contests
 from league_mechanics import Mechanics
 from league_passing import Passing
 from league_rotation import Rotation
+from match_policy import BASE_WIDTH
 from match_priorities import CONCEDE, OPPONENT, RESULT
 
 
@@ -150,6 +151,10 @@ class Reward:
         self.threat, directed = self.paths(f.ball)
         coast = f.ball.clone()
         coast[:, 3:6] = 6000.*x[:, 0, 18:21]
+        # Sliding friction depends on spin as well as velocity. A new hit
+        # cannot spin the no-touch comparison in the shooter's favor.
+        if coast.shape[1] >= 9 and x.shape[-1] >= BASE_WIDTH+19:
+            coast[:, 6:9] = 6.*x[:, 0, BASE_WIDTH+15:BASE_WIDTH+18]
         outlook = self.attack.opportunity(f if next_fields is None else next_fields, coast)
         delta_car = x[..., 15:18]*self.offset
         gap = delta_car.norm(dim=-1)

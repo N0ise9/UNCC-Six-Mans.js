@@ -267,7 +267,8 @@ class Search:
         totals = {name: None for name in students}
         air = count = steps = 0
         size, = {student.batch_size for student in students.values()}
-        for batch in batches(frames, "cuda", self.inverse, large=s.get("large", False)):
+        for batch in batches(frames, "cuda", self.inverse, large=s.get("large", False),
+                             validation=validation):
             if validation:
                 for name, student in students.items():
                     metrics = student.validation.measure(student.model, batch, student.bias)

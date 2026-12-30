@@ -2485,7 +2485,7 @@ async function verify(firstVisit, skills) {
       source: "training", rival: "Nexto", frames: [frame] };
     let reads = 0;
     window.fetch = async url => {
-      const sample = url.endsWith("/brain/training") ? training :
+      const sample = url.split("?")[0].endsWith("/brain/training") ? training :
         { ...training, source: "lan", rival: "LAN", frames: [{ ...frame, reward: null }] };
       reads++;
       return { ok: true, json: () => ({ sample: { ...sample, updated: Date.now() } }) };
@@ -2622,6 +2622,33 @@ async function verify(firstVisit, skills) {
     check(byId("brainHelp").textContent.includes("6.4 seconds")&&
       byId("brainWidth1").textContent==="96 / 512"&&byId("brainWidth2").textContent==="96 / 512"&&
       byId("brainHelp").textContent.includes("five-minute matches"),"Large self-play inherited old cadence or width");
+    const activity = new Uint8Array(18262);
+    activity.fill(255,0,4);
+    activity[288]=64;
+    training.frames=[{...frame,network:btoa(String.fromCharCode(...activity))}];
+    training.leagueUpdate=73;
+    change("brainSpeed","live");
+    byId("refresh").click();
+    await until(()=>visible("brainNetwork"),"Missing full network");
+    check(visible("brainHistory")&&byId("brainWidth1").textContent==="512"&&!visible("brainLayer1")&&
+      byId("brainFlow").querySelectorAll("article").length===6&&
+      byId("brainNetwork").querySelectorAll("canvas").length===19&&
+      byId("brainAttention").textContent.includes("Ball · 100%"),"Incomplete activity maps");
+    const memory=byId("brainHistory"),bounds=memory.getBoundingClientRect();
+    memory.onpointermove({ clientX:bounds.left+1,clientY:bounds.top+1 });
+    memory.click();
+    check(byId("brainInspect").textContent.includes("Pinned")&&
+          byId("brainNetworkRead").textContent.includes("2.13s ago"),"Motion history inspection failed");
+    byId("brainFirst").click();
+    check(byId("brainNetwork").getBoundingClientRect().top<byId("brainField").getBoundingClientRect().top,
+      "Network-first order ignored");
+    const expand=byId("brainPools").querySelector("button");
+    expand.click();
+    check(expand.getAttribute("aria-expanded")==="true","Could not expand attention channels");
+    layout();
+    expand.click();
+    byId("brainFirst").click();
+    training.frames=[frame];
     Object.assign(training,{architecture:"motion",hiddenWidth:128,leagueUpdate:71});
     change("brainSpeed","2");
     window.competitiveLesson=savedLeague;
@@ -2630,6 +2657,7 @@ async function verify(firstVisit, skills) {
     await until(()=>byId("brainTraining").textContent==="League training","Saved league did not restore");
     byId("brainLan").click();
     await until(() => visible("brainScene") && byId("brainRival").textContent.includes("on LAN"), "League blocked LAN traces");
+    check(!visible("brainNetwork")&&!visible("brainHistory"),"Old network stayed visible on a different driver");
     check(byId("brainDriver").textContent==="Norm · Motion"&&visible("brainWidthNote")&&
       byId("brainWidth1").textContent==="96 / 128"&&byId("brainWidth2").textContent==="96 / 128",
       "Brain mislabeled a wider network as a 96-unit driver");

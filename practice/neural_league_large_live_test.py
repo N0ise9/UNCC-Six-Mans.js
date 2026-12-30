@@ -1,4 +1,5 @@
 """End-to-end checks for the large driver's training, exam and LAN handoff."""
+from base64 import b64decode
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest import TestCase
@@ -13,6 +14,7 @@ import match_brain
 import neural_league_design_live_test as fixtures
 from competitive_checks import driver
 from league_brain import DesignTrace, Trace
+from league_brain_activity import ATTENTION, WIDTH, encode
 from league_design_cpu import motion
 from league_large import Policy
 from league_precision import midpoint
@@ -127,6 +129,7 @@ class LargeLive(TestCase):
         np.testing.assert_array_equal(actor.motion_history, window)
         self.assertEqual(ctrl, fixtures.command(actor.design, obs, window))
         row = match_brain.decision(actor, obs, f, ctrl, 9, move=move)
+        self.assertEqual(len(b64decode(row["network"])), WIDTH)
         for name, values in zip(("h1", "h2"), actor.design.trace(obs, window)[:2], strict=True):
             self.assertEqual(row[name], match_brain._activity(values[:96]))
         preview = match_brain.snapshot("lan", actor, generation, "LAN", 0, 1, [row])
@@ -153,6 +156,33 @@ class LargeLive(TestCase):
         self.assertEqual(len(clip["frames"]), 2)
         first = clip["frames"][0]
         self.assertEqual((len(first["h1"]), len(first["h2"])), (96, 96))
+        self.assertEqual(len(b64decode(first["network"])), WIDTH)
         hidden = self.model(row.x, row.past)[1]
         axes = 1.1*self.model.actions(hidden, row.a[:, 5:]).tanh()
         np.testing.assert_allclose(first["policy"][:5], axes[1].clamp(-1., 1.).numpy(), atol=1e-6)
+
+    @torch.no_grad()
+    def test_layer_capture_matches_cpu_and_preserves_control_and_rng(self):
+        cpu = driver(self.winner).design
+        x = torch.randn(5, INPUTS)*.3
+        h = torch.randn(5, 32, 32)
+        h[..., -1] = 1.
+        h[0] = 0.
+        state = torch.get_rng_state()
+        expected = self.model(x, h)[0]
+        capture = {}
+        actual = self.model(x, h, activity=capture)[0]
+        torch.testing.assert_close(actual, expected, rtol=0., atol=0.)
+        self.assertTrue(torch.equal(state, torch.get_rng_state()))
+        for i, text in enumerate(encode(capture, len(x))):
+            trace = {}
+            cpu.trace(x[i].numpy(), h[i].numpy(), activity=trace)
+            self.assertEqual(set(capture), set(trace))
+            for k in capture.keys()-{"pools"}:
+                np.testing.assert_allclose(capture[k][i].numpy(), trace[k], atol=3e-6)
+            a, b = [np.frombuffer(b64decode(v), dtype=np.uint8) for v in (text, encode(trace)[0])]
+            self.assertEqual(len(a), 18262)
+            if not i:
+                self.assertFalse(a[ATTENTION-128:ATTENTION].any())
+            np.testing.assert_allclose(a[:ATTENTION], b[:ATTENTION], atol=1)
+            np.testing.assert_allclose(a[ATTENTION:].view(np.int8), b[ATTENTION:].view(np.int8), atol=1)

@@ -143,7 +143,9 @@ class DesignTrace(Trace):
         length = int(end[0, 0])+1 if end.numel() else len(rollout)
         states = torch.stack(self.states)[:length]
         x, h, actions = (sample(k)[:length] for k in ("x", "past", "a"))
-        output, second, first = student.model(x, h, inspect=True)
+        activity = {} if self.name == "large" else None
+        options = {"activity": activity} if activity is not None else {}
+        output, second, first = student.model(x, h, inspect=True, **options)
         # In the joint design the sampled buttons determine the axis means.
         output = joint_raw(student.model, second, output, actions[:, 5:])
         mean, _, shift = _parameters(output, torch.tanh)
@@ -152,5 +154,9 @@ class DesignTrace(Trace):
         values = (states, x, first[:, :96], second[:, :96], policy, path, valid, sample("value"),
                   sample("earned"), actions.clamp(-1, 1), torch.stack(self.credits), torch.stack(self.boost))
         packet = self._render(self.side, self.size, *(v[:length].cpu().numpy() for v in values))
+        if activity is not None:
+            from league_brain_activity import encode
+            for frame, data in zip(packet["frames"], encode(activity, length), strict=True):
+                frame["network"] = data
         packet.update(architecture=self.name, hiddenWidth=student.model.width, rival="self")
         return packet

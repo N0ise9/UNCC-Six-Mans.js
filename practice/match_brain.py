@@ -23,10 +23,19 @@ def _axes(command):
 def decision(weights, x, frame, command, tick, reward=None, *, expected=None, move=None):
     """Re-run the exact inference without exploration. Never take a new random draw."""
     direct = isinstance(weights, Direct)
-    h1, h2, out = layers_for(weights, x)
+    network = None
+    if direct and getattr(weights.design, "name", None) == "large":
+        from league_brain_activity import encode
+        history = weights.motion_history
+        if history is None:
+            history = np.zeros(weights.design.history_shape, np.float32)
+        activity = {}
+        h1, h2, out = weights.design.trace(x, history, activity=activity)
+        network, = encode(activity)
+    else:
+        h1, h2, out = layers_for(weights, x)
     if direct and weights.design is not None:
-        # The v1 dashboard displays 96 cells per layer. Keep the actual
-        # leading activations and indicate the full width in the packet.
+        # Keep the leading units for older dashboard clients as well.
         h1, h2 = h1[:96], h2[:96]
     if expected is not None and not np.allclose(out, expected, rtol=1e-5, atol=1e-5):
         raise ValueError("Policy changed before inspection")
@@ -54,7 +63,7 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
     route = [list(map(round, p)) for _, p in path[5::6]]
     if len(path) % 6:
         route.append(list(map(round, path[-1][1])))
-    return dict(tick=int(tick), clock=None if frame.remaining is None else round(frame.remaining, 2),
+    row = dict(tick=int(tick), clock=None if frame.remaining is None else round(frame.remaining, 2),
                 score=list(map(int, frame.scores)), inputs=_activity(x), h1=_activity(h1), h2=_activity(h2),
                 action=_axes(command)+[int(command.jump), int(command.boost), int(command.handbrake)],
                 policy=_axes(center)+[round(float(v), 4) for v in chance], value=round(float(out[-1]), 4),
@@ -64,6 +73,9 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
                 read=[round(frame.me.boost, 1), round(hypot(*frame.me.vel)),
                       round(float(x[21])*3, 3), round(float(x[21])*3+float(x[25])*4, 3),
                       int(x[27]), int(x[13]), round(float(x[26])*2)])
+    if network is not None:
+        row["network"] = network
+    return row
 
 
 def snapshot(source, weights, generation, rival, side, mode, frames):

@@ -107,7 +107,7 @@ class Policy:
     def _linear(self, name, x):
         return x @ self.w[name+".weight"].T + self.w[name+".bias"]
 
-    def _attention(self, name, query, tokens, valid):
+    def _attention(self, name, query, tokens, valid, record=None):
         content = self._linear(name, tokens)
         if name == "temporal":
             content += self.w["position"]
@@ -117,9 +117,11 @@ class Policy:
         weights = np.exp(scores-scores.max(0))
         weights /= weights.sum(0)
         weights[~valid] = 0.
+        if record is not None:
+            record.append((weights, key, value))
         return (weights[..., None]*value).sum(0).ravel()
 
-    def trace(self, x, history):
+    def trace(self, x, history, *, activity=None):
         if any(not isinstance(a, np.ndarray) or a.shape != shape or a.dtype != np.float32
                or not np.isfinite(a).all() for a, shape in ((x, (INPUTS,)), (history, HISTORY))):
             raise ValueError("Expected a finite observation and 32 motion samples")
@@ -130,22 +132,34 @@ class Policy:
         entities[:, 63] = ROLES
         visible = (entities[:, PRESENT] > .5) & (entities[:, DEMO] < .5)
         visible[0] = True
-        context = np.concatenate((self._attention("entities", query[0], entities, visible),
-                                  self._attention("pads", query[1], *_pad_tokens(x)),
-                                  self._attention("temporal", query[2], *_timeline(x, history))))
+        record = [] if activity is not None else None
+        context = np.concatenate((self._attention("entities", query[0], entities, visible, record),
+                                  self._attention("pads", query[1], *_pad_tokens(x), record),
+                                  self._attention("temporal", query[2], *_timeline(x, history), record)))
+        if activity is not None:
+            activity.update(pools=record, history=history, projection=h, queries=query, context=context)
         h = h+self._linear("pool", context)
         first = hidden = _norm(h)
         for i in range(DEPTH):
             r = self._linear(f"blocks.{i}.0", hidden)
-            h = h+.5*self._linear(f"blocks.{i}.2", r*(.5+.5*np.tanh(.5*r)))
+            wide = r*(.5+.5*np.tanh(.5*r))
+            if activity is not None:
+                activity[f"narrow{i}"] = hidden
+                activity[f"wide{i}"] = wide
+            h = h+.5*self._linear(f"blocks.{i}.2", wide)
             hidden = _norm(h)
         out = np.empty(14, np.float32)
         out[:13] = self._linear("actor", hidden)
+        if activity is not None:
+            activity.update(narrow4=hidden, actor=out[:13].copy(), offsets=self._linear("condition", hidden))
         pressed = 9*np.tanh(out[10:13]/9)+PRESSES >= 0
         start = 5*int(pressed @ BITS)
         s = slice(start, start+5)
         out[:5] += self.w["condition.weight"][s] @ hidden + self.w["condition.bias"][s]
-        out[13:] = self._linear("critic.2", np.tanh(self._linear("critic.0", hidden)))
+        value = np.tanh(self._linear("critic.0", hidden))
+        out[13:] = self._linear("critic.2", value)
+        if activity is not None:
+            activity.update(value=value, estimate=out[13:])
         if not np.isfinite(out).all():
             raise ValueError("Nonfinite large league controller output")
         return first, hidden, out

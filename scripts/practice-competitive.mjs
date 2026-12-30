@@ -388,6 +388,19 @@ function designValidation(row) {
     const limit = ["buttons", "pitchExtreme", "expectedExtreme"].includes(k) ? 1 : 2;
     output[k] = usable && points(row[k]) && row[k] <= limit ? row[k] : null;
   }
+  const c = row.changes;
+  if (record(c) && count(c.games) && c.games > 0 && c.games <= 32 && count(c.axes)) {
+    const rate = (value, n, limit = 1) => n && points(value) && value <= limit ? value : null;
+    const buttons = {};
+    for (const key of ["jump", "boost", "handbrake"]) {
+      const b = c.buttons?.[key];
+      if (!count(b?.presses) || !count(b?.releases)) return output;
+      buttons[key] = { presses:b.presses, pressRecall:rate(b.pressRecall,b.presses),
+        releases:b.releases, releaseRecall:rate(b.releaseRecall,b.releases) };
+    }
+    output.changes = { games:c.games, axes:c.axes, mae:rate(c.mae,c.axes,2),
+      repeatMae:rate(c.repeatMae,c.axes,2), buttons };
+  }
   return output;
 }
 

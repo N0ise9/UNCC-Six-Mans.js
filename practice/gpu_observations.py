@@ -1,10 +1,10 @@
 """Batched observations for autonomous self-play in native RocketGPU order.
 
-Keep the deployed direct driver's column layout. The GPU trainer estimates
-flight and intercepts at 30 Hz without spin, curved corners or car
-collisions in the forecast. The CPU's emergency-keeper
-search, dribble steering suggestions and retreat/pass classifications are
-not available here.
+Keep the deployed direct driver's column layout. The 30 Hz forecast uses
+measured spin to estimate sliding friction for balls already on the floor.
+It skips curved corners, car collisions and spin transfer on later bounces.
+The CPU's emergency-keeper search, dribble steering suggestions and
+retreat/pass classifications are not available here.
 All inputs come from this frame or earlier decisions, never a future rollout.
 """
 from functools import lru_cache
@@ -84,6 +84,38 @@ def spawn_role(cars):
     return (closer & (d[:, None] == d[..., None]) & (cars[:, None, :, 18] == 0)).sum(-1)
 
 
+def _floor_loss(ball, t, decay):
+    """Horizontal displacement and speed lost while a grounded ball slips."""
+    # The contact point slides at v + omega cross (0, 0, -radius).
+    # A solid sphere's spin removes another 5/2 of the sliding speed per
+    # unit of translational friction, until it reaches the 6 rad/s limit.
+    radius, friction = 91.25, .35*650.
+    vx, vy = ball[:, 3:4], ball[:, 4:5]
+    sx, sy = vx-radius*ball[:, 7:8], vy+radius*ball[:, 6:7]
+    slip = torch.sqrt(sx*sx+sy*sy).clamp_min(1e-5)
+    speed = torch.sqrt(vx*vx+vy*vy).clamp_min(1e-5)
+    rolling = ((ball[:, 2:3]-93.15).abs() <= 1.5) & (ball[:, 5:6].abs() <= 15.)
+    # Estimate when slip stops, including air drag. Above the roll speed
+    # cap, friction continues along the direction of travel.
+    ux, uy = sx/slip, sy/slip
+    settle = slip/(3.5*friction+.03*(ux*vx+uy*vy))
+    capped = (speed-6*radius)/(friction+.015*(speed+6*radius))
+    elapsed = torch.minimum(t, settle)*rolling
+    end = torch.maximum(elapsed, torch.minimum(t, capped)*rolling)
+
+    def loss(duration):
+        # Integrate friction with air drag analytically at all sample times.
+        # The same air drag keeps acting once sliding has stopped.
+        dv = (friction/.03)*torch.expm1(.03*duration)*decay
+        return (friction*duration-dv)/.03, dv
+
+    dist, slow = loss(elapsed)
+    total, full = loss(end)
+    extra_dist, extra_slow = (total-dist)/speed, (full-slow)/speed
+    return (ux*dist+vx*extra_dist, uy*dist+vy*extra_dist,
+            ux*slow+vx*extra_slow, uy*slow+vy*extra_slow)
+
+
 def _flight(ball, t):
     """Project one shared path per field with drag and damped rebounds."""
     x, y, z, vx, vy, vz = ball[:, None, :6].unbind(-1)
@@ -91,6 +123,9 @@ def _flight(ball, t):
     decay = 1. - .03*travel
     x, y = x + vx*travel, y + vy*travel
     vx, vy = vx*decay, vy*decay
+    if ball.shape[1] >= 9:
+        dx, dy, dvx, dvy = _floor_loss(ball, t, decay)
+        x, y, vx, vy = x-dx, y-dy, vx-dvx, vy-dvy
     # Solve impacts per field rather than reflecting below the floor on
     # high-power ceiling shots. Project every requested sample in parallel.
     height, speed, start = z.clamp(93, 1955), vz, 0.

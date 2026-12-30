@@ -27,6 +27,14 @@ The policy has 4,669,045 control parameters and 65,793 for the value estimator. 
 * **Checks** start after 384 training replays, then every 1,024. An immutable candidate plays 12 mirrored games against the saved residual driver, then the existing independent champion and Nexto test. The comparison is diagnostic. Only a qualifying league result can publish the tested candidate to LAN. GPU learning continues during the matches up to the next review boundary.
 * **Recovery** uses `league/large-training.pt` for weights, optimizers, source position, deduplication, random states, candidate, champion and completed results. The trainer saves about once a minute, at stage transitions and on pause. After a restart, unfinished exam games replay on their original draws and in-progress GPU fields start fresh. Approved snapshots live under `league/champions/large-<update>.pt`. LAN loads `league/large-champion.npz` at match boundaries once approved. Earlier checkpoint and champion files remain separate.
 
+#### Reading the large network
+
+**Brain** shows one car at a time. **Live pace** follows incoming completed GPU windows and finishes each clip before switching. Choose a fixed speed to slow down, or pause and scrub. The LAN feed follows the latest main controls when a compatible driver plays a balanced bot-only game. A LAN car still running the earlier champion will show that driver's own network.
+
+Use **Network first** to move the complete driving network above the map. Inputs, previous motion, all twelve attention heads, the four expansion and residual stages, button-dependent axis adjustments and the value estimate refer to the same 15 Hz decision. Hover, pin, or use the arrow keys and Enter to inspect a cell. The lower attention maps can expand. Keys and values for masked rows can have activations even when their attention weight is zero. Each activation is quantized for display. The viewer receives neither training-only prediction heads nor the learned weights. Midpoint corrections remain separate from the displayed main pass.
+
+**Autonomous League** compares throttle and steering on changes larger than 0.5 against repeating the previous command. Button timing reports the fraction of presses and releases predicted on the exact recorded frame. Early or late commands miss that test. Missing labels and discontinuities are excluded. Older validation games still count toward overall error and F1, and only comparable games contribute to timing.
+
 ### Comparing neural networks
 
 With a saved replay learner, pause training and wait for the save to finish. Put an empty `league/design.enabled` file under the competitive data folder and resume from **Autonomous League**. The desktop launcher and dashboard use the same exclusive trainer slot. The previous league and its unfinished exam remain saved. **Show saved league report** displays that older run.

@@ -71,11 +71,13 @@ class Policy(nn.Module):
         return self.temporal(tokens)+self.position, valid.squeeze(-1)
 
     @staticmethod
-    def _attention(query, content, valid):
+    def _attention(query, content, valid, record=None):
         key, value = content.tanh().view(len(query), -1, 2, HEADS, KEY).unbind(2)
         scores = (key*query[:, None]).sum(-1)*(KEY**-.5)
         # Zero the pool even for a fully absent roster or a fresh history.
         weights = scores.masked_fill(~valid[..., None], -1e4).softmax(1)*valid[..., None]
+        if record is not None:
+            record.append((weights, key, value))
         return (weights[..., None]*value).sum(1).flatten(1)
 
     def _offset(self, hidden, buttons):
@@ -90,25 +92,40 @@ class Policy(nn.Module):
     def analog(self, hidden, raw, buttons):
         return self.actions(hidden, buttons)
 
-    def forward(self, x, history, *, inspect=False):
+    def forward(self, x, history, *, inspect=False, activity=None):
         if (x.ndim != 2 or x.shape[1] != INPUTS or not len(x)
                 or history.shape != (len(x), *HISTORY)):
             raise ValueError("Expected a batch of observations and 32 motion samples per car")
         h = self.input(x.index_select(1, self.indices))
         queries = self.query(F.layer_norm(h, (WIDTH,))).view(len(x), 3, HEADS, KEY)
-        context = torch.cat((self._attention(queries[:, 0], *self._entities(x)),
-                             self._attention(queries[:, 1], *self._pads(x)),
-                             self._attention(queries[:, 2], *self._timeline(x, history))), 1)
+        record = [] if activity is not None else None
+        context = torch.cat((self._attention(queries[:, 0], *self._entities(x), record),
+                             self._attention(queries[:, 1], *self._pads(x), record),
+                             self._attention(queries[:, 2], *self._timeline(x, history), record)), 1)
+        if activity is not None:
+            activity.update(pools=record, history=history, projection=h, queries=queries, context=context)
         h = h+self.pool(context)
         first = hidden = F.layer_norm(h, (WIDTH,))
-        for block in self.blocks:
-            h = h+.5*block(hidden)
+        for i, block in enumerate(self.blocks):
+            if activity is None:
+                h = h+.5*block(hidden)
+            else:
+                activity[f"narrow{i}"] = hidden
+                activity[f"wide{i}"] = wide = block[1](block[0](hidden))
+                h = h+.5*block[2](wide)
             hidden = F.layer_norm(h, (WIDTH,))
         raw = self.actor(hidden)
         pressed = 9*torch.tanh(raw[:, 10:13]/9)+self.prior >= 0
         axes = raw[:, :5]+self._offset(hidden, pressed)
         # Keep the auxiliary state-value regression out of the driving gradient.
-        output = torch.cat((axes, raw[:, 5:], self.critic(hidden.detach())), 1)
+        if activity is None:
+            estimate = self.critic(hidden.detach())
+        else:
+            value = self.critic[1](self.critic[0](hidden.detach()))
+            estimate = self.critic[2](value)
+            activity.update(narrow4=hidden, actor=raw, offsets=self.condition(hidden),
+                            value=value, estimate=estimate)
+        output = torch.cat((axes, raw[:, 5:], estimate), 1)
         return (output, hidden, first) if inspect else (output, hidden)
 
     @torch.no_grad()

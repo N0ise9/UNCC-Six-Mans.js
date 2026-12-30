@@ -67,7 +67,7 @@ def spans(frames, stride):
 
 
 @torch.no_grad()
-def batches(frames, device, inverse=None, *, large=False):
+def batches(frames, device, inverse=None, *, large=False, validation=False):
     count = 2*int(frames[0, 1])
     # Context overlaps. Each seat at each scored timestamp occurs exactly once.
     for first, i, stop in spans(frames, 54_000//count):
@@ -79,17 +79,22 @@ def batches(frames, device, inverse=None, *, large=False):
         boost_history(x, rows, main[owner])
         history = window(x, reset, main, owner, length=32 if large else 6)
         actions, future, decisions = design_targets(rows, inverse)
-        if large:
+        s = slice(i-first, stop-first)
+        if large and not validation:
             from league_large_targets import targets
             # Future commands and outcomes are supervision only. The actor
             # receives just x and its completed history on every decision.
             decisions = torch.cat((decisions, targets(rows, actions)), -1)
-        s = slice(i-first, stop-first)
         data = Examples(*(v[s].flatten(0, 1) for v in (x, history, actions, future, decisions)))
         if not (data.x.isfinite().all() & data.history.isfinite().all() &
                 ~data.actions.isinf().any() & ~data.play.isinf().any() & ~data.future.isinf().any()
                 & data.play[:, :play.LABELS].isfinite().all()):
             raise ValueError("Invalid design supervision")
+        if large and validation:
+            # Use the timeline overlap to score the first command of a chunk
+            # against the actual preceding command for that same player.
+            from league_large_accuracy import held_out
+            data = held_out(data, rows, actions, s)
         yield data
 
 
@@ -124,26 +129,31 @@ def reference(model, x, labels):
 
 
 class Accuracy:
+    width = 21
+
     def __init__(self, rows=()):
         self.rows = deque(rows, maxlen=32)
+
+    def counts(self, data, s, mean, predicted):
+        y = data.actions[s]
+        err = (mean.clamp(-1, 1)-y[:, :5]).abs()
+        valid, actual = y[:, 5:].isfinite(), y[:, 5:] > .5
+        return torch.cat((err.nansum(0), err.isfinite().sum(0),
+                          (predicted & actual).sum(0), (predicted & valid).sum(0),
+                          actual.sum(0), torch.stack(((mean[:, 2].abs().gt(.9) & y[:, 2].isfinite()).sum(),
+                                                       (y[:, 2].abs() > .9).sum()))))
 
     @torch.no_grad()
     def measure(self, policy, data, bias):
         x = data.x.clone()
         imitation.known_controls(x)
-        counts = x.new_zeros(21)
+        counts = x.new_zeros(self.width)
         size = 2048 if getattr(policy, "name", None) == "large" else BATCH
         for i in range(0, len(x), size):
             s = slice(i, i+size)
             raw, _ = policy(x[s], data.history[s])
             mean, _, shift = _parameters(raw, torch.tanh)
-            y = data.actions[s]
-            err = (mean.clamp(-1, 1)-y[:, :5]).abs()
-            valid, actual, predicted = y[:, 5:].isfinite(), y[:, 5:] > .5, shift+bias >= 0.
-            counts += torch.cat((err.nansum(0), err.isfinite().sum(0),
-                                 (predicted & actual).sum(0), (predicted & valid).sum(0),
-                                 actual.sum(0), torch.stack(((mean[:, 2].abs().gt(.9) & y[:, 2].isfinite()).sum(),
-                                                              (y[:, 2].abs() > .9).sum()))))
+            counts += self.counts(data, s, mean, shift+bias >= 0.)
         return counts
 
     def result(self):

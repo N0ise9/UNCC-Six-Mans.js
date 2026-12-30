@@ -1,6 +1,7 @@
 """Real reward steps, including the seats that must not share a bonus."""
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 import torch
 
@@ -17,6 +18,18 @@ def next_ball(p, y, vy, *cars):
 
 
 class AttackTests(TestCase):
+    def test_no_touch_forecast_keeps_the_incoming_spin(self):
+        p = Play(1)
+        f = p.f
+        f.ball[0, 3:] = torch.tensor([250., 750., 0., -4., 2., 1.])
+        before = f.ball.clone()
+        p.x = observe(f.cars, f.ball, torch.zeros(1, 34), torch.zeros(1, 2, 8))
+        f.ball[0, 3:] *= -1
+        with patch.object(p.reward.attack, "opportunity", wraps=p.reward.attack.opportunity) as compare:
+            p.pay(0)
+        torch.testing.assert_close(compare.call_args.args[1], before)
+        torch.testing.assert_close(f.ball[:, 3:], -before[:, 3:])
+
     def test_near_post_save_uses_incoming_position_on_both_teams(self):
         # The defender moves the ball across the post, in either direction.
         # Only the incoming line determines whether this was a real save.

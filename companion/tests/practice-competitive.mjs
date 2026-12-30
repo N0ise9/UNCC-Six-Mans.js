@@ -116,6 +116,13 @@ test("large network keeps mirrored games apart from confirmation while GPU pract
   assert.equal(report.learner, 108);
   assert.equal(report.actorParams, 4669045);
   assert.equal(report.designs[0].params, 4734838);
+  const button = { presses:20, pressRecall:.1, releases:18, releaseRecall:.25 };
+  design.validation = { airSamples:5, changes:{ games:2, axes:100, mae:.6, repeatMae:.8,
+    buttons:{ jump:button, boost:button, handbrake:button, other:"private" } } };
+  const changed = project().designs[0].validation.changes;
+  assert.equal(changed.repeatMae,.8);
+  assert.deepEqual(changed.buttons.jump,button);
+  assert.equal(changed.buttons.other,undefined);
   assert.deepEqual(report.simStats, simStats);
   assert.deepEqual(report.comparison.byMode[2], score);
   assert.equal(report.designs[0].match, null);

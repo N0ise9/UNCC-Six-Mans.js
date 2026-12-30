@@ -14,6 +14,24 @@ const unit = n => Number.isInteger(n) && Math.abs(n) <= 100;
 const game = n => within(n, 20_000);
 const car = row => vector(row, 6, game) && bit(row[0]) && within(row[4], 10) && bit(row[5]);
 
+// The first 288 bytes are three token-by-head matrices. A head sums
+// to one (within nearest-byte rounding) or zero for a masked pool.
+function validNetwork(text) {
+  if (typeof text !== "string" || text.length !== 24352 || !/^[A-Za-z0-9+/]{24350}==$/.test(text)) return false;
+  const bytes = Buffer.from(text, "base64");
+  if (bytes.length !== 18262 || bytes.includes(128, 288)) return false;
+  let offset = 0;
+  for (const length of [6, 34, 32]) {
+    for (let head = 0; head < 4; head++) {
+      let sum = 0;
+      for (let i = 0; i < length; i++) sum += bytes[offset + 4*i + head];
+      if (sum === 0 ? length === 6 : Math.abs(sum-255) > length/2) return false;
+    }
+    offset += 4*length;
+  }
+  return true;
+}
+
 function frame(row, side, mode, lan) {
   if (!row || !count(row.tick) || !(row.clock === null || range(row.clock, 100_000)) ||
       !vector(row.score, 2, count) || !vector(row.inputs, 882, unit) ||
@@ -55,9 +73,15 @@ function project(row, source) {
     } else if (!["Nexto", "protected", "self", "standard"].includes(rival)) return null;
   }
   const frames = [];
+  const full = design && row.architecture === "large" && row.frames[0]?.network !== undefined;
+  if (full && row.frames.length > (lan ? 6 : 96)) return null;
   for (const raw of row.frames) {
     const sample = frame(raw, side, mode, lan);
     if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
+    if (full) {
+      if (!validNetwork(raw.network)) return null;
+      sample.network = raw.network;
+    }
     if (league !== undefined && raw.boost) {
       const { mid, burn, pickup, end } = raw.boost;
       if (bit(mid) && typeof burn === "boolean" && range(pickup, 100) && range(end, 100))
@@ -106,7 +130,7 @@ export function brainReader(home) {
     const file = path.join(folder, source === "lan" ? "brain-lan.json" : "brain-training.json");
     try {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 160_000 : 2_000_000))
+      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 240_000 : 3_500_000))
         return { sample: null };
       // Training supplies one window per update. Reuse its validated
       // projection across polls, including when the trainer is paused.
