@@ -35,6 +35,7 @@ class LargeStudent(Student):
 
     def __init__(self, device, saved=None):
         super().__init__("large", device)
+        self.replay_scale = 1.
         self.validation = LargeAccuracy(saved["metrics"] if saved else ())
         self.ppo_graph = None
         if not saved:
@@ -81,9 +82,9 @@ class LargeStudent(Student):
         # Ease in on a fresh trunk. Decay imitation after the initial motor
         # lessons to leave room for independent, on-policy improvements.
         warm = min(1., .1+.9*examples/1_000_000)
-        return warm*max(.000006, .00012*(8_000_000/max(examples, 8_000_000))**.7)
+        return self.replay_scale*warm*max(.000006, .00012*(8_000_000/max(examples, 8_000_000))**.7)
 
-    def objective(self, data, teacher, guide):
+    def objective(self, data, teacher, guide, *, rehearsal=False):
         x, h, y, z, labels = data
         raw, hidden, intent = self.model(x, h, planning=True)
         buttons = torch.where(y[:, 5:].isfinite(), y[:, 5:],
@@ -112,7 +113,11 @@ class LargeStudent(Student):
         if teacher is not None:
             mean, _, shift = _parameters(raw, torch.tanh)
             output = torch.cat((mean, (shift+self.bias).sigmoid()), 1)
-            loss += guide*((output-teacher).square()*((teacher-y).abs() < .2)).sum(1)
+            distance = (teacher-y).abs()
+            trust = distance < .2
+            if rehearsal:
+                trust = trust & (distance < (output.detach()-y).abs())
+            loss += guide*((output-teacher).square()*trust).sum(1)
         future, tactical, plan = self.aux(hidden).split((imitation.FORECAST, play.WIDTH, sequence.WIDTH), 1)
         motion = F.smooth_l1_loss(future, z.nan_to_num(), beta=.2, reduction="none")*z.isfinite()
         anticipate = play.objective(tactical, labels[:, play.LABELS:play.LABELS+play.WIDTH])

@@ -468,13 +468,21 @@ async function verify(firstVisit, skills) {
       const best = Object.fromEntries(Object.entries(values).map(([key,value]) => [key, { trained,value }]));
       if(count >= 10) best.defense = {trained:1000,value:15};
       window.competitiveLesson = { ...window.competitiveLesson, architecture:{
-        ...architecture, trained, learner:500000+trained, progress:{version:1,interval:100,games:9,rows,best}
+        ...architecture, trained, learner:500000+trained, progress:{version:1,interval:100,games:9,rows,best},
+        learning:{scale:1.05,rate:.00001,stored:320,count:1,latest:500098,best:{2:500098},checks:6,
+          reason:"plateau",stable:4,smoothed:.68,rehearsals:14,reviewed:2580,mentored:6,modes:[110,100,110]}
       } };
       window.fastRevision++;
     };
     publish(1);
     byId("refresh").click();
     await until(() => visible("progressData") && !visible("progressEmpty"), "Missing the first fixed benchmark");
+    const learning = byId("progressLearning");
+    check(visible("progressLearning") && !learning.open && learning.innerText.includes("105% of base"),
+      "Learning status should start compact");
+    learning.open=true;
+    check(learning.innerText.includes("2v2 · G500,098") && learning.innerText.includes("6 batches with a teacher"),
+      "Missing saved contender or rehearsal totals");
     check(skill.value==="approaches" && range.value==="100" && trend().includes("Waiting") && valid(),
       "A single snapshot cannot establish a trend");
     publish(11);
@@ -523,7 +531,7 @@ async function verify(firstVisit, skills) {
     const y = scrollY, polls = window.polls;
     publish(12);
     await until(() => window.polls>polls && panel.innerText.includes("501,200"), "No live benchmark refresh");
-    check(visible("progressData") && skill.value==="steer" && row("steer").getClientRects().length && range.value==="1000" &&
+    check(visible("progressData") && learning.open && skill.value==="steer" && row("steer").getClientRects().length && range.value==="1000" &&
       document.activeElement===skill && scrollY===y && valid(), "A poll moved the reader or reset the selected skill");
     auto.click();
     publish(12);

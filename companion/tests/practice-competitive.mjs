@@ -178,6 +178,26 @@ test("learning history projects only bounded aggregate scores and exact generati
   assert.equal(snapshot().progress, undefined);
 });
 
+test("adaptive learning projects aggregate status without teacher packets or development inputs", () => {
+  const learning = {version:1, rate:.00001, scale:1.05, next:400, mentored:9, keys:["private"],
+    retention:{version:1, stored:460, reviewed:1800, rehearsals:12, modes:{1:200,2:110,3:150},banks:"private"},
+    contenders:{version:1, count:1, latest:550, best:{2:550, driver:"private"}, source:"private"},
+    stability:{version:1,checks:5,stable:4,smoothed:.72,score:.73,reason:"plateau",history:["private"]}};
+  const architecture = {version:1,large:true,stage:"practice",cycle:1,rung:1,rungs:1,trained:340,offset:360,
+    validation:20,index:360,total:500,skipped:0,waves:5,target:512,champion:18,games:0,planned:0,learning,
+    designs:[{name:"large",active:true,params:100,updates:22,examples:5401,simSteps:320}]};
+  const project = () => competitiveSnapshot({...leagueReport(),architecture}).metrics.architecture.learning;
+  assert.deepEqual(project().best, {"2":550});
+  assert.deepEqual(project().modes, [200,110,150]);
+  assert.equal(project().reason, "plateau");
+  assert.equal(JSON.stringify(project()).includes("private"),false);
+  learning.scale=1.5;
+  assert.equal(project(),undefined);
+  learning.scale=.6;
+  learning.retention.stored++;
+  assert.equal(project(),undefined);
+});
+
 test("planning separates held-out starts and forecast errors from simulation outcomes", () => {
   const event = { presses:12, matched:5, predicted:8, late:3 };
   const planning = { version:1, mix:[35,35,20,10], focus:"air", replay:21, regulation:7,

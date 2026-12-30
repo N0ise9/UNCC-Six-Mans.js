@@ -732,6 +732,11 @@ footer{margin:20px 3px;max-width:1030px}
 #progressRows button span:last-child{color:var(--muted)}
 #progressGuide{margin:12px 0}
 #progressGuide p{max-width:98ch}
+#progressLearning summary{display:flex;gap:6px 18px;flex-wrap:wrap;align-items:baseline}
+#progressLearning summary::before{content:'›';color:var(--mint)}
+#progressLearning[open] summary::before{transform:rotate(90deg)}
+#progressLearning .metrics{margin-block:12px;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+#progressLearning dd{font-size:19px}
 @media(max-width:1099px){
   #progressData{grid-template-columns:minmax(0,1fr)}
 }
@@ -1473,6 +1478,12 @@ header>.right{max-width:490px}
           <p id="progressLegend"></p>
         </section>
       </div>
+      <details id="progressLearning" hidden>
+        <summary>How Norm is learning <small id="progressLearningSummary"></small></summary>
+        <dl class="metrics" id="progressLearningStats"></dl>
+        <p id="progressLearningDetail"></p>
+        <p>Rate checks use nine separate development games. A stable plateau can increase the replay rate after four flat intervals. Improving results ease it down. Regressions and erratic changes trigger a larger reduction. Simulation learning and champion rules stay independent.</p>
+      </details>
       <details id="progressGuide">
         <summary>How to read these results</summary>
         <p>Every 100 training replays, Norm takes the same tests. Driving uses 120 approaches, 18 recoveries and 24 incoming shots. Replay scores use every player in nine games held out of training, three each for 1v1, 2v2 and 3v3.</p>
@@ -6779,8 +6790,31 @@ header>.right{max-width:490px}
       graph();
     }
     skill.onchange=range.onchange=draw;
+    function learning(s){
+      const d=s?.learning;
+      $('progressLearning').hidden=!d;
+      if(!d)return;
+      const reasons={warming:'Collecting a baseline',improving:'Consolidating gains',
+        unstable:'Unstable scores',regressing:'Scores slipping',plateau:'Stable plateau',
+        steady:'Monitoring changes',mastered:'High accuracy'};
+      const reason=d.unavailable?'Development check missed':reasons[d.reason];
+      const rate=fmt(d.scale*100)+'% of base';
+      const count=fmt(d.count)+' saved contender'+(d.count===1?'':'s');
+      $('progressLearningSummary').textContent='Replay rate '+rate+' · '+fmt(d.stored)+' decisions in memory · '+count;
+      list('progressLearningStats').append(
+        desc('Replay learning rate',rate,reason+' · '+d.rate.toExponential(2)+' before rank weighting'),
+        desc('Development checks',fmt(d.checks),number(d.smoothed)?pc(d.smoothed,1)+' smoothed score · '+
+          fmt(d.stable)+' flat intervals':'Collecting scores'),
+        desc('Retained decisions',fmt(d.stored),d.modes.map((n,i)=>(i+1)+'v'+(i+1)+' · '+fmt(n)).join('   /   ')),
+        desc('Rehearsals',fmt(d.rehearsals),fmt(d.reviewed)+' past decisions reviewed · '+fmt(d.mentored)+' batches with a teacher'));
+      const teachers=Object.entries(d.best).map(([k,g])=>k+'v'+k+' · G'+fmt(g));
+      $('progressLearningDetail').textContent=(d.count?'Latest saved contender G'+fmt(d.latest)+'. ':'')+
+        (teachers.length?'Mode teachers include '+teachers.join(', ')+'. Only inputs that agree with the replay and improve on the learner can guide it.':
+          'A saved contender can teach a team size after showing a repeatable advantage in that mode.');
+    }
     return c=>{
       const s=c.architecture,p=s?.progress,has=!!p?.rows.length;
+      learning(s);
       $('progressData').hidden=!has;
       $('progressEmpty').hidden=has;
       range.disabled=!has;

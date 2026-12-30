@@ -84,6 +84,22 @@ class ProgressReplays(TestCase):
             with self.assertRaises(FileNotFoundError):
                 progress.ReplayBenchmark(None, bench.keys).load()
 
+    def test_rate_checks_exclude_all_permanent_games_and_alternate_recordings(self):
+        permanent = progress.ReplayBenchmark(None)
+        permanent.load()
+        self.entries.append((*entry(0)[:3], b"other"))
+        self.frames[b"other"] = game(1, 35)
+        dev = progress.ReplayBenchmark(None, exclude=permanent.keys)
+        with self.assertRaises(FileNotFoundError):
+            dev.load()
+        for i in range(9, 18):
+            self.entries.append(entry(i))
+            self.frames[bytes([i])] = game(1+i%3, i)
+        dev.load()
+        self.assertFalse({p[:64] for p in permanent.keys} & {p[:64] for p in dev.keys})
+        with self.assertRaises(ValueError):
+            progress.ReplayBenchmark(None, permanent.keys, exclude=permanent.keys)
+
     def test_bad_checkpoints_and_partial_panels_fail_closed(self):
         bench = progress.ReplayBenchmark(None)
         bench.load()

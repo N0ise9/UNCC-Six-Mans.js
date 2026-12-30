@@ -134,6 +134,7 @@ class Search:
         self.workers = workers
         self.report = dict(version=2, league=True)
         self.pool = self.corpus = None
+        self.learning = None
         self.sim = Practice()
         self.probe = None
         self.last_save = self.last_news = 0.
@@ -233,6 +234,7 @@ class Search:
                             champion=self.champion, trial=self.trial, test=self.test,
                             inverse=self.inverse.state(), corpus=self.corpus.state(),
                             students={key: student.state() for key, student in self.students.items()},
+                            **({"learning": self.learning.state()} if self.learning else {}),
                             random=torch.get_rng_state(), cuda=torch.cuda.get_rng_state()))
         self.last_save = monotonic()
 
@@ -277,6 +279,8 @@ class Search:
                 if s.get("planning") and count == 0:
                     self.measure_training(students["large"], batch)
                 teach(students, batch, source, self.teacher, examples, seconds)
+                if self.learning is not None:
+                    self.learning.retention.observe(batch, int(frames[0, 1]), source, s["trained"]+1)
                 air += int(batch.actions[:, 2].isfinite().sum())
                 steps += (len(batch.x)+size-1)//size
                 count += len(batch.x)

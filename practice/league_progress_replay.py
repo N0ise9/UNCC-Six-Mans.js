@@ -29,14 +29,16 @@ def _pin(key, frames):
 class ReplayBenchmark:
     """Keep decoded packets in RAM. Only the anonymous pins need to be saved."""
 
-    def __init__(self, home, keys=None):
+    def __init__(self, home, keys=None, *, exclude=()):
         self.home = home
         self.keys = list(keys) if keys is not None else []
+        # Exclude the entire game, including any alternate recording.
+        self.excluded = {pin[:64] for pin in exclude}
         self._frames = ()
         if self.keys and (
                 len(self.keys) != sum(_MODES.values())
                 or any(not isinstance(pin, str) or not re.fullmatch("[0-9a-f]{64}:[0-9a-f]{64}", pin)
-                       or not held_out(pin[:64]) for pin in self.keys)
+                       or not held_out(pin[:64]) or pin[:64] in self.excluded for pin in self.keys)
                 or len({pin[:64] for pin in self.keys}) != len(self.keys)):
             raise ValueError("Invalid progress benchmark replay keys")
 
@@ -49,7 +51,7 @@ class ReplayBenchmark:
         # Bound reads even if a source goes missing or lacks an entire mode.
         with closing(stream(self.home)) as games, DecoderPool(READER, 1) as reader:
             for _, key, _, data in islice(games, _MAX_SCAN):
-                if (not data or key in found or not held_out(key)
+                if (not data or key in found or key in self.excluded or not held_out(key)
                         or (pinned and key not in pinned)):
                     continue
                 frames = reader.decode(data)

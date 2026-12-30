@@ -40,6 +40,16 @@ Every 100 trained replays the learner measures all seats from nine fixed held-ou
 
 The large learner checkpoint retains the latest 96 checks, up to 64 sampled older checks and each personal best since tracking began. Replay data stays in the original library. If the pinned games cannot be reproduced, a driving test is interrupted or the worker lacks memory, affected comparisons can be missing. No older or easier sample fills those gaps. The dashboard receives only aggregate scores.
 
+#### How Norm is learning
+
+Expand **Learning progress → How Norm is learning** to see the current replay rate, stored examples, rehearsal counts and teachers. New replays still get their normal pass and rank weighting. The learner keeps up to 16 labeled decisions per game, with extra sampling weight for contacts, setups, aerial control and button changes. Each rank and team size has space for 14 recent games and a random sample of 28 older ones. These 6,048 decisions at most add roughly 29 MiB to the local checkpoint. No raw replay is copied.
+
+After a new training game, Norm can rehearse 128–256 distinct earlier examples at half the current rank-adjusted replay rate. Each added decision funds eight rows of rehearsal, with at most two batches of unused credit per group. This limits repeats from sparse ranks. Rehearsal has its own counters and adds nothing to the fresh replay count.
+
+The adaptive rate uses nine additional development games, entirely separate from the fixed public benchmarks. It checks every 100 training replays. Five groups contribute equally to the development score — analog accuracy, changing direction or throttle, button F1, exact start F1 and forecast accuracy. Four stable, flat intervals raise the multiplier by five percentage points, up to 115% of the scheduled rate. Sustained improvement eases it toward 80%. Regressions or oscillations remove extra acceleration and lower the multiplier by ten points, down to 60%. A missed check suspends extra acceleration. The multiplier affects replay imitation and rehearsal only. Simulation policy updates keep their own optimizer and rate.
+
+After all 144 assignments of a confirmation, Norm can preserve a frozen driver even if it missed promotion. For each team size, it needs at least four more wins than losses, a positive goal difference and both advantages on the fresh head-to-head games. The same rule applies overall, with promoted drivers also eligible overall. The local archive under `league/contenders` keeps up to three overall leaders plus the leader for each mode. A mode leader can guide rehearsal only on recorded controls within 0.2 of the label and closer to it than the current learner. These teachers never change the LAN roster or promotion rules.
+
 #### Reading the large network
 
 **Brain** shows one car at a time. **Live pace** follows incoming completed GPU windows and finishes each clip before switching. Choose a fixed speed to slow down, or pause and scrub. The LAN feed follows the latest main controls when a compatible driver plays a balanced bot-only game. A LAN car still running the earlier champion will show that driver's own network.

@@ -17,6 +17,7 @@ from league_search import CHECKPOINT, Corpus, Search, initial, restore
 from match_freedom import _parameters
 from league_large_accuracy import BUTTONS
 from league_progress import Progress
+from league_learning import Learning
 
 FILE = "large-training.pt"
 ENABLED = "large.enabled"
@@ -125,14 +126,33 @@ class LargeTraining(Search):
                                    capacity_check=league_capacity)
         self.progress = Progress(self.home, s)
         self.progress.tick(student, self.inverse, self.template)
+        self.learning = Learning(self.home, self.folder, self.source, saved and saved.get("learning"))
+        self.update_learning()
         self.save()
         if self.champion.get("design", {}).get("name") == "large":
             self.promote()
 
     def study_one(self):
+        before = self.s["trained"]
         super().study_one()
+        if self.learning is not None and self.s["trained"] > before:
+            self.learning.rehearse(self.students["large"], self.s["trained"], self.rows["large"]["examples"])
+            self.update_learning()
         if self.progress is not None and not self.stopped():
             self.progress.tick(self.students["large"], self.inverse, self.template)
+
+    def update_learning(self):
+        student = self.students["large"]
+        self.learning.assess(student, self.inverse, self.s["trained"], self.s["progress"].get("keys", ()))
+        self.s["learning"] = self.learning.report(student, self.rows["large"]["examples"])
+
+    def remember(self, item):
+        # Archive the exact frozen exam packet, even when the live learner
+        # has advanced by hundreds of games since that candidate was chosen.
+        if self.learning is not None and "confirmation" in item:
+            self.learning.consider(self.test["candidate"], item["confirmation"])
+            self.update_learning()
+        super().remember(item)
 
     @torch.no_grad()
     def measure_training(self, student, batch):

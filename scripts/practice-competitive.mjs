@@ -472,6 +472,31 @@ function learningProgress(state, trained) {
   return result;
 }
 
+function replayLearning(data, trained, learner) {
+  if (data?.version !== 1 || !points(data.rate) || data.rate > .001 ||
+      !count(data.next) || data.next > trained+100 || !count(data.mentored)) return;
+  const {stability:s, retention:r, contenders:c} = data;
+  const scale = n => Number.isFinite(n) && n >= .60 && n <= 1.15;
+  const score = n => points(n) && n <= 1;
+  if (s?.version !== 1 || !scale(data.scale) || !count(s.checks) || !count(s.stable) ||
+      s.stable > s.checks || (s.checks && (!score(s.score) || !score(s.smoothed))) ||
+      !["warming","improving","unstable","regressing","plateau","steady","mastered"].includes(s.reason) ||
+      r?.version !== 1 || !count(r.stored) || r.stored > 6048 || !count(r.reviewed) ||
+      !count(r.rehearsals) || data.mentored > r.rehearsals || !record(r.modes) ||
+      !modes.every(k => count(r.modes[k])) || modes.reduce((n,k) => n+r.modes[k],0) !== r.stored ||
+      c?.version !== 1 || !count(c.count) || c.count > 6 || !record(c.best) ||
+      (c.count && (!count(c.latest) || c.latest > learner))) return;
+  const best = {};
+  for (const mode of modes) {
+    const n = c.best[mode];
+    if (c.count && count(n) && n <= c.latest) best[mode] = n;
+  }
+  return {scale:data.scale, rate:data.rate, next:data.next, unavailable:data.unavailable===true,
+    reason:s.reason, checks:s.checks, stable:s.stable, smoothed:s.checks ? s.smoothed : null,
+    stored:r.stored, reviewed:r.reviewed, rehearsals:r.rehearsals, mentored:data.mentored,
+    modes:modes.map(k => r.modes[k]), count:c.count, latest:c.count ? c.latest : null, best};
+}
+
 function architectureSearch(row) {
   const large = row?.large === true;
   const keys = ["cycle", "rung", "rungs", "trained", "validation", "skipped", "index", "total",
@@ -493,6 +518,8 @@ function architectureSearch(row) {
     if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;
     const progress = learningProgress(row.progress, row.trained);
     if (progress && count(output.learner)) output.progress = progress;
+    const learning = replayLearning(row.learning, row.trained, output.learner);
+    if (learning && count(output.learner)) output.learning = learning;
     if (count(row.history) && row.history > 0) output.history = row.history;
     if (count(row.regulationSeats) && row.regulationSeats && row.regulationSeats % 192 === 0 &&
         count(row.pendingRegulation) && row.pendingRegulation < row.regulationSeats / 192) {
