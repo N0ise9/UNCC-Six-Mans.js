@@ -19,7 +19,7 @@ from gpu_league import Rivals
 from gpu_match import Clock, HZ
 from league_precision import device_midpoint
 from league_senses import DeviceSenses
-from match_freedom import PRESSES
+from match_freedom import PRESSES, _parameters
 from match_moves import SPAWNS
 from match_regulation import KICKOFF_WAIT, SECONDS, TOTAL_WAIT, ZERO_PLAY
 from policy import HOME
@@ -28,6 +28,7 @@ from policy import HOME
 KEYS = ("open", "empty", "tank", "burn", "pickups", "speed", "jumps", "edges",
         "touches", "rawJumps", "raw", "dryCommands", "dryPresses")
 ROUNDS = 256
+MAX_ARMS = 32  # 32 x 64 pairs x two colors is the native 4096-field limit.
 
 
 def read(path):
@@ -40,12 +41,12 @@ def read(path):
 
 
 def seats(arms, pairs):
-    """Rivals stores two double-buffered actors. Freeze all four slots."""
-    if arms not in (2, 3) or not 1 <= pairs <= 64:
-        raise ValueError("Expected two or three candidates and 1 to 64 mirrored pairs")
+    """Retain the original four slots, then one per additional candidate."""
+    if not 2 <= arms <= MAX_ARMS or not 1 <= pairs <= 64:
+        raise ValueError(f"Expected 2 to {MAX_ARMS} candidates and 1 to 64 mirrored pairs")
     index = torch.arange(arms*2*pairs)
     ours = torch.arange(2)[None] == index[:, None] % 2
-    bank = torch.tensor([2, 1, 3])[index//(2*pairs)]
+    bank = torch.tensor([2, 1, *range(3, arms+1)])[index//(2*pairs)]
     return ours, (ours*bank[:, None]).flatten()
 
 
@@ -78,6 +79,51 @@ def schedule(f, pairs, arms, seed):
     return table.gather(1, available[draws]), layouts[0, draws]
 
 
+class FrozenPanel(Rivals):
+    """Static inference banks for this probe only. Each team uses one driver."""
+    def __init__(self, f, who, banks, champion, candidates):
+        super().__init__(f, torch.ones((f.n, f.c), dtype=torch.bool), who.flatten(),
+                         (champion, candidates[0]), torch.tensor(PRESSES, device=f.device))
+        self.load((candidates[1], candidates[2] if len(candidates) >= 3 else candidates[1]), 1, bank=1)
+        self.panel = len(candidates) > 3
+        if self.panel:
+            # Reuse the normal snapshot validation, padding and precision
+            # conversion. The two staging slots are 1 and 3 in each load.
+            def buffers():
+                return (self.precision, self.launches, self.starts, self.actions, *self.network, *self.net)
+            blocks = [tuple(t.clone() for t in buffers())]
+            for i in range(3, len(candidates), 2):
+                self.load((candidates[i], candidates[min(i+1, len(candidates)-1)]), i, bank=1)
+                blocks.append(tuple(t[1::2].clone() for t in buffers()))
+            (self.precision, self.launches, self.starts, self.actions, *layers) = (
+                torch.cat(group)[:len(candidates)+1] for group in zip(*blocks, strict=True))
+            self.network, self.net = layers[:len(self.network)], layers[len(self.network):]
+            # Contiguous groups of matched fields let each car run just its
+            # assigned network, without a per-car copy of the weights.
+            team = torch.arange(who.numel()).view_as(who)
+            order = torch.cat((team[~who], team[who]))
+            self.order = order.to(f.device)
+            self.inverse = order.argsort().to(f.device)
+            groups = banks[order].view(2*len(candidates), -1)[:, 0].to(f.device)
+            self.grouped = tuple(t.index_select(0, groups) for t in self.net)
+        self.active.copy_(banks)
+        self.target.copy_(banks)
+
+    def _raw(self, x):
+        if not self.panel:
+            return super()._raw(x)
+        n, size = self.row.shape
+        obs = x.view(n, size, -1)
+        out = obs.index_select(0, self.order).view(len(self.grouped[0]), -1, obs.shape[-1])
+        for i in range(0, len(self.grouped), 2):
+            w, b = self.grouped[i:i+2]
+            out = torch.baddbmm(b[:, None], out, w.transpose(1, 2))
+            if i+2 < len(self.grouped):
+                out = out.tanh()
+        axes, _, logits = _parameters(out.view(n, size, -1).index_select(0, self.inverse), torch.tanh)
+        return obs, torch.cat((axes.clamp(-1., 1.), logits+self.bias >= 0.), -1)
+
+
 class Probe:
     def __init__(self, f, pairs, seed, champion, candidates):
         self.f = f
@@ -87,11 +133,7 @@ class Probe:
         self.deck, self.expected = schedule(f, pairs, self.arms, seed)
         self.index = torch.arange(f.n, device=f.device)
         # One Rivals row for each team, with all teammates on that snapshot.
-        self.driver = Rivals(f, torch.ones((f.n, f.c), dtype=torch.bool), who.flatten(),
-                             (champion, candidates[0]), torch.tensor(PRESSES, device=f.device))
-        self.driver.load((candidates[1], candidates[-1]), 1, bank=1)
-        self.driver.active.copy_(banks)
-        self.driver.target.copy_(banks)
+        self.driver = FrozenPanel(f, who, banks, champion, candidates)
         self.direction = f.ball.new_tensor([[1.]*(f.c//2)+[-1.]*(f.c//2)])
         self.history = inputs.History(f.cars)
         self.senses = DeviceSenses(f.cars)
@@ -231,8 +273,8 @@ def main():
     parser.add_argument("--names", nargs="+", required=True)
     args = parser.parse_args()
     n, pairs, seed = len(args.names), args.pairs, args.seed
-    if n not in (2, 3) or not 1 <= pairs <= 64 or not 0 <= seed < 2**63:
-        parser.error("Use 2 or 3 snapshots, 1–64 pairs and a nonnegative 63-bit seed")
+    if not 2 <= n <= MAX_ARMS or not 1 <= pairs <= 64 or not 0 <= seed < 2**63:
+        parser.error(f"Use 2 to {MAX_ARMS} snapshots, 1 to 64 pairs and a nonnegative 63-bit seed")
     torch.set_num_threads(1)
     champion = read(args.champion or args.folder/"champion.pt")
     models = [read(args.folder/(name if name.endswith(".pt") else name+".pt")) for name in args.names]

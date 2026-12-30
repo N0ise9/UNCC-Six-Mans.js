@@ -578,7 +578,7 @@ class League:
     """Train one policy across rotating 1v1, 2v2 and 3v3 full games."""
     def __init__(self, model, champion, history, state=None, *, fields=120, window=128, seed=42,
                  jump_practice=None, play_memory=None, passes=1, reduce_noise=False):
-        if type(passes) is not int or passes not in (1, 2) or type(reduce_noise) is not bool:
+        if type(passes) is not int or not 1 <= passes <= 4 or type(reduce_noise) is not bool:
             raise ValueError("Invalid practice settings")
         self.passes = passes
         if (type(fields) is not int or fields < 40 or fields % 40 or type(window) is not int

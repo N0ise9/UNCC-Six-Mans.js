@@ -138,7 +138,15 @@ The dashboard explains how each measurement is estimated. Acceleration during bo
 
 ### Reading results and champion checks
 
-For a read-only GPU comparison, run `python league_pairing_probe.py --names champion candidate --pairs 30 --mode 1 --seed 84731` in the practice environment. It accepts two or three export names and an optional `--champion` path. Each driver plays both colors against the same frozen opponent with matching kickoff sequences. Regulation ties count as draws. Reused layouts limit the independent evidence. This diagnostic has no influence on the separate RocketSim promotion tests.
+The [December 29 comparison](LEAGUE_PASS_TRIAL_2026-12-29.md) covers two, three, four and adaptive passes, including results against two frozen opponents. Live training continues with two passes.
+
+For a read-only GPU comparison, run `python league_pairing_probe.py --names champion candidate --pairs 30 --mode 1 --seed 84731` in the practice environment. It accepts 2 to 32 export names and an optional `--champion` path. Each driver plays both colors against the same frozen opponent with matching kickoff sequences. Regulation ties count as draws. Reused layouts limit the independent evidence. This diagnostic has no influence on the separate RocketSim promotion tests.
+
+To compare optimization passes offline, pause the league and run `python league_pass_trial.py trial --seed 3884729 --waves 80` from the practice environment. The output directory must be new. Each run reloads the same checkpoint, including optimizer history. The trial holds the field mix and scheduled learning rate fixed. It measures elapsed training time after the first four batches and saves an export every four batches. Compare both the final drivers and the closest exports to a common elapsed time. Only the temporary directory receives trial data.
+
+The fixed tests divide the direct learning rate by the number of passes and scale the movement selector's rate to keep the same total as two passes. The adaptive test starts with the three-pass rates and allows two to four attempts, subject to the same limits on policy changes. It skips another pass when the last one barely improved the clipped policy objective or when the next step would likely use at least 40% of the hard limit on cumulative change. These signals describe the training batch. Use frozen matches to judge playing strength.
+
+For example, run `python league_pairing_probe.py --folder trial --names before 2-80 3-80 4-80 adaptive-80 --pairs 30 --mode 1 --seed 918341` to check the final exports. Leave the league paused during timing comparisons to avoid competing for GPU time. The trial never promotes a driver or resumes training.
 
 **Practice results** shows completed games by opponent and mode. A game can span many learner updates. Use **Champion checks** to assess progress against fixed opponents. Update 0 is the original Stage 7 autonomous driver. A compatible former Competitive Academy candidate can appear as a historical opponent.
 

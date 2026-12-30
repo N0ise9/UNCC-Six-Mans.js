@@ -151,6 +151,7 @@ class Actor:
         self.rehearsal_strength = 1.0
         self.league_jumps = False
         self.balance_champion = False
+        self.adaptive_passes = False
         # Captured rollouts read this same address after every schedule change.
         self._scale = self.driver.bias.new_ones(())
         self.exploration = 1.0
@@ -745,6 +746,9 @@ class Actor:
         move_kl = old.new_zeros(())
         symmetry = old.new_zeros(())
         for _ in range(epochs):
+            check_progress = self.adaptive_passes and 2 <= accepted + 1 < epochs
+            if check_progress:
+                prior_loss = old.new_zeros(())
             for opt in optimizers:
                 opt.zero_grad(set_to_none=True)
             for i, batch in enumerate(batches):
@@ -752,6 +756,8 @@ class Actor:
                 policy, critic, entropy, _, drift = objectives(
                     model(batch), slice(start, start + len(batch))
                 )
+                if check_progress:
+                    prior_loss.add_(policy.detach(), alpha=len(batch)/n)
                 (
                     (
                         policy
@@ -854,6 +860,15 @@ class Actor:
                     break
                 if attempt:
                     break
+                if check_progress:
+                    # Use the same clipped surrogate before and after this
+                    # pass. Stop early as the cumulative shift grows, even
+                    # when another step would fit inside the hard limit.
+                    if kl.item() * ((accepted+1)/accepted)**2 >= .4*MAX_KL:
+                        break
+                    after_loss = objectives(output, slice(None))[0]
+                    if (prior_loss-after_loss).item() <= 1.e-5:
+                        break
         with torch.no_grad():
             policy, critic, entropy, ratio, drift = objectives(output, slice(None))
             if accepted:

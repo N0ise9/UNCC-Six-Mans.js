@@ -121,6 +121,28 @@ class GPUActorTest(unittest.TestCase):
                 expected = _batch([path], direct=True)[3][::-1]
                 np.testing.assert_allclose(actual[:, field, car].numpy(), expected, atol=2e-6)
 
+    def test_pass_budget_uses_original_rollout_and_counts_one_update(self):
+        draw = self.actor.sample(self.x, generator=self.generator)
+        rewards = torch.randn(draw.value.shape, generator=self.generator)
+        inputs = (self.x, draw.action, draw.log_prob, draw.value, rewards,
+                  torch.zeros_like(rewards, dtype=torch.bool), self.x[-1])
+        for limit in (0, 5, True, 2.5):
+            with self.assertRaisesRegex(ValueError, "budget"):
+                self.actor.update(*inputs, epochs=limit)
+        for cap, adaptive, rate, expected in ((3, False, 1.e-6, 3), (4, False, 1.e-6, 4),
+                                               (4, True, 0., 2), (4, True, 1.e-6, 4)):
+            with self.subTest(cap=cap, adaptive=adaptive, rate=rate):
+                actor = Actor.from_checkpoint(self.home, "cpu")
+                actor.chunk = 11
+                actor.adaptive_passes = adaptive
+                actor.optimizer.param_groups[0]["lr"] = rate
+                before = actor.driver.steps
+                row = actor.update(*inputs, epochs=cap)
+                self.assertEqual(row["epochs"], expected)
+                self.assertEqual(actor.driver.steps, before+1)
+                self.assertLessEqual(row["kl"], MAX_KL)
+                self.assertEqual(row["decisions"], draw.value.numel())
+
     def test_no_accepted_step_restores_weights_and_optimizer(self):
         draw = self.actor.sample(self.x, generator=self.generator)
         before = self.actor.actions(self.x)
