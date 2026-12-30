@@ -1876,10 +1876,14 @@ async function verify(firstVisit, skills) {
       "challenge from behind the ball","25%","50%","−0.0075","0.4-second","back quarter","A fast retreat"]
         .every(s=>rewards.textContent.includes(s)),"Missing positioning rules or mixed reward periods");
     totals.netIdle={earned:0,cost:.015};
+    window.competitiveLesson.netIdleWindow={waves:4,ticks:15,decisions:1500,hz:15};
     scroller.scrollTop=205;
     window.fastRevision++;
     byId("refresh").click();
     await until(()=>cells("Idle in net")==="0/0.015","Idle penalty did not refresh");
+    check(rewards.textContent.includes("Pushing against the wall still counts")&&
+      rewards.textContent.includes("last 4 practice batches")&&rewards.textContent.includes("under the idle penalty"),
+      "Missing the recent idle rate or the wall contact rule");
     check(rows().length===26&&!rewards.textContent.includes("Waiting for idle penalties")&&
       scroller.scrollTop===205&&rewards.open,"Idle refresh duplicated rows or lost the open table");
     layout();
@@ -1889,6 +1893,7 @@ async function verify(firstVisit, skills) {
       sampledBoost:25,directBoost:21,boostAgreement:90,sampledSlide:3,directSlide:1,slideAgreement:98,
       opportunities:12,sampledLaunch:4,directLaunch:0,launchAgreement:8};
     Object.assign(window.competitiveLesson,{waves:180,duelFocusSince:165,passSince:152,maxPasses:2,
+      hostMemory:{privateMiB:6144,limitMiB:16384,freeMiB:28672,commitFreeMiB:24576},
       optimizationPasses:17,lastPasses:2,transfer:{1:{...controls,waves:8,opportunities:0,sampledLaunch:0,
         launchAgreement:0},3:controls},boostSince:162,boostUsage:{3:{waves:4,decisions:100,
       empty:67,burns:31,dryRequests:9,dryCommands:30,cappedBurns:1,capped:10,pickups:6,dryFollowed:4,dryBurned:3}}});
@@ -1902,6 +1907,8 @@ async function verify(firstVisit, skills) {
     check(["67%","30%","31%","75%"].every(s=>byId("leagueBoostTable").textContent.includes(s)),
       "Boost use table mixed actual burn and requests");
     const transfer=byId("leagueTransfer"),table=byId("leagueTransferTable");
+    check(["Trainer private memory","6 / 16 GiB","28 GiB RAM available","24 GiB Windows commit available",
+      "GPU VRAM is separate"].every(s=>learning.textContent.includes(s)),"Trainer memory limit missing");
     check(visible("leagueTransfer")&&!transfer.open&&["1v1 every other batch","15 batches","2 / 2 last batch",
       "17 passes accepted since update 152","same batch of play","less input variation"].every(s=>learning.textContent.includes(s)),
       "Missing practice priority, optimizer passes or control comparison");
@@ -1921,6 +1928,7 @@ async function verify(firstVisit, skills) {
     byId("leagueModes").children[3].click();
     layout();
     window.competitiveLesson.lastPasses=0;
+    window.competitiveLesson.hostMemory.commitFreeMiB=null;
     delete window.competitiveLesson.boostSince;
     delete window.competitiveLesson.boostUsage;
     delete window.competitiveLesson.netIdleSince;
@@ -1930,11 +1938,15 @@ async function verify(firstVisit, skills) {
       !rewards.textContent.includes("challenge from behind the ball"),"Older report kept the new positioning rules");
     check(transfer.open&&learning.textContent.includes("0 / 2 last batch"),
       "Refresh closed the control comparison or hid a rejected batch");
+    check(learning.textContent.includes("6 / 16 GiB")&&!learning.textContent.includes("Windows commit"),
+      "Missing commit measurement retained a stale value");
+    delete window.competitiveLesson.hostMemory;
     delete window.competitiveLesson.transfer;
     delete window.competitiveLesson.offenseSince;
     window.fastRevision++;
     byId("refresh").click();
     await until(()=>rows().length===17&&!rewards.textContent.includes("Offense"),"Older report kept stale offense rows");
+    check(!learning.textContent.includes("Trainer private memory"),"Older report kept a stale memory limit");
     rewards.open=false;
     layout();
     await leagueBrain();

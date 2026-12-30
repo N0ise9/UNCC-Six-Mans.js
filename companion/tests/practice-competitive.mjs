@@ -134,6 +134,10 @@ test("net idle penalties preserve older totals and start no earlier than offense
   const totals = {...old,netIdle:{earned:0,cost:.015}};
   const row = {...leagueReport(),rewardsSince:8,offenseSince:60,netIdleSince:65,rewardTotals:totals};
   const project = patch => competitiveSnapshot({...row,...patch}).metrics;
+  const window={waves:8,ticks:15,decisions:2100,hz:15};
+  assert.deepEqual(project({netIdleWindow:{...window,extra:true}}).netIdleWindow,window);
+  for (const patch of [{ticks:2101},{waves:65},{waves:0},{ticks:-1},{ticks:1.2},{hz:0}])
+    assert.equal(project({netIdleWindow:{...window,...patch}}).netIdleWindow,undefined);
   for (const [rewardsSince,offenseSince,netIdleSince] of [[0,0,0],[8,60,60],[8,60,row.updates]]) {
     const result = project({rewardsSince,offenseSince,netIdleSince,
       rewardTotals:{...old,netIdle:{...totals.netIdle,note:"private"}}});
@@ -169,6 +173,16 @@ test("same-input button counts require consistent pairs and launch subsets by mo
     row.transfer[1]={...v,...invalid};
     assert.deepEqual(project(),{2:noLaunch});
   }
+});
+
+test("trainer memory exposes only measured host capacity and preserves pressure at the limit", () => {
+  const row=leagueReport(), project=hostMemory=>competitiveSnapshot({...row,hostMemory}).metrics.hostMemory;
+  const sample={privateMiB:16385,limitMiB:16384,freeMiB:0,commitFreeMiB:0};
+  assert.deepEqual(project({...sample,path:"private"}),sample);
+  assert.deepEqual(project({...sample,commitFreeMiB:null}),{...sample,commitFreeMiB:null});
+  assert.equal(project(undefined),undefined);
+  for(const bad of [{privateMiB:-1},{limitMiB:0},{freeMiB:1.2},{commitFreeMiB:"24"},{commitFreeMiB:undefined}])
+    assert.equal(project({...sample,...bad}),undefined);
 });
 
 test("duel priority uses practice batches while accepted passes count learner updates separately", () => {

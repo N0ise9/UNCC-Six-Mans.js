@@ -304,6 +304,12 @@ function leagueSnapshot(row) {
     "sessions", "promotions", "fields", "window", "waves", "decisions", "fineDecisions", "moveUpdates", "moveChosen", "moveOffered"])
     if (count(row[key])) metrics[key] = row[key];
   if (typeof row.precision === "boolean") metrics.precision = row.precision;
+  if (record(row.hostMemory)) {
+    const { privateMiB, limitMiB, freeMiB, commitFreeMiB } = row.hostMemory;
+    if (count(privateMiB) && count(limitMiB) && limitMiB > 0 && count(freeMiB) &&
+        (commitFreeMiB === null || count(commitFreeMiB)))
+      metrics.hostMemory = { privateMiB, limitMiB, freeMiB, commitFreeMiB };
+  }
   if (record(row.transfer)) metrics.transfer = controlTransfer(row.transfer);
   if (count(row.duelFocusSince) && row.duelFocusSince <= metrics.waves)
     metrics.duelFocusSince = row.duelFocusSince;
@@ -362,6 +368,12 @@ function leagueSnapshot(row) {
         metrics.netIdleSince = row.netIdleSince;
         const idle = rewardTotals(row.rewardTotals, ["netIdle"]);
         if (totals && idle) Object.assign(totals, idle);
+        if (record(row.netIdleWindow)) {
+          const { waves, ticks, decisions, hz } = row.netIdleWindow;
+          if (count(waves) && waves > 0 && waves <= 64 && hz === 15 &&
+              count(ticks) && count(decisions) && ticks <= decisions && decisions > 0)
+            metrics.netIdleWindow = { waves, ticks, decisions, hz };
+        }
       }
     }
   }

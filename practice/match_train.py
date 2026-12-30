@@ -111,12 +111,13 @@ def _lan_playing(home):
         return False
 
 
-def _pool_capacity(requested):
+def _pool_capacity(requested, *, capacity_check=None):
     """Check the same startup reserve for each smaller pool. Never shrink a batch."""
     from academy_workers import MemoryPressure, require_capacity
+    check = capacity_check or require_capacity
     for n in range(requested, 0, -1):
         try:
-            require_capacity(n)
+            check(n)
             return n
         except MemoryPressure:
             if n == 1:

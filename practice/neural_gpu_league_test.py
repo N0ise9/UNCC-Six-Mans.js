@@ -275,6 +275,10 @@ class Native(TestCase):
                 self.assertLessEqual(result["transfer"]["commands"], 2*result["decisions"])
                 torch.testing.assert_close(b.reward, b.credits.sum(-1))
                 observed = b.credits[b.learner]
+                ticks, total = result["netIdleTicks"]
+                self.assertEqual(ticks, int((observed[:, KEYS.index("netIdle")] < 0).sum()))
+                self.assertLessEqual(ticks, total)
+                self.assertLessEqual(total, result["decisions"])
                 for i, key in enumerate(KEYS):
                     row = result["rewardTotals"][key]
                     self.assertAlmostEqual(row["earned"], float(observed[:, i].relu().sum()), places=4)

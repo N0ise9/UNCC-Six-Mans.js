@@ -74,6 +74,7 @@ class AttackTests(TestCase):
         c = p.f.cars
         c[..., 0], c[..., 1], c[..., 2], c[..., 16] = 0., -5400., 17., 1.
         c[0, :, 10] = torch.tensor([-1., 1.])
+        c[..., 8] = .4  # Wall contact shakes the car without turning it.
         for _ in range(45):
             p.pay()
             self.assertFalse(part(p, 'netIdle').any())

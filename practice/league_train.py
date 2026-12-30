@@ -89,14 +89,14 @@ def exam_due(r):
 
 def available_workers(pool, playing):
     """CUDA graphs and arenas consume memory between startup and the first exam."""
-    from academy_workers import MemoryPressure, require_capacity
+    from academy_workers import MemoryPressure, league_capacity
     from match_train import LAN_WORKERS
     target = min(LAN_WORKERS, pool.workers) if playing else pool.workers
     for n in range(target, 0, -1):
         if n <= len(pool.lanes):
             return n
         try:
-            require_capacity(n-len(pool.lanes))
+            league_capacity(n-len(pool.lanes))
             return n
         except MemoryPressure:
             if n == 1:
@@ -156,7 +156,8 @@ class Training:
         self.pick_history(0)
         self.prepare_controls()
 
-    def prepare_controls(self, jumps=None, play_memory=None, profiles=None, fuel=None, transfer=None):
+    def prepare_controls(self, jumps=None, play_memory=None, profiles=None, fuel=None, transfer=None,
+                         idle=None):
         """Upgrade only the mutable learner. Every snapshot owns its cadence."""
         import torch
         from league_jumps import JumpPractice
@@ -176,6 +177,12 @@ class Training:
             return groups
         self.fuel = restore(fuel, fuel_keys)
         self.transfer = restore(transfer, transfer_keys)
+        self.idle = deque(idle or ())
+        if len(self.idle) > 64 or any(type(n) is not int or type(d) is not int or not 0 <= n <= d
+                                      for n, d in self.idle):
+            raise ValueError("Invalid net idle history")
+        self.idle = deque(self.idle, maxlen=64)
+        self.idle_report()
         self.transfer_report()
         self.boost_report()
         self.play_memory = PlayMemory(r["updates"], play_memory)
@@ -221,6 +228,11 @@ class Training:
         from league_fuel import KEYS
         self.report["boostUsage"] = {str(m): dict(waves=len(rows),
             **{k: sum(row[k] for row in rows) for k in KEYS}) for m, rows in self.fuel.items() if rows}
+
+    def idle_report(self):
+        from gpu_match import HZ
+        self.report["netIdleWindow"] = dict(waves=len(self.idle), hz=HZ,
+            ticks=sum(row[0] for row in self.idle), decisions=sum(row[1] for row in self.idle))
 
     def transfer_report(self):
         from league_transfer import KEYS
@@ -268,11 +280,11 @@ class Training:
                 raise ValueError("League assessment belongs to a different update")
             driver(self.test["candidate"])
         self.prepare_controls(saved.get("jumps"), saved.get("playMemory"), saved.get("practiceProfiles"),
-                              saved.get("fuel"), saved.get("transfer"))
+                              saved.get("fuel"), saved.get("transfer"), saved.get("netIdleTicks"))
 
     def open(self):
         import torch
-        from academy_workers import SimulationPool
+        from academy_workers import SimulationPool, league_capacity
         from gpu_fields import LIBRARY, _load
         from gpu_league import League
         from league_brain import watch
@@ -305,7 +317,8 @@ class Training:
         if free < 5 * 2**30:
             raise MemoryError("Insufficient free GPU memory for three simultaneous leagues")
         fields = 120 if free >= 10 * 2**30 else 80 if free >= 8 * 2**30 else 40
-        self.pool = SimulationPool(_pool_capacity(self.workers))
+        self.pool = SimulationPool(_pool_capacity(self.workers, capacity_check=league_capacity),
+                                   capacity_check=league_capacity)
         self.examiner = Examiner(self.home, self.pool)
         self.benchmarks = Benchmarks(self.pool)
         r.update(device=torch.cuda.get_device_name(0), workers=self.pool.workers, fields=fields,
@@ -343,6 +356,8 @@ class Training:
 
     def checkpoint(self):
         from academy_train import save
+        from academy_workers import league_memory
+        self.report["hostMemory"] = league_memory()
         save(self.path, dict(format=2, report=self.report, learner=_state(self.model),
                              foundation=self.foundation, champion=self.champion, history=self.history,
                              index=self.index, test=self.test, schedule=self.schedule.rows,
@@ -350,6 +365,7 @@ class Training:
                              jumps=self.jumps.state(), playMemory=self.play_memory.state(),
                              practiceProfiles=self.profiles.state(),
                              transfer={mode: list(rows) for mode, rows in self.transfer.items()},
+                             netIdleTicks=list(self.idle),
                              fuel={mode: list(rows) for mode, rows in self.fuel.items()}))
         self.export(self.folder / "candidate.pt", freeze(self.model, self.report["updates"]))
 
@@ -450,6 +466,9 @@ class Training:
         played = r["updates"]
         result = self.gpu.train(self.model, mode, played)
         record(r, result)
+        if "netIdleTicks" in result:
+            self.idle.append(result["netIdleTicks"])
+            self.idle_report()
         if "transfer" in result:
             self.transfer[mode].append(result["transfer"])
             self.transfer_report()

@@ -4,7 +4,7 @@ from concurrent.futures.process import BrokenProcessPool
 from queue import SimpleQueue
 from threading import Event
 
-from academy_workers import WORKER_LIMIT, MemoryPressure, require_capacity
+from academy_workers import WORKER_LIMIT, MemoryPressure, league_capacity
 
 
 class Round:
@@ -28,7 +28,7 @@ class Round:
                 self.pool.close()
                 if attempt or self.stop.is_set():
                     raise
-                require_capacity(self.workers)
+                league_capacity(self.workers)
                 self.pool.restarts += 1
                 print(f"Restarting assessment workers after {type(exc).__name__}.", flush=True)
 
@@ -84,4 +84,4 @@ class Round:
                 if row[1] is not None:
                     self.remaining.remove(active.pop(lane))
                     self.ready.put(row)
-            require_capacity()
+            league_capacity()

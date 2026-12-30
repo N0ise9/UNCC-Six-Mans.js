@@ -38,13 +38,14 @@ class Rotation:
         # Active excludes restarts, kickoffs and demos. A save, a bump or
         # movement interrupts the hold even if the car stops again at once.
         still = (active & inside & grounded & (nose[..., 1]*y.sign() >= .5)
-                 & ~f.touched.bool() & (speed <= 75.) & (car[..., 3:6].norm(dim=-1) <= 75.)
-                 & (car[..., 6:9].norm(dim=-1) <= .25))
+                 & ~f.touched.bool() & (speed <= 75.) & (car[..., 3:6].norm(dim=-1) <= 75.))
         if collision is not None:
             still &= ~collision
 
-        # Compare with the start of the hold, so slow rolls and turns count
-        # as movement too. Allow 60 units of drift and a 15-degree turn.
+        # A car pushing into the wall can get a sharp angular impulse on
+        # every few ticks without actually turning. Measure heading and
+        # displacement from the start of the hold so real turns, including
+        # a slow reverse out of the net, still break the three-second timer.
         drift = (pos-self.net_position).square().sum(-1) > 60.**2
         turned = (nose-self.net_nose).square().sum(-1) > .26**2
         self.net_ticks.masked_fill_(drift | turned, 0).add_(1).clamp_max_(3*HZ+1).mul_(still)

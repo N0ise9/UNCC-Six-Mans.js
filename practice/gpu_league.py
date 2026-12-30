@@ -565,9 +565,15 @@ class Graph:
         # Report the exact signed terms received by live learner seats only.
         amounts = b.credits*b.learner[..., None]
         totals = torch.stack((amounts.relu().sum((0, 1)), (-amounts).relu().sum((0, 1))), -1)
+        # Count car decisions directly, independently of the cost amount.
+        playing = b.learner & b.alive & ~b.terminal & ~b.x[..., 13].bool()
+        idle = torch.stack(((amounts[..., REWARDS.index("netIdle")] < 0).sum(), playing.sum()))
+        rows = torch.cat((totals, idle[None])).tolist()
+        penalized, decisions = map(int, rows.pop())
         breakdown = {key: dict(earned=earned, cost=cost)
-                     for key, (earned, cost) in zip(REWARDS, totals.tolist(), strict=True)}
+                     for key, (earned, cost) in zip(REWARDS, rows, strict=True)}
         return dict(metrics, impactCredits=useful, entryCredits=prepared, speedCredits=fast,
+                    netIdleTicks=(penalized, decisions),
                     rewardTotals=breakdown, boostUsage=usage(b), transfer=transfer,
                     acceptedSequences=accepted, updates=int(metrics["epochs"] > 0),
                     opponents=summary(events[:, :len(STATS)].tolist()), measures=measured,

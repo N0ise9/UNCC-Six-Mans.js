@@ -6264,7 +6264,7 @@ footer{margin:20px 3px;max-width:1030px}
     ]],
     ['Rotation and positioning',[
       ['wrongSide','More than 120 units beyond the ball costs up to −0.0075 per second after a 0.4-second grace period. Your own back quarter is exempt.'],
-      ['netIdle','−0.015 per second after three seconds on the ground inside either net, facing away from the field. The timer resets if you touch the ball, get bumped, turn more than about 15°, move over 60 units from the start or exceed 75 units per second.'],
+      ['netIdle','−0.015 per second after three seconds on the ground inside either net, facing away from the field. Pushing against the wall still counts. The timer resets if you touch the ball, get bumped, turn more than about 15°, move over 60 units from the start or exceed 75 units per second.'],
       ['rotation','+0.015 for rotating out to cover when out of boost and beaten to the ball. Cutting into a committed teammate’s challenge costs −0.024.'],
       ['spacing','Ready support earns up to +0.006 per second when a teammate advances the ball. Crowding a teammate in attack costs −0.006 per second.']
     ]]
@@ -6330,6 +6330,10 @@ footer{margin:20px 3px;max-width:1030px}
     if(!offense)scope+=' Shot danger alone earns no reward.';
     else if(c.rewardTotals&&!c.rewardTotals.shot)scope+=' Waiting for offense totals.';
     if(netIdle&&c.rewardTotals&&!c.rewardTotals.netIdle)scope+=' Waiting for idle penalties.';
+    const idle=c.netIdleWindow;
+    if(netIdle&&idle?.decisions>0)scope+=' Over the last '+fmt(idle.waves)+' practice '+
+      (idle.waves===1?'batch':'batches')+', learner cars spent '+fmt(idle.ticks/idle.hz,1)+
+      ' seconds under the idle penalty ('+fmt(100*idle.ticks/idle.decisions,2)+'% of open play).';
     put($('leagueRewardScope'),scope);
   }
   function leagueLearning(c){
@@ -6345,6 +6349,13 @@ footer{margin:20px 3px;max-width:1030px}
     if(number(c.passSince))stats.append(desc('Optimization passes',number(c.lastPasses)?
       fmt(c.lastPasses)+' / '+fmt(c.maxPasses)+' last batch':'Waiting for first batch',
       fmt(c.optimizationPasses)+' passes accepted since update '+fmt(c.passSince)));
+    if(c.hostMemory){
+      const {privateMiB,limitMiB,freeMiB,commitFreeMiB}=c.hostMemory;
+      stats.append(desc('Trainer private memory',fmt(privateMiB/1024,2)+' / '+fmt(limitMiB/1024,2)+' GiB',
+        'At last checkpoint · '+fmt(freeMiB/1024,1)+' GiB RAM available'+
+        (number(commitFreeMiB)?' · '+fmt(commitFreeMiB/1024,1)+' GiB Windows commit available':'')+
+        '. GPU VRAM is separate.'));
+    }
     if(number(c.exploration))stats.append(desc('Exploration scale',fmt(c.exploration,3)+'×','Variation in practice inputs'));
     if(outcomes&&number(c.learningRate))stats.append(desc('Learning rate',fmt(c.learningRate,10),
       'How much direct controls adapt per update. Norm adjusts this rate using practice results.'));

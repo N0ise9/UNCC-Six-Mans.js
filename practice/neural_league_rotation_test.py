@@ -117,7 +117,7 @@ class RotationTests(TestCase):
 
     def test_net_idle_excludes_line_holds_turns_and_movement(self):
         for column, value in [(0, 910.), (1, -5120.), (1, -6010.), (2, 125.), (16, 0.),
-                              (10, 1.), (10, 0.), (3, 90.), (5, 100.), (8, .4)]:
+                              (10, 1.), (10, 0.), (3, 90.), (5, 100.)]:
             with self.subTest(column=column, value=value):
                 p = Play(1)
                 p.park()
@@ -131,6 +131,32 @@ class RotationTests(TestCase):
         p.run(count=3*HZ)
         p.x[..., 3] = 120./2300.  # Stopped in this decision.
         self.assertFalse(p.run()[3].any())
+
+    def test_wall_jitter_does_not_hide_an_idle_car_or_charge_a_real_turn(self):
+        # An 8.5-second 2v2 hold near the back wall. Reproduce the narrow
+        # observed movement and repeated angular impulses on both colors.
+        p = Play(2)
+        p.park(y=5925.)
+        total = 0.
+        for tick in range(128):
+            angle = .02*sin(.9*tick)
+            for field, sign in enumerate((1., -1.)):
+                car = p.f.cars[field, field*p.size]
+                car[0] = sign*(-513.-27.*tick/127)
+                car[1] = sign*(5925.+sin(tick))
+                car[3] = sign*35.*sin(tick)
+                car[8] = .41 if tick%10 == 0 else -.06
+                car[9] = sign*sin(angle)
+                car[10] = sign*cos(angle)
+            cost = float(p.run()[3, 0])
+            self.assertAlmostEqual(cost, -.001 if tick >= 3*HZ else 0.)
+            total += cost
+        self.assertAlmostEqual(total, -.083)
+        for field, sign in enumerate((1., -1.)):
+            car = p.f.cars[field, field*p.size]
+            car[9], car[10] = sign*sin(.31), sign*cos(.31)
+        self.assertFalse(p.run()[3].any())
+        self.assertEqual(int(p.rotation.net_ticks.max()), 1)
 
     def test_net_idle_allows_jitter_but_restarts_for_slow_drift_or_turn(self):
         p = Play(3)

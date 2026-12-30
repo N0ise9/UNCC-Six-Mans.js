@@ -68,6 +68,34 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(pool.restarts, 1)
             self.assertFalse(pool.lanes)
 
+    def test_league_limit_scales_with_physical_ram_and_preserves_external_reserves(self):
+        limit = workers.league_trainer_limit
+        self.addCleanup(limit.cache_clear)
+        with patch.object(workers.psutil, "virtual_memory") as memory, \
+                patch.object(workers, "_private", return_value=9*GIB) as private, \
+                patch.object(workers, "_available", return_value=(30*GIB, 33*GIB)) as available:
+            for installed, cap in ((16, 8), (36, 12), (61, 16), (128, 16)):
+                memory.return_value.total = installed*GIB
+                limit.cache_clear()
+                self.assertEqual(limit(), cap*GIB)
+            workers.league_capacity(12)
+            with self.assertRaisesRegex(MemoryPressure, "8 GiB"):
+                workers.require_capacity()
+            pool = SimulationPool(2, capacity_check=workers.league_capacity)
+            pool.lanes = [Mock()]
+            pool.open_lanes(1)
+            self.assertEqual(workers.league_memory(), dict(privateMiB=9216, limitMiB=16384,
+                                                          freeMiB=30720, commitFreeMiB=33792))
+            for ram, commit in ((2, 40), (32, 7), (3, 9)):
+                available.return_value = ram*GIB, commit*GIB
+                with self.assertRaises(MemoryPressure):
+                    pool.open_lanes(2)
+            available.return_value = 32*GIB, None
+            self.assertIsNone(workers.league_memory()["commitFreeMiB"])
+            private.return_value = 16*GIB
+            with self.assertRaisesRegex(MemoryPressure, "16 GiB"):
+                pool.open_lanes(1)
+
     def test_recovery_discards_partial_results_and_preserves_order(self):
         pool = SimulationPool(2)
         self.addCleanup(pool.close)

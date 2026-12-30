@@ -4,6 +4,7 @@ from concurrent.futures.process import BrokenProcessPool
 import ctypes
 import multiprocessing
 import os
+from functools import lru_cache
 
 import psutil
 import torch
@@ -44,14 +45,32 @@ def _private():
     return getattr(info, "private", info.rss)
 
 
-def require_capacity(launching=0):
+def require_capacity(launching=0, *, trainer_limit=TRAINER_LIMIT):
     physical, commit = _available()
-    if _private() >= TRAINER_LIMIT:
-        raise MemoryPressure("Trainer reached 8 GiB")
+    if _private() >= trainer_limit:
+        raise MemoryPressure(f"Trainer reached {trainer_limit // GIB} GiB of private system memory")
     if physical < (3 + launching) * GIB:
         raise MemoryPressure(f"Only {physical / GIB:.1f} GiB of RAM available")
     if commit is not None and commit < (8 + 2 * launching) * GIB:
         raise MemoryPressure(f"Only {commit / GIB:.1f} GiB of Windows commit available")
+
+
+@lru_cache(maxsize=1)
+def league_trainer_limit():
+    # Only the league keeps three CUDA arenas and their captured graphs
+    # resident. Their host allocations count toward process private bytes.
+    installed = psutil.virtual_memory().total
+    return max(TRAINER_LIMIT, min(16, installed // (3 * GIB)) * GIB)
+
+
+def league_capacity(launching=0):
+    require_capacity(launching, trainer_limit=league_trainer_limit())
+
+
+def league_memory():
+    physical, commit = _available()
+    return dict(privateMiB=round(_private()/MIB), limitMiB=league_trainer_limit()//MIB,
+                freeMiB=physical//MIB, commitFreeMiB=None if commit is None else commit//MIB)
 
 
 def _init_worker():
@@ -66,8 +85,9 @@ def _dispatch(function, job):
 class SimulationPool:
     """One persistent process per slice, with only one bounded wave in flight."""
 
-    def __init__(self, workers=DEFAULT_WORKERS):
+    def __init__(self, workers=DEFAULT_WORKERS, *, capacity_check=None):
         self.workers = workers
+        self.capacity_check = capacity_check or require_capacity
         self.lanes = []
         self.sizes = {}
         self.restarts = 0
@@ -99,7 +119,7 @@ class SimulationPool:
         """Reserve persistent processes once. One caller owns the pool at a time."""
         if not 1 <= count <= self.workers:
             raise ValueError("Invalid simulation lane count")
-        require_capacity(max(0, count - len(self.lanes)))
+        self.capacity_check(max(0, count - len(self.lanes)))
         while len(self.lanes) < count:
             self.lanes.append(ProcessPoolExecutor(
                 1, mp_context=multiprocessing.get_context("spawn"), initializer=_init_worker))
@@ -112,9 +132,9 @@ class SimulationPool:
         if not 1 <= len(jobs) <= self.workers:
             raise ValueError("Expected at most one job per simulation worker")
         if self.workers == 1:
-            require_capacity()
+            self.capacity_check()
             result = function(*jobs[0])
-            require_capacity()
+            self.capacity_check()
             return [result]
         for retry in range(2):
             # A shared queue can send multiple short jobs to the first
@@ -144,5 +164,5 @@ class SimulationPool:
                 self.replaced = True
             else:
                 self.replaced = False
-            require_capacity()
+            self.capacity_check()
             return [result for _, result in parts]

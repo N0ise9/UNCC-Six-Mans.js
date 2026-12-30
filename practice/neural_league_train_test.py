@@ -301,12 +301,18 @@ class Checkpoints(TestCase):
         self.assertEqual(u.report["netIdleSince"], 1)
         self.assertEqual(u.report["rewardTotals"]["netIdle"], dict(earned=0., cost=0.))
         with patch.object(u.gpu, "train", return_value=dict(wave(2),
+                          netIdleTicks=(15, 1200),
                           rewardTotals={"netIdle": dict(earned=0., cost=.015)})):
             u.advance()
         u.checkpoint()
         v = league.Training(self.home)
         v.resume("cpu", ACADEMY)
         self.assertEqual(v.report["rewardTotals"]["netIdle"]["cost"], .015)
+        self.assertEqual(v.report["netIdleWindow"], dict(waves=1, ticks=15, decisions=1200, hz=15))
+        self.assertGreater(v.report["hostMemory"]["limitMiB"], 0)
+        v.idle.extend([(0, 100)]*64)
+        v.idle_report()
+        self.assertEqual(v.report["netIdleWindow"], dict(waves=64, ticks=0, decisions=6400, hz=15))
         self.assertEqual(v.report["rewardTotals"]["assist"]["earned"], 1.60)
         self.assertEqual((v.report["offenseSince"], v.report["netIdleSince"], v.report["updates"]), (0, 1, 2))
 
