@@ -1,10 +1,52 @@
 """Continuous RocketSim scheduling between the two frozen evaluation boundaries."""
 from concurrent.futures import FIRST_COMPLETED, wait
 from concurrent.futures.process import BrokenProcessPool
+from copy import copy
+from dataclasses import replace
 from queue import SimpleQueue
 from threading import Event
 
+import numpy as np
+import torch
+
 from academy_workers import WORKER_LIMIT, MemoryPressure, league_capacity
+from league_large_cpu import Policy
+
+
+def _weight_views(storage, layout):
+    """Each read-only NumPy view keeps the CPU mapping alive in its process."""
+    data = np.frombuffer(memoryview(storage.numpy()).toreadonly(), dtype=np.float32)
+    return {name: data[start:end].reshape(shape) for name, start, end, shape in layout}
+
+
+class _SharedWeights(dict):
+    """Pack one validated frozen network into a single process-pool allocation."""
+
+    def __init__(self, weights):
+        # Cache-line alignment also keeps consecutive layers independent.
+        self.layout = []
+        offset = 0
+        for key, layer in weights.items():
+            self.layout.append((key, offset, offset+layer.size, layer.shape))
+            offset += (layer.size+15)//16*16
+        self.storage = torch.empty(offset, dtype=torch.float32, device="cpu").share_memory_()
+        flat = self.storage.numpy()
+        for key, start, end, shape in self.layout:
+            flat[start:end].reshape(shape)[:] = weights[key]
+        super().__init__(_weight_views(self.storage, self.layout))
+
+    def __reduce__(self):
+        # The process pool's Torch reducer passes a handle, never the array
+        # contents. Unpack as an ordinary dict, without Policy's copying init.
+        return _weight_views, (self.storage, self.layout)
+
+
+def _shared_driver(driver):
+    if not isinstance(getattr(driver, "design", None), Policy):
+        return driver
+    design = copy(driver.design)
+    design.w = _SharedWeights(design.w)
+    return replace(driver, design=design)
 
 
 class Round:
@@ -18,6 +60,25 @@ class Round:
         self.remaining = set(range(len(jobs))) - set(completed)
 
     def run(self):
+        # Only the round and active games own these CPU mappings. Checkpoints,
+        # the learning model and each car's mutable history stay independent.
+        original = self.drivers
+        if self.workers > 1 and len(self.remaining) > 1:
+            try:
+                self.drivers = tuple(_shared_driver(d) for d in original)
+            except (OSError, MemoryError, RuntimeError) as exc:
+                print(f"Using private assessment weights after sharing failed: {exc}", flush=True)
+            else:
+                size = sum(d.design.w.storage.nbytes for d, old in zip(self.drivers, original)
+                           if d is not old)
+                if size:
+                    print(f"Sharing {size/2**20:.1f} MiB of frozen assessment weights.", flush=True)
+        try:
+            self._run(original)
+        finally:
+            self.drivers = original
+
+    def _run(self, original):
         for attempt in range(2):
             try:
                 self._play()
@@ -28,6 +89,10 @@ class Round:
                 self.pool.close()
                 if attempt or self.stop.is_set():
                     raise
+                # A worker unable to attach a mapping can die while unpickling.
+                # Retry the same unfinished draws with ordinary private arrays.
+                if isinstance(exc, BrokenProcessPool):
+                    self.drivers = original
                 # Reopening the whole pool needs more Windows commit than
                 # continuing one game. Recheck each smaller launch size under
                 # the same limits. The trainer can add workers again later.
