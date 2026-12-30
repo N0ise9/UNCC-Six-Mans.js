@@ -360,7 +360,7 @@ function replayStudy(row, updates) {
   return result;
 }
 
-export const architectures = Object.freeze(["baseline", "residual", "attention", "motion", "gru", "joint"]);
+export const architectures = Object.freeze(["baseline", "residual", "attention", "motion", "gru", "joint", "large"]);
 
 function designMatch(row) {
   if (!record(row) || !record(row.byMode)) return null;
@@ -392,15 +392,31 @@ function designValidation(row) {
 }
 
 function architectureSearch(row) {
+  const large = row?.large === true;
   const keys = ["cycle", "rung", "rungs", "trained", "validation", "skipped", "index", "total",
     "waves", "target", "champion", "games", "planned"];
   if (row?.version !== 1 || !keys.every(k => count(row[k])) || !row.cycle || !row.rung ||
       row.rung > row.rungs || row.games > row.planned || row.index > row.total ||
       !["practice", "assessment", "confirmation", "complete"].includes(row.stage) ||
-      !Array.isArray(row.designs) || row.designs.length > architectures.length) return;
+      !Array.isArray(row.designs) || row.designs.length > (large ? 1 : architectures.length-1)) return;
   const output = Object.fromEntries(keys.map(k => [k, row[k]]));
   output.stage = row.stage;
-  if (row.stage === "confirmation" && row.parallel === true && row.waves < row.target) output.parallel = true;
+  if ((row.stage === "confirmation" || (large && row.stage === "assessment")) &&
+      row.parallel === true && row.waves < row.target) output.parallel = true;
+  if (large) {
+    output.large = true;
+    output.comparison = designMatch(row.comparison);
+    if (count(row.candidate)) output.candidate = row.candidate;
+    if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;
+    if (count(row.history) && row.history > 0) output.history = row.history;
+    if (record(row.simStats)) {
+      const stats = {};
+      for (const key of ["decisions", "optimized", "steps", "regulation", "handovers", "finished",
+        "goals", "touches", "draws", "duel", "doubles", "standard"])
+        if (count(row.simStats[key])) stats[key] = row.simStats[key];
+      output.simStats = stats;
+    }
+  }
   if (count(row.trainingPerMinute)) output.trainingPerMinute = row.trainingPerMinute;
   output.incumbent = architectures.includes(row.incumbent) ? row.incumbent : null;
   if (label(row.message)) output.message = row.message;
@@ -417,19 +433,28 @@ function architectureSearch(row) {
   output.designs = [];
   const fields = ["params", "updates", "examples", "simSteps"];
   for (const entry of row.designs) {
-    if (!architectures.includes(entry?.name) || output.designs.some(d => d.name === entry.name) ||
+    if (!architectures.includes(entry?.name) || (entry.name === "large") !== large ||
+        output.designs.some(d => d.name === entry.name) ||
         typeof entry.active !== "boolean" || !fields.every(k => count(entry[k]))) continue;
     const drills = entry.drills;
     output.designs.push({
       name:entry.name, active:entry.active, ...Object.fromEntries(fields.map(k => [k, entry[k]])),
       seconds:points(entry.seconds) ? entry.seconds : null,
       latencyMs:points(entry.latencyMs) ? entry.latencyMs : null,
-      validation:designValidation(entry.validation), match:designMatch(entry.match),
+      validation:designValidation(entry.validation),
+      // An earlier confirmation can still occupy this field while a new
+      // candidate plays its initial mirrored games against Residual.
+      match:large && row.stage === "assessment" ? null : designMatch(entry.match),
       drills:record(drills) && count(drills.defense) && drills.defense <= 24 &&
         count(drills.recovery) && drills.recovery <= 18 && count(drills.approaches) && drills.approaches <= 120
         ? { defense:drills.defense, recovery:drills.recovery, approaches:drills.approaches,
             ...(count(drills.positioning) && drills.positioning <= 24 ? { positioning:drills.positioning } : {}) } : null
     });
+  }
+  if (large) {
+    if (output.designs.length !== 1) return;
+    if (count(row.actorParams) && row.actorParams > 0 && row.actorParams <= output.designs[0].params)
+      output.actorParams = row.actorParams;
   }
   return output;
 }

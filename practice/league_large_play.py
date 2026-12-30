@@ -1,0 +1,214 @@
+"""Persistent regulation games for the large policy, plus replay handovers."""
+from types import SimpleNamespace
+from time import monotonic
+import warnings
+
+import torch
+
+import gpu_observations as obs
+from gpu_fields import Fields
+from gpu_match import Clock, HZ, SECONDS
+from league_brain import DesignTrace
+from league_design import motion
+from league_design_sim import Practice, Step, distribution, starts
+from league_large_lessons import reinforce
+from league_precision import device_midpoint
+from league_rewards import Reward
+from league_senses import DeviceSenses
+
+
+SEATS = 192
+TICKS = 96
+HANDOVER = 4
+
+
+class Regulation:
+    """A fixed number of concurrent fields. Clock and history cross PPO windows."""
+    def __init__(self, size, student, seed, seats=SEATS, capture=True):
+        if seats % (2*size):
+            raise ValueError("Training seats must form complete teams")
+        self.size, self.student, self.seed = size, student, seed
+        self.graph = None
+        f = self.f = Fields(seats//(2*size), size, seed)
+        try:
+            self.timer = Clock(f)
+            self.context = obs.History(f.cars)
+            self.extra = DeviceSenses(f.cars)
+            self.reward = Reward(f)
+            self.previous = f.ball.new_zeros(f.n, f.c, 8)
+            self.history = f.ball.new_zeros(seats, *student.model.history_shape)
+            self.opening = obs.spawn_role(f.cars)
+            self.constants = obs._constants(f.device, f.c)
+            self.x = self.observe()
+            self.totals = f.ball.new_zeros(7, dtype=torch.int64)
+            if capture:
+                # Dry runs never enter saved scores, credit, exploration draws
+                # or gradients. Graph replays draw new samples from the real RNG.
+                with torch.random.fork_rng(devices=[f.device]):
+                    self.step()
+                    self.step()
+                    self.graph = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(self.graph, stream=f.stream):
+                        self.output = self.step()
+            self.restart()
+        except Exception:
+            self.close()
+            raise
+
+    def observe(self):
+        f, t = self.f, self.timer
+        x = obs.observe(f.cars, f.ball, f.pads, self.previous, scores=f.scores,
+                        remaining=t.left/HZ, touched=f.touched, kickoff=t.kickoff,
+                        opening=self.opening, history=self.context)
+        self.extra.write(x, f.cars, f.ball)
+        return x
+
+    def restart(self):
+        f, t = self.f, self.timer
+        t.seeds.copy_(torch.arange(f.n, device=f.device)+self.seed)
+        all_fields = torch.ones_like(t.kickoff)
+        f.reset(all_fields.byte()*2, t.seeds)
+        t.left.fill_(SECONDS*HZ)
+        t.kickoff.fill_(True)
+        t.last_ball.copy_(f.ball)
+        for v in (t.wait, t.paused, t.air, t.extra, t.overtime, t.scores,
+                  self.previous, self.history, self.totals):
+            v.zero_()
+        self.reward.reset()
+        self.context.reset(all_fields)
+        self.context.cursor.zero_()
+        self.extra.reset(all_fields)
+        self.opening.copy_(obs.spawn_role(f.cars))
+        self.x.copy_(self.observe())
+
+    def step(self):
+        f, t = self.f, self.timer
+        x, h = self.x.clone(), self.history.clone()
+        alive = ~f.cars[..., 18].bool()
+        def sample(observation):
+            return distribution(self.student.model, self.student.bias, observation.flatten(0, 1), h)
+        a, first, value = sample(x)
+        controls = a.view(f.n, f.c, 8).clamp(-1, 1)
+        f.half_step(controls, False)
+        dodged = f.events[..., 4].bool()
+        refined = alive & ~f.cars[..., 18].bool() & (f.scores == t.scores).all(-1, keepdim=True)
+        mid = device_midpoint(x, f, controls, self.constants[0])
+        b, second, _ = sample(mid)
+        final = self.final = torch.where(refined[..., None], b.view_as(controls).clamp(-1, 1), controls)
+        f.half_step(final, True)
+        late = f.events[..., 4].bool() & ~dodged
+        used = torch.cat((torch.where(late[..., None], final[..., :5], controls[..., :5]),
+                          torch.maximum(controls[..., 5:], final[..., 5:])), -1)
+        delta, winner, restart, done, events = t.advance(f)
+        self.totals.add_(events.sum(0).long())
+        self.restart_flags = restart
+        self.events, self.cars = f.events.clone(), f.cars.clone()
+        post = SimpleNamespace(n=f.n, c=f.c, cars=self.cars, ball=f.ball.clone(),
+                               touched=f.touched.clone(), events=self.events,
+                               touch_tick=f.touch_tick.clone() if f.touch_tick is not None else None)
+        f.reset(restart.byte()+done.byte(), t.seeds)
+        earned = self.reward.step(post, delta, winner, restart, t.kickoff, x, used,
+                                  late_pitch=final[..., 2], first_dodge=dodged, next_fields=f,
+                                  boost_commands=(controls, final, mid))
+        self.context.reset(restart)
+        self.extra.reset(restart)
+        self.opening.copy_(torch.where(restart[:, None], obs.spawn_role(f.cars), self.opening))
+        # A goal changes the scene but the same match carries on. A demo or
+        # full time ends the credit chain for that car.
+        lost = self.cars[..., 18].bool()
+        clear = restart[:, None] | lost | ~alive
+        self.previous.copy_(final)
+        self.previous[..., 0].copy_(f.pedal)
+        self.previous.masked_fill_(clear[..., None], 0.)
+        self.history[:, :-1].copy_(h[:, 1:])
+        self.history[:, -1].copy_(motion(x.flatten(0, 1)))
+        self.history.masked_fill_(clear.flatten()[:, None, None], 0.)
+        self.x.copy_(self.observe())
+        refined = refined.flatten()
+        return Step(x.flatten(0, 1), mid.flatten(0, 1), h, a, b, first+second*refined,
+                    value, earned.flatten(), alive.flatten(), refined, (lost | done[:, None]).flatten())
+
+    @torch.no_grad()
+    def play(self, ticks, trace):
+        rows, cuts = [], []
+        totals = self.totals.clone()
+        for _ in range(ticks):
+            if trace:
+                i = trace.field
+                trace.states.append(torch.cat((self.f.scores[i], self.f.ball[i], self.f.cars[i].flatten())))
+            if self.graph is None:
+                row = self.step()
+            else:
+                self.graph.replay()
+                row = Step(*(v.clone() for v in self.output))
+            if trace:
+                trace.after(self, self.reward, self.final)
+                cuts.append((self.restart_flags[trace.field] | row.terminal[trace.seat]).clone())
+            rows.append(row)
+        bootstrap = self.student.model(self.x.flatten(0, 1), self.history)[0][:, -1]
+        if trace:
+            ends = torch.stack(cuts).nonzero()
+            # Keep the displayed play contiguous across a score.
+            n = int(ends[0, 0])+1 if len(ends) else ticks
+            trace.publish(self.student, rows[:n])
+        return rows, bootstrap, (self.totals-totals).tolist()
+
+    def close(self):
+        self.graph = self.output = None
+        self.f.__exit__(None, None, None)
+
+
+class LeaguePractice:
+    def __init__(self):
+        self.pool, self.stream, self.handovers = {}, None, Practice()
+
+    def close(self):
+        self.handovers.close()
+        for game in self.pool.values():
+            game.close()
+        self.pool.clear()
+
+    @torch.no_grad()
+    def regulation(self, student, mode, seed, scene, viewer):
+        caller = torch.cuda.current_stream()
+        if self.stream is None:
+            self.stream = torch.cuda.Stream()
+        self.stream.wait_stream(caller)
+        with torch.cuda.stream(self.stream):
+            try:
+                if mode not in self.pool:
+                    try:
+                        self.pool[mode] = Regulation(mode, student, seed)
+                    except (RuntimeError, NotImplementedError, MemoryError) as exc:
+                        warnings.warn(f"Running ordinary GPU self-play after capture failed: {exc}")
+                        self.pool[mode] = Regulation(mode, student, seed, capture=False)
+                game = self.pool[mode]
+                cycle = scene//HANDOVER
+                trace = DesignTrace(viewer, "large", cycle%game.f.n, cycle%2, mode) if viewer else None
+                return game.play(TICKS, trace)
+            finally:
+                self.stream.synchronize()
+
+    def run(self, student, frames, seed, scene, viewer=None):
+        began = monotonic()
+        initial = None
+        if scene % HANDOVER == HANDOVER-1:
+            initial = starts(frames, 64, seed, student.bias.device)
+        if initial is None:
+            # Cycle regulation evenly, regardless of the downloaded rank mix.
+            # Rotate the fallback as well when no safe replay positions exist.
+            mode = 1+(scene//HANDOVER if scene%HANDOVER == HANDOVER-1 else scene%HANDOVER)%3
+            rows, bootstrap, events = self.regulation(student, mode, seed, scene, viewer)
+            stats = dict(regulation=1, touches=events[0], goals=events[1]+events[2],
+                         finished=events[5], draws=events[6])
+        else:
+            mode = int(frames[0, 1])
+            trace = DesignTrace(viewer, "large", scene%len(initial[0]), (scene//HANDOVER)%2, mode) if viewer else None
+            rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS, trace)
+            if trace:
+                trace.publish(student, rows)
+            bootstrap = ends["large"][1]
+            stats = dict(handovers=1)
+        samples, optimized, steps = reinforce(student, rows, bootstrap)
+        torch.cuda.synchronize()
+        return mode, dict(stats, decisions=samples, optimized=optimized, steps=steps), monotonic()-began

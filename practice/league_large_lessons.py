@@ -1,0 +1,190 @@
+"""Replay learning and direct reinforcement for the large driver."""
+import math
+import warnings
+
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+import league_imitation as imitation
+import league_play_targets as play
+import league_large_targets as sequence
+from league_design_lessons import Student, control_loss, joint_raw
+from league_design_sim import Step, distribution, advantage
+from match_freedom import _parameters, PRESSES
+
+
+class Reference(nn.Module):
+    """Frozen previous design, used only where a recorded control agrees."""
+    def __init__(self, state, device):
+        from league_design import Policy
+        super().__init__()
+        self.driver = Policy("residual")
+        self.driver.load_state_dict(state)
+        self.driver.requires_grad_(False).eval().to(device)
+        self.bias_offset = torch.as_tensor(PRESSES, device=device)
+
+    def forward(self, x):
+        return self.driver(x, x.new_zeros(len(x), 6, 32))[0]
+
+
+class LargeStudent(Student):
+    batch_size = 2048
+
+    def __init__(self, device, saved=None):
+        super().__init__("large", device, saved)
+        self.ppo_graph = None
+        if not saved:
+            self.ppo.param_groups[0]["lr"] = .000004
+
+    def build(self, name):
+        from league_large import Policy
+        policy = Policy()
+        width = imitation.FORECAST + play.WIDTH + sequence.WIDTH
+        return policy, nn.Linear(policy.width, width)
+
+    def rate(self, examples):
+        # Ease in on a fresh trunk. Decay imitation after the initial motor
+        # lessons to leave room for independent, on-policy improvements.
+        warm = min(1., .1+.9*examples/1_000_000)
+        return warm*max(.000006, .00012*(8_000_000/max(examples, 8_000_000))**.7)
+
+    def objective(self, data, teacher, guide):
+        x, h, y, z, labels = data
+        raw, hidden = self.model(x, h)
+        buttons = torch.where(y[:, 5:].isfinite(), y[:, 5:],
+                              (_parameters(raw, torch.tanh)[2]+self.bias >= 0).float())
+        raw = joint_raw(self.model, hidden, raw, buttons)
+        terms = control_loss(raw, y, self.bias)
+        # Give verified decisive maneuvers more voice than coasting. The
+        # direction still has to match, and missing axes never earn credit.
+        air = y[:, 2:5].nan_to_num().abs().square()
+        stick = (terms[:, 2:5]*(1.+1.5*air)).sum(1)
+        controls = terms[:, :2].sum(1)+.4*stick+.65*terms[:, 5:].sum(1)
+        priority = labels[:, play.PRIORITY]
+        loss = controls*(.6+.4*priority/priority.mean().clamp_min(.01))
+        if teacher is not None:
+            mean, _, shift = _parameters(raw, torch.tanh)
+            output = torch.cat((mean, (shift+self.bias).sigmoid()), 1)
+            loss += guide*((output-teacher).square()*((teacher-y).abs() < .2)).sum(1)
+        future, tactical, plan = self.aux(hidden).split((imitation.FORECAST, play.WIDTH, sequence.WIDTH), 1)
+        motion = F.smooth_l1_loss(future, z.nan_to_num(), beta=.2, reduction="none")*z.isfinite()
+        anticipate = play.objective(tactical, labels[:, play.LABELS:play.LABELS+play.WIDTH])
+        actions = sequence.objective(plan, labels[:, -sequence.WIDTH:])
+        return (loss+.25*motion.mean(1)+.08*anticipate+.35*actions).mean()
+
+
+def _objective(student, x, mid, past, a, b, refined, old, advantage, returns):
+    model, prior = student.model, student.bias
+    _, main, value = distribution(model, prior, x, past, a)
+    _, second, _ = distribution(model, prior, mid, past, b)
+    log_ratio = main + second*refined - old
+    ratio = log_ratio.clamp(-10, 10).exp()
+    divergence = (ratio-1.-log_ratio).mean().detach()
+    loss = -torch.minimum(advantage*ratio, advantage*ratio.clamp(.82, 1.18)).mean()
+    return loss+.5*F.smooth_l1_loss(value, returns), divergence
+
+
+class _PPOGraph:
+    """Record only the likelihood and gradient. Adam always waits for approval."""
+
+    @classmethod
+    def create(cls, student, rows):
+        device = rows[0].device
+        if torch.cuda.mem_get_info(device)[0] < 2*2**30:
+            return False
+        try:
+            return cls(student, rows)
+        except (RuntimeError, MemoryError, NotImplementedError) as exc:
+            warnings.warn(f"Large PPO using ordinary gradients after capture failed: {exc}")
+            return False
+
+    def __init__(self, student, rows):
+        self.batch = tuple(torch.zeros_like(v[:student.batch_size]) for v in rows)
+        self.params = tuple(student.model.parameters())
+        self.bias = student.bias
+        self.owner = torch.cuda.current_stream(self.bias.device)
+        stream = torch.cuda.Stream(self.bias.device)
+        stream.wait_stream(self.owner)
+        try:
+            with torch.cuda.stream(stream):
+                for _ in range(3):
+                    self._record(student)
+                self.graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(self.graph, stream=stream):
+                    self._record(student)
+                # Eager tails and imitation replace .grad on these same weights.
+                self.gradients = [p.grad for p in self.params]
+        finally:
+            self.owner.wait_stream(stream)
+            student.ppo.zero_grad(set_to_none=True)
+
+    def _record(self, student):
+        student.ppo.zero_grad(set_to_none=True)
+        loss, divergence = _objective(student, *self.batch)
+        loss.backward()
+        norm = nn.utils.clip_grad_norm_(self.params, .5)
+        self.status = torch.stack((divergence, loss.detach(), norm))
+
+    def compatible(self, student, rows):
+        return (self.owner == torch.cuda.current_stream(rows[0].device)
+                and self.bias is student.bias
+                and all(a is b for a, b in zip(self.params, student.model.parameters(), strict=True))
+                and all(out.shape == (student.batch_size, *v.shape[1:]) and out.dtype == v.dtype
+                        for out, v in zip(self.batch, rows, strict=True)))
+
+    def compute(self, rows, index):
+        with torch.no_grad():
+            for v, out in zip(rows, self.batch, strict=True):
+                torch.index_select(v, 0, index, out=out)
+        self.graph.replay()
+        return self.status.tolist()
+
+    def step(self, student):
+        for parameter, grad in zip(self.params, self.gradients, strict=True):
+            parameter.grad = grad
+        student.ppo.step()
+
+
+def reinforce(student, rollout, bootstrap):
+    """Keep real optimization counts separate from the number of available decisions."""
+    student.check_fit()
+    with torch.no_grad():
+        a = advantage(rollout, bootstrap, gamma=.996, trace=.98)
+        data = Step(*(torch.cat(v) for v in zip(*rollout, strict=True)))
+        ids = data.active.nonzero().flatten()
+        if len(ids) < 2:
+            return 0, 0, 0
+        returns = a + data.value
+        a = (a-a[ids].mean())/a[ids].std().clamp_min(.001)
+    rows = data.x, data.mid, data.past, data.a, data.b, data.refined, data.old, a, returns
+    graph = None
+    if student.capture and ids.is_cuda and len(ids) >= student.batch_size:
+        if student.ppo_graph is None:
+            student.ppo_graph = _PPOGraph.create(student, rows)
+        graph = student.ppo_graph
+        if graph and not graph.compatible(student, rows):
+            graph = None
+    optimized = steps = 0
+    for _ in range(2):
+        for index in ids[torch.randperm(len(ids), device=ids.device)].split(student.batch_size):
+            captured = graph and len(index) == student.batch_size
+            if captured:
+                divergence, cost, norm = graph.compute(rows, index)
+            else:
+                loss, divergence = _objective(student, *(v[index] for v in rows))
+            if not math.isfinite(divergence):
+                raise FloatingPointError("Nonfinite large driver likelihood")
+            if divergence > .04:
+                if not steps:
+                    raise ValueError("First PPO action differs from simulated policy")
+                return len(ids), optimized, steps
+            if captured:
+                if not math.isfinite(cost) or not math.isfinite(norm):
+                    raise FloatingPointError("Nonfinite large driver PPO gradient")
+                graph.step(student)
+            else:
+                student.reinforce(loss)
+            optimized += len(index)
+            steps += 1
+    return len(ids), optimized, steps

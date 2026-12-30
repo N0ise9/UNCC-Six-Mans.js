@@ -1,0 +1,162 @@
+"""Continuous large-driver training with independent, frozen match checks."""
+from hashlib import sha256
+from secrets import randbits
+from time import monotonic
+
+import torch
+
+from academy_train import save
+from academy_workers import SimulationPool, league_capacity
+from league_brain import watch
+from league_design import NAMES
+import league_design_check as check
+from league_inverse import Inverse
+from league_large_lessons import LargeStudent, Reference
+from league_large_play import LeaguePractice
+from league_search import CHECKPOINT, Corpus, Search, initial, restore
+
+FILE = "large-training.pt"
+ENABLED = "large.enabled"
+FIRST, BLOCK = 384, 1024
+PAIRS = 2
+
+
+class LargeTraining(Search):
+    # Save at every stage boundary and pause. Batch match reports between
+    # saves so that a 100+ MiB checkpoint isn't rewritten for every result.
+    save_interval = 60.
+
+    def __init__(self, home, workers):
+        super().__init__(home, workers)
+        self.file = self.folder/FILE
+        self.sim = LeaguePractice()
+
+    def stopped(self):
+        return super().stopped() or not (self.folder/ENABLED).is_file()
+
+    def open(self):
+        from match_train import _pool_capacity
+        old = self.load_base()
+        previous = self.folder/CHECKPOINT
+        design = restore(previous)
+        if design["source"] != self.source or design["version"] != 1:
+            raise ValueError("The previous driver and replay checkpoints do not match")
+        self.source = sha256(previous.read_bytes()).hexdigest()
+        saved = restore(self.file) if self.file.is_file() else None
+        if saved and (saved["version"] != 1 or saved["source"] != self.source):
+            raise ValueError("Refusing to change the large driver's reference mid-training")
+        self.teacher = Reference(design["students"]["residual"]["model"], "cuda")
+        self.template = old["champion"]
+        self.champion = (saved or design)["champion"]
+        self.ledger = saved["ledger"] if saved else []
+        self.trial = saved["trial"] if saved else None
+        self.test = saved["test"] if saved else None
+        torch.manual_seed(6235109)
+        student = LargeStudent("cuda", saved and saved["students"]["large"])
+        self.students = {"large": student}
+        self.s = s = saved["search"] if saved else initial(old, self.students)
+        self.rows = {r["name"]: r for r in s["designs"]}
+        if not saved:
+            reference = self.report["updates"]+design["search"]["trained"]*len(NAMES)+NAMES.index("residual")+1
+            critic = sum(t.numel() for t in student.model.critic.parameters())
+            counts = dict.fromkeys(("decisions", "optimized", "steps", "regulation", "handovers",
+                                    "finished", "goals", "touches", "draws", "duel", "doubles", "standard"), 0)
+            s.update(large=True, incumbent="large", rungs=1, target=FIRST,
+                     history=student.model.history_shape[0], actorParams=self.rows["large"]["params"]-critic,
+                     champion=self.champion["update"], reference=reference, simStats=counts,
+                     offset=max(reference+len(NAMES), self.champion["update"]))
+        if (not s.get("large") or s["incumbent"] != "large" or list(self.active()) != ["large"]
+                or s["champion"] != self.champion["update"] or
+                s["stage"] not in ("practice", "assessment", "confirmation") or
+                (s["stage"] == "confirmation") != (self.test is not None) or
+                (s["stage"] == "assessment") != (self.trial is not None) or
+                (s["stage"] != "practice") != bool(s.get("parallel"))):
+            raise ValueError("Inconsistent large-driver checkpoint")
+        self.report.update(architecture=s, device=torch.cuda.get_device_name(0))
+        self.corpus = Corpus(self.home, s, design["corpus"]["cursor"], saved and saved["corpus"])
+        self.inverse = Inverse.restore((saved or design)["inverse"], "cuda")
+        s.update(inverseEnabled=bool(self.inverse.enabled), inverseValidation=self.inverse.report)
+        if saved:
+            torch.set_rng_state(saved["random"])
+            torch.cuda.set_rng_state(saved["cuda"])
+        self.pool = SimulationPool(_pool_capacity(self.workers, capacity_check=league_capacity),
+                                   capacity_check=league_capacity)
+        self.save()
+        if self.champion.get("design", {}).get("name") == "large":
+            self.promote()
+
+    def simulate(self, students, frames):
+        s, row = self.s, self.rows["large"]
+        viewer = watch(self.home, self.report["parentGeneration"], s["offset"]+s["trained"])
+        mode, report, seconds = self.sim.run(students["large"], frames, 104321+s["trained"],
+                                             s["simulations"], viewer)
+        s["simulations"] += 1
+        report[("duel", "doubles", "standard")[mode-1]] = 1
+        stats = s["simStats"]
+        for metric, value in report.items():
+            stats[metric] = stats.get(metric, 0)+value
+        row["simSteps"] += report["decisions"]
+        row["seconds"] += seconds
+        if s["stage"] == "practice":
+            s["message"] = "Learning from replays and continuous GPU matches"
+        elif s["stage"] == "assessment":
+            s["message"] = "Testing against the previous residual driver while learning continues"
+        else:
+            s["message"] = "Testing against the champion and Nexto while learning continues"
+
+    def record(self, changed):
+        if monotonic()-self.last_save > self.save_interval:
+            self.save()
+        if changed or monotonic()-self.last_news >= 1.:
+            self.publish()
+
+    def begin_assessment(self):
+        s, row = self.s, self.rows["large"]
+        if not s["simStats"].get("optimized") or not s["validation"]:
+            raise RuntimeError("Missing held-out validation or physical practice")
+        s.update(message="Verifying the frozen controls, kickoffs and drills")
+        self.publish()
+        frozen = check.freeze(self.students["large"].model, s["offset"]+s["trained"],
+                              self.template, self.champion, self.probe)
+        row["latencyMs"] = frozen["handoff"]["latencyMs"]
+        row["drills"] = check.drills(frozen)
+        # Freeze the reference against the original champion, even if a
+        # later large candidate wins the league and replaces that champion.
+        reference = check.freeze(self.teacher.driver, s["reference"], self.template, self.template, None)
+        self.trial = dict(seed=randbits(63), scores={}, candidate=frozen, reference=reference)
+        s.update(stage="assessment", games=0, planned=6*PAIRS, comparison=None,
+                 parallel=True, waves=0, target=BLOCK, candidate=frozen["update"],
+                 message="Mirrored games against the previous residual driver")
+        self.save()
+        self.publish()
+
+    def assess(self):
+        s, trial = self.s, self.trial
+        jobs = check.plan(trial["seed"], PAIRS)
+        scores = trial["scores"]
+
+        def record(changed):
+            s.update(comparison=check.results(scores, jobs), games=len(scores))
+            self.record(changed)
+
+        if len(scores) < len(jobs):
+            check.compare(self.home, self.pool, self.capacity, jobs, trial["candidate"], trial["reference"],
+                          scores, self.stopped, record, self.advance_during_review)
+        if self.stopped():
+            return
+        if len(scores) != len(jobs) or s["games"] != s["planned"]:
+            raise RuntimeError("Incomplete large-driver comparison")
+        self.remember(dict(candidate=s["candidate"], seed=trial["seed"], comparison=s["comparison"]))
+        self.trial = None
+        self.begin_confirmation(trial["candidate"])
+
+    def promote(self):
+        from league_live import publish_design
+        if self.champion["design"]["name"] != "large":
+            raise ValueError("Only an approved large driver can replace the live large champion")
+        archive = self.folder/"champions"
+        archive.mkdir(exist_ok=True)
+        path = archive/f"large-{self.champion['update']}.pt"
+        if not path.exists():
+            save(path, self.champion)
+        publish_design(self.folder, self.champion, self.report["parentGeneration"], self.report["academy"])

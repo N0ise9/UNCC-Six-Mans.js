@@ -29,15 +29,15 @@ class Examples(NamedTuple):
     play: torch.Tensor
 
 
-def window(x, reset, main, owner=None):
-    # A midpoint uses the same six completed motor intervals as its owner.
+def window(x, reset, main, owner=None, length=6):
+    # A midpoint uses the same completed motor intervals as its owner.
     # Construct histories in time and seat order *before* shuffling decisions.
     main = torch.as_tensor(main, device=x.device)
     reset = torch.as_tensor(reset, device=x.device)
     if owner is None:
         owner = torch.searchsorted(main, torch.arange(len(x), device=x.device), right=True)-1
     first = torch.where(reset[main], torch.arange(len(main), device=x.device), 0).cummax(0).values
-    prior = owner[:, None]-torch.arange(6, 0, -1, device=x.device)
+    prior = owner[:, None]-torch.arange(length, 0, -1, device=x.device)
     index = main[prior.clamp_min(0)]
     valid = prior >= first[owner, None]
     time = design.motion(x)
@@ -67,7 +67,7 @@ def spans(frames, stride):
 
 
 @torch.no_grad()
-def batches(frames, device, inverse=None):
+def batches(frames, device, inverse=None, *, large=False):
     count = 2*int(frames[0, 1])
     # Context overlaps. Each seat at each scored timestamp occurs exactly once.
     for first, i, stop in spans(frames, 54_000//count):
@@ -77,8 +77,13 @@ def batches(frames, device, inverse=None):
         # Share the GPU's tick assignments between both history encodings.
         owner = torch.searchsorted(main, torch.arange(len(x), device=x.device), right=True)-1
         boost_history(x, rows, main[owner])
-        history = window(x, reset, main, owner)
+        history = window(x, reset, main, owner, length=32 if large else 6)
         actions, future, decisions = design_targets(rows, inverse)
+        if large:
+            from league_large_targets import targets
+            # Future commands and outcomes are supervision only. The actor
+            # receives just x and its completed history on every decision.
+            decisions = torch.cat((decisions, targets(rows, actions)), -1)
         s = slice(i-first, stop-first)
         data = Examples(*(v[s].flatten(0, 1) for v in (x, history, actions, future, decisions)))
         if not (data.x.isfinite().all() & data.history.isfinite().all() &
@@ -105,7 +110,7 @@ def control_loss(raw, target, bias):
 
 
 def joint_raw(model, hidden, raw, buttons):
-    if model.name != "joint":
+    if model.name not in ("joint", "large"):
         return raw
     return torch.cat((model.actions(hidden, buttons), raw[:, 5:]), -1)
 
@@ -127,8 +132,9 @@ class Accuracy:
         x = data.x.clone()
         imitation.known_controls(x)
         counts = x.new_zeros(21)
-        for i in range(0, len(x), BATCH):
-            s = slice(i, i+BATCH)
+        size = 2048 if getattr(policy, "name", None) == "large" else BATCH
+        for i in range(0, len(x), size):
+            s = slice(i, i+size)
             raw, _ = policy(x[s], data.history[s])
             mean, _, shift = _parameters(raw, torch.tanh)
             y = data.actions[s]
@@ -152,9 +158,11 @@ class Accuracy:
 
 
 class Student:
+    batch_size = BATCH
     def __init__(self, name, device, saved=None):
-        self.model = design.Policy(name).to(device)
-        self.aux = nn.Linear(self.model.width, imitation.FORECAST+play.WIDTH).to(device)
+        self.model, self.aux = self.build(name)
+        self.model.to(device)
+        self.aux.to(device)
         self.params = [*self.model.parameters(), *self.aux.parameters()]
         self.optimizer = torch.optim.AdamW(self.params, lr=.00025, weight_decay=.0001,
                                             fused=torch.device(device).type == "cuda")
@@ -170,6 +178,13 @@ class Student:
             self.aux.load_state_dict(saved["aux"])
             self.optimizer.load_state_dict(saved["optimizer"])
             self.ppo.load_state_dict(saved["ppo"])
+
+    def build(self, name):
+        model = design.Policy(name)
+        return model, nn.Linear(model.width, imitation.FORECAST+play.WIDTH)
+
+    def rate(self, examples):
+        return max(.000012, .00025*(10_000_000/max(examples, 10_000_000))**.5)
 
     def state(self):
         return dict(model=self.model.state_dict(), aux=self.aux.state_dict(),
@@ -224,11 +239,11 @@ class Student:
             teacher = None
         elif teacher is None:
             raise ValueError("Missing design teacher during transfer")
-        lr = max(.000012, .00025*(10_000_000/max(examples, 10_000_000))**.5)
+        lr = self.rate(examples)
         # A batch contains one source. Scale the actual Adam step so the
         # rank preference survives normalization and gradient clipping.
         lr *= imitation.SOURCE_WEIGHT[source]
-        if self.capture and len(data.x) == BATCH:
+        if self.capture and len(data.x) == self.batch_size:
             if self.fast is not None and (self.fast.guided != (teacher is not None)
                                           or self.fast.moments is not self.optimizer.state):
                 self.check_fit()
@@ -254,12 +269,13 @@ def teach(students, rows, source, teacher, examples, seconds=None):
     """A single draw, order and prior-command perturbation for every design."""
     order = torch.randperm(len(rows.x), device=rows.x.device)
     loss, events = {}, []
-    for start in range(0, len(order), BATCH):
-        idx = order[start:start+BATCH]
+    size, = {s.batch_size for s in students.values()}
+    for start in range(0, len(order), size):
+        idx = order[start:start+size]
         batch = Examples(*(v[idx] for v in rows))
         guided = any(examples[name]+start < TRANSFER_END for name in students)
         target = reference(teacher, batch.x, batch.actions) if guided else None
-        if len(idx) == BATCH and students:
+        if len(idx) == size and students:
             batch = batch._replace(x=perturb(students, batch.x))
         else:
             imitation.perturb_history(batch.x, probability=.35)

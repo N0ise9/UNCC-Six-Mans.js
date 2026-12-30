@@ -1,7 +1,7 @@
 """Portable CPU inference export of the latest frozen league champion.
 
 The LAN environment has NumPy and never imports Torch or deserializes a
-training checkpoint. Pair the small inference file with the exact champion
+training checkpoint. Pair the inference file with the exact champion
 publication so a partial update cannot quietly select the previous winner.
 """
 from dataclasses import replace
@@ -22,6 +22,7 @@ from policy import publish_checkpoint
 
 FILE = "champion.npz"
 DESIGN_FILE = "design-champion.npz"
+LARGE_FILE = "large-champion.npz"
 LAYERS = ("0.weight", "0.bias", "2.weight", "2.bias", "4.weight", "4.bias")
 
 
@@ -47,9 +48,12 @@ def _actor(arrays, precision=False, direct_spawns=0):
 
 def _design(packet):
     """Validate a CPU training export or an unpickled numeric LAN packet."""
-    from league_design_cpu import Policy
     if not isinstance(packet, dict) or not isinstance(packet.get("weights"), dict):
         raise ValueError("Incomplete design packet")
+    if packet.get("name") == "large":
+        from league_large_cpu import Policy
+    else:
+        from league_design_cpu import Policy
     try:
         return Policy(dict(version=packet.get("version"), name=packet.get("name"),
                            weights={k: _array(a) for k, a in packet["weights"].items()}))
@@ -71,6 +75,39 @@ def publish_design(folder, snapshot, generation, academy):
     _publish(folder, snapshot, generation, academy, _design(snapshot.get("design")))
 
 
+def _verify_archive(data, snapshot):
+    """Publisher only. A reused archive ID cannot bless different weights."""
+    import torch
+    saved = torch.load(BytesIO(data), map_location="cpu", weights_only=True)
+
+    def same(left, right):
+        if isinstance(left, dict):
+            return (isinstance(right, dict) and left.keys() == right.keys()
+                    and all(same(v, right[k]) for k, v in left.items()))
+        if isinstance(left, (list, tuple)):
+            return (isinstance(right, (tuple, list)) and len(left) == len(right)
+                    and all(same(a, b) for a, b in zip(left, right)))
+        if isinstance(left, torch.Tensor):
+            return (isinstance(right, torch.Tensor) and left.dtype == right.dtype
+                    and torch.equal(left, right.detach().cpu()))
+        return type(left) is type(right) and left == right
+
+    if not same(saved, snapshot):
+        raise ValueError("Large champion does not match the archived approval")
+
+
+def _digest(folder, large, update, snapshot=None):
+    # The large driver has its own immutable archive. Bind the packet to both
+    # the source league and the tested driver without unpickling on LAN.
+    digest = sha256((folder/"champion.pt").read_bytes())
+    if large:
+        data = (folder/"champions"/f"large-{update}.pt").read_bytes()
+        if snapshot is not None:
+            _verify_archive(data, snapshot)
+        digest.update(sha256(data).digest())
+    return digest.digest()
+
+
 def _publish(folder, snapshot, generation, academy, design):
     update = snapshot.get("leagueUpdate", snapshot.get("update"))
     metadata = (generation, update, academy["run"], academy["generation"], academy["count"])
@@ -87,11 +124,13 @@ def _publish(folder, snapshot, generation, academy, design):
     # v3 extends the precision header only when a learned kickoff is selected.
     header = np.asarray((3, *metadata, mask) if mask else (2 if fast else 1, *metadata), np.int64)
     extra = {}
+    large = design is not None and design.name == "large"
     if design is not None:
-        header = np.asarray((4, *metadata, mask), np.int64)
+        header = np.asarray((5 if large else 4, *metadata, mask), np.int64)
         extra = {"design."+key: value for key, value in design.w.items()}
         extra["architecture"] = np.asarray(design.name)
-    digest = np.frombuffer(sha256((folder/"champion.pt").read_bytes()).digest(), np.uint8)
+    digest = np.frombuffer(_digest(folder, large, update, snapshot), np.uint8)
+    name = LARGE_FILE if large else DESIGN_FILE if design is not None else FILE
     handle = tempfile.NamedTemporaryFile(dir=folder, delete=False)
     temporary = Path(handle.name)
     try:
@@ -99,7 +138,7 @@ def _publish(folder, snapshot, generation, academy, design):
             np.savez(handle, *arrays, header=header, digest=digest, **extra)
             handle.flush()
             os.fsync(handle.fileno())
-        publish_checkpoint(temporary, folder/(DESIGN_FILE if design is not None else FILE))
+        publish_checkpoint(temporary, folder/name)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -107,21 +146,25 @@ def _publish(folder, snapshot, generation, academy, design):
 def load(home, generation):
     from match_skills import Skills
     folder = home/"competitive/league"
-    design = (folder/"design.enabled").is_file() and (folder/DESIGN_FILE).is_file()
-    path = folder/(DESIGN_FILE if design else FILE)
+    large = (folder/"large.enabled").is_file() and (folder/LARGE_FILE).is_file()
+    design = large or ((folder/"design.enabled").is_file() and (folder/DESIGN_FILE).is_file())
+    path = folder/(LARGE_FILE if large else DESIGN_FILE if design else FILE)
     # Close Windows handles before decoding, leaving the trainer free to
     # replace files. A mismatched pair is unavailable until both are ready.
     try:
         with np.load(BytesIO(path.read_bytes()), allow_pickle=False) as archive:
             header, digest = archive["header"], archive["digest"]
-            valid_header = ((header.shape == (7,) and header[0] == 4) if design else
+            valid_header = ((header.shape == (7,) and header[0] == (5 if large else 4)) if design else
                             (header.shape == (6,) and header[0] in (1, 2)) or
                             (header.shape == (7,) and header[0] == 3 and header[6] > 0))
             extra, policy = 0, None
             if design:
                 weights = {k.removeprefix("design."): archive[k] for k in archive.files
                            if k.startswith("design.")}
-                policy = _design(dict(name=archive["architecture"].item(), version=1, weights=weights))
+                name = archive["architecture"].item()
+                if (name == "large") != large:
+                    raise ValueError("Architecture does not match the selected champion family")
+                policy = _design(dict(name=name, version=1, weights=weights))
                 extra = 1+len(weights)
             if (header.dtype != np.int64 or not valid_header
                     or (header < 0).any() or header[5] != N or header[1] > generation
@@ -129,7 +172,7 @@ def load(home, generation):
                     or digest.shape != (32,) or len(archive.files) != len(SHAPES)+MOVE_ARRAYS+2+extra):
                 raise ValueError("Invalid league champion export")
             arrays = [archive[f"arr_{i}"] for i in range(len(SHAPES)+MOVE_ARRAYS)]
-        if digest.tobytes() != sha256((folder/"champion.pt").read_bytes()).digest():
+        if digest.tobytes() != _digest(folder, large, int(header[2])):
             raise ValueError("Champion and LAN export do not match")
         motors = Skills(home/"academy", export=home/"match/skills").rows
         if header[3] != motors["run"][0] or header[4] != motors["generation"][-1]:

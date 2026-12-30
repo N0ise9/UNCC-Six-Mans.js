@@ -50,7 +50,7 @@ test("league traces preserve zero and reject impossible or mislabeled driver ide
 test("Brain traces expose only known network names and the actual hidden width", t => {
   const { save, read } = home(t);
   for (const [architecture, hiddenWidth, valid] of [["motion",128,true],["baseline",96,true],
-    ["motion",96,false],["baseline",128,false],["private",128,false]]) {
+    ["large",512,true],["large",128,false],["motion",96,false],["baseline",128,false],["private",128,false]]) {
     save({ ...trace("lan"), driver:"autonomous", architecture, hiddenWidth });
     const sample = read("lan").sample;
     assert.equal(sample.architecture, valid ? architecture : undefined);
@@ -68,6 +68,8 @@ test("network practice accepts verified self-play with optional credits and keep
   };
   assert.deepEqual(project({}), row);
   assert.equal(project({ architecture:"baseline", hiddenWidth:96, leagueUpdate:0 }).architecture, "baseline");
+  assert.equal(project({ architecture:"large", hiddenWidth:512 }).architecture, "large");
+  assert.equal(project({ architecture:"large", hiddenWidth:128 }), null);
   for (const invalid of [{ architecture:"unknown" }, { architecture:undefined }, { hiddenWidth:96 },
     { rival:"Nexto" }, { rival:"Champion" }, { rival:undefined }, { leagueUpdate:undefined },
     { precision:false }, { driver:"assisted" }, { generation:231 }, { generation:230 }])

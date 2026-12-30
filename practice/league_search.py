@@ -14,7 +14,7 @@ from academy_train import save
 from academy_workers import SimulationPool, league_capacity, league_memory
 from league_design import NAMES
 import league_design_check as check
-from league_design_lessons import Student, batches, teach, BATCH
+from league_design_lessons import Student, batches, teach
 from league_design_sim import Practice
 import league_exam
 from league_inverse import Inverse
@@ -124,6 +124,8 @@ class Corpus:
 
 
 class Search:
+    save_interval = 12.
+
     def __init__(self, home, workers):
         self.home = home
         self.root = home/"competitive"
@@ -165,8 +167,7 @@ class Search:
         if now-start >= 60:
             s["trainingPerMinute"] = round(60*(s["trained"]-before)/(now-start))
 
-    def open(self):
-        from match_train import _pool_capacity
+    def load_base(self):
         from neural_sparring import available
         from gpu_fields import _load
         torch.set_num_threads(1)
@@ -187,6 +188,11 @@ class Search:
             raise ValueError("Expected the saved replay learner")
         self.publish("starting")
         replay.prepare_reader()
+        return old
+
+    def open(self):
+        from match_train import _pool_capacity
+        old = self.load_base()
         saved = restore(self.file) if self.file.is_file() else None
         if saved and (saved["version"] != 1 or saved["source"] != self.source):
             raise ValueError("Search belongs to a different league checkpoint")
@@ -260,7 +266,8 @@ class Search:
         seconds = {name: 0. for name in students}
         totals = {name: None for name in students}
         air = count = steps = 0
-        for batch in batches(frames, "cuda", self.inverse):
+        size, = {student.batch_size for student in students.values()}
+        for batch in batches(frames, "cuda", self.inverse, large=s.get("large", False)):
             if validation:
                 for name, student in students.items():
                     metrics = student.validation.measure(student.model, batch, student.bias)
@@ -268,7 +275,7 @@ class Search:
             else:
                 teach(students, batch, source, self.teacher, examples, seconds)
                 air += int(batch.actions[:, 2].isfinite().sum())
-                steps += (len(batch.x)+BATCH-1)//BATCH
+                steps += (len(batch.x)+size-1)//size
                 count += len(batch.x)
                 for name in examples:
                     examples[name] += len(batch.x)
@@ -434,10 +441,10 @@ class Search:
             self.champion = self.test["candidate"]
             s["champion"] = self.champion["update"]
         s.pop("parallel")
-        s.update(stage="practice", target=CONTINUE, planned=0, games=0,
+        s.update(stage="practice", planned=0, games=0,
                  message="Training the best design on the remaining library", lastDecision=result["reason"])
         s["reviews"] = s.get("reviews", 0)+1
-        if s["reviews"] >= REVISIT:
+        if s["reviews"] >= REVISIT and not s.get("large"):
             # Re-open the budget to every saved learner. No optimizer is
             # discarded and the confirmed champion stays frozen.
             s.update(cycle=s["cycle"]+1, reviews=0, rung=1, target=RUNGS[0][0],
@@ -477,7 +484,7 @@ class Search:
                     self.assess()
                 else:
                     self.confirmation()
-                if monotonic()-self.last_save > 12:
+                if monotonic()-self.last_save > self.save_interval:
                     self.save()
                 if monotonic()-self.last_news > .8:
                     self.publish()

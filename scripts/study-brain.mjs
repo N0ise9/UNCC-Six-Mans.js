@@ -40,7 +40,7 @@ function project(row, source) {
   const { version, driver, generation, updated, rival, side, mode } = row;
   const league = row.leagueUpdate;
   const design = driver === "autonomous" && architectures.includes(row.architecture) &&
-    row.hiddenWidth === (row.architecture === "baseline" ? 96 : 128);
+    row.hiddenWidth === (row.architecture === "large" ? 512 : row.architecture === "baseline" ? 96 : 128);
   if (lan) {
     if (league !== undefined || rival !== "LAN" || !["autonomous", "assisted"].includes(driver)) return null;
   } else {

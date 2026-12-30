@@ -51,6 +51,12 @@ class _DirectRecord(NamedTuple):
     output: np.ndarray
 
 
+def history_shape(design):
+    """Older designs share the six-row motion layout."""
+    from league_design_cpu import HISTORY
+    return getattr(design, "history_shape", HISTORY)
+
+
 def _parameters(output, tanh):
     # The same operations for one NumPy row or a batch of Torch tensors.
     mean = 1.1*tanh(output[..., :5])
@@ -100,8 +106,7 @@ def layers_for(weights, x):
     if direct and weights.design is not None:
         history = weights.motion_history
         if history is None:
-            from league_design_cpu import HISTORY
-            history = np.zeros(HISTORY, np.float32)
+            history = np.zeros(history_shape(weights.design), np.float32)
         return weights.design.trace(x, history)
     w1, b1, w2, b2, w3, b3 = weights.weights if direct else weights
     hidden = np.tanh(w1 @ x + b1)

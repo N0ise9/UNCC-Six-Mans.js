@@ -14,7 +14,7 @@ import league_competency
 import league_exam
 from league_handoff import openings
 from league_workers import Round
-from match_freedom import INPUTS, PRESSES, _parameters
+from match_freedom import INPUTS, PRESSES, _parameters, history_shape
 
 
 def plan(seed, pairs):
@@ -51,11 +51,13 @@ def parity(model, cpu, probe=None):
         x = random.normal(0., .3, (64, INPUTS)).astype(np.float32)
         x[:, -8:] = 0
         x[:, 193] = np.arange(len(x))%2
-        h = random.normal(0., .3, (len(x), 6, 32)).astype(np.float32)
+        h = random.normal(0., .3, (len(x), *history_shape(cpu))).astype(np.float32)
         h[:, :, -1] = 1.
         h[:8] = 0
     else:
         x, h = probe
+    if len(x) < 5 or h.shape != (len(x), *history_shape(cpu)):
+        raise ValueError("Invalid driver probe history or sample count")
     device = next(model.parameters()).device
     raw = model(torch.as_tensor(x, device=device), torch.as_tensor(h, device=device))[0].cpu().numpy()
     times, out = [], []
@@ -89,7 +91,7 @@ def drills(snapshot):
                 positioning=report["positioning"]["hits"])
 
 
-def compare(home, pool, capacity, jobs, candidate, champion, scores, stopping, record):
+def compare(home, pool, capacity, jobs, candidate, champion, scores, stopping, record, practice=None):
     """Pause on a ten-second match slice and replay only unfinished draws on resume."""
     trial = Round(pool, capacity(), jobs, scores, league_exam._slice, home,
                   randbits(96), (driver(candidate), driver(champion)))
@@ -118,7 +120,8 @@ def compare(home, pool, capacity, jobs, candidate, champion, scores, stopping, r
                 if done:
                     task.result()
                     return
-                sleep(.15)
+                if practice is None or stopping() or not practice():
+                    sleep(.15)
         finally:
             trial.stop.set()
 

@@ -80,15 +80,15 @@ class Step(NamedTuple):
     terminal: torch.Tensor
 
 
-def advantage(rollout, bootstrap):
+def advantage(rollout, bootstrap, gamma=.992, trace=.96):
     # A fixed rollout cutoff is a truncation. A completed play or a lost
     # vehicle cannot borrow future credit from the next reset.
     running = torch.zeros_like(bootstrap)
     values = []
     for row in reversed(rollout):
-        follow = (~row.terminal).float()*.992
+        follow = (~row.terminal).float()*gamma
         residual = row.earned + follow*bootstrap-row.value
-        running = (residual + follow*.96*running)*row.active
+        running = (residual + follow*trace*running)*row.active
         values.append(running)
         bootstrap = row.value
     return torch.cat(values[::-1])
@@ -303,7 +303,8 @@ class Practice:
         n = len(state)*len(groups)
         batch = self._batch(size, n, len(groups), seed)
         batch.load(state.repeat(len(groups), 1), clock.repeat(len(groups), 1), seed)
-        history = state.new_zeros((n*size*2, 6, 32))
+        shape, = {getattr(s.model, "history_shape", (6, 32)) for s in students.values()}
+        history = state.new_zeros((n*size*2, *shape))
 
         def act(x):
             output = [distribution(s.model, s.bias, x.flatten(0, 1)[groups[name]], history[groups[name]])

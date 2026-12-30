@@ -1345,10 +1345,11 @@ header>.right{max-width:490px}
       <div id="leagueReport" hidden>
         <section class="block" id="leagueSearch" hidden>
           <div class="row">
-            <h2>Neural network comparison</h2>
+            <h2 id="leagueSearchTitle">Neural network comparison</h2>
             <div class="inline"><b id="leagueSearchRound" class="blue"></b><span class="tag" id="leagueSearchDevice"></span></div>
           </div>
           <dl class="metrics" id="leagueSearchMetrics"></dl>
+          <p id="leagueLargeModel" hidden></p>
           <div class="row" id="leagueSearchProgress"></div>
           <div class="track" id="leagueSearchBar" aria-hidden="true"><i></i></div>
           <p id="leagueSearchMessage"></p>
@@ -1357,13 +1358,20 @@ header>.right{max-width:490px}
           <div class="searchCards">
             <article>
               <h3 id="leagueDesignTrainingTitle">Practice by design</h3>
-              <p>Time includes optimization and simulation practice. Latency measures a single car’s decision on an idle system at the 95th percentile.</p>
+              <p>Time includes optimization and simulation practice. Latency measures the 95th percentile of decision time for one car on the CPU.</p>
               <div class="leagueTable" id="leagueSearchDetails" tabindex="0" role="region" aria-labelledby="leagueDesignTrainingTitle"></div>
               <p>Replay examples cover individual players. The decision count measures active cars in the simulator.</p>
+              <div id="leagueLargeSimulation" hidden>
+                <h3>GPU self-play</h3>
+                <p>Each training replay adds one simulation batch. Three in four batches aim to advance five-minute matches by 6.4 seconds. The others start from replay positions when available.</p>
+                <div class="leagueTable" id="leagueLargeBatches" tabindex="0" role="region" aria-label="Self-play batches by mode and starting point"></div>
+                <p id="leagueLargeOutcomes"></p>
+                <p id="leagueLargeUpdates"></p>
+              </div>
             </article>
             <article>
               <h3 id="leagueDesignControlTitle">Control accuracy on held-out replays</h3>
-              <p>Each design uses its latest 32 test replays, or all available so far. Lower error is better for the five axes. Higher F1 is better for jump, boost and powerslide.</p>
+              <p>Results cover the latest 32 test replays per network, or all available so far. Lower error is better for the five axes. Higher F1 is better for jump, boost and powerslide.</p>
               <div id="leagueDesignControls" class="leagueTable" tabindex="0" role="region" aria-labelledby="leagueDesignControlTitle"></div>
               <p>Strong pitch shows how often Norm and the estimated replay input each exceed 90% nose up or down on the same samples. A dash means the measurement is unavailable.</p>
               <p id="leagueAirEstimate" hidden></p>
@@ -5549,22 +5557,27 @@ header>.right{max-width:490px}
     const ageMs=()=>Math.max(0,Date.now()-sample.updated);
     const leagueTrace=s=>s?.source==='training'&&Number.isSafeInteger(s.leagueUpdate)&&s.leagueUpdate>=0;
     const designTrace=s=>leagueTrace(s)&&s.rival==='self'&&!!s.architecture;
+    const samePractice=(s,search)=>designTrace(s)&&(!search||!!search.large===(s.architecture==='large'));
     const stale=()=>sample&&(missing||ageMs()>(source==='lan'?1000:40000)||sample.updated>Date.now()+2000||
       (source==='training'&&league&&(!league.running||league.stopping||
-        (league.architecture? !designTrace(sample)||(league.architecture.stage!=='practice'&&!league.architecture.parallel):designTrace(sample)))));
+        (league.architecture? !samePractice(sample,league.architecture)||(league.architecture.stage!=='practice'&&!league.architecture.parallel):designTrace(sample)))));
     const automatic=()=>$('autoRefresh').checked;
     function designFeed(old){
-      const search=league?.architecture,previous=sample&&!designTrace(sample);
+      const search=league?.architecture,previous=sample&&!samePractice(sample,search);
+      const large=search?search.large:sample?.architecture==='large';
       const playing=search&&league.running&&!league.stopping&&!league.paused;
       const testing=playing&&!search.parallel&&['assessment','confirmation'].includes(search.stage);
       const practicing=playing&&(search.stage==='practice'||search.parallel);
       const pending=testing?'Full-game tests':practicing?'Waiting for self-play':league?.paused?'Training paused':'No self-play clip';
-      const state=previous?'Saved league clip':!sample?pending:
+      const state=previous?(designTrace(sample)?'Saved self-play':'Saved league clip'):!sample?pending:
         old||!practicing||!automatic()?'Saved self-play':finished?'Waiting for next clip':'GPU self-play';
-      const shown=previous?'This saved clip is from the previous league. ':
+      const shown=previous?(designTrace(sample)?'This saved clip is from earlier training. ':'This saved clip is from the previous league. '):
+        sample&&large?'The large network drives both teams. ':
         sample?'The same design drives both teams from a recorded position. ':'';
       const schedule=testing?'New clips pause during full-game tests.':
+        !practicing&&large?'Resume large network training for new clips.':
         !practicing?'Resume the network comparison for new clips.':
+        large?'Each training replay adds GPU self-play. Clips show up to 6.4 seconds from ongoing five-minute matches or replay positions. Each clip finishes before the next one plays.':
         'About every 24 training replays, Norm practices for up to four seconds in the GPU simulator. Each clip finishes before the next one plays.';
       return {state,help:shown+schedule};
     }
@@ -5970,6 +5983,8 @@ header>.right{max-width:490px}
 
   let competitiveExpiry;
   const searchStages={practice:'Training designs',assessment:'Testing designs',confirmation:'Confirming results',complete:'Comparison complete'};
+  const largeStages={practice:'Training the large network',assessment:'Testing against Residual',confirmation:'Checking the champion',complete:'Check complete'};
+  const networkStage=s=>(s.large?largeStages:searchStages)[s.stage];
   function showCompetitiveControls(ai){
     const c=ai.competitive,state=$('competitiveState'),start=$('competitiveStart'),stop=$('competitiveStop');
     const busy=ai.watching||ai.stopping,ready=!!c.parentGeneration||ai.match?.stage===7;
@@ -5977,7 +5992,7 @@ header>.right{max-width:490px}
     const stale=c.running&&Date.now()-Date.parse(c.updatedAt)>=120000;
     state.textContent=pending?$('aiTrainingState').textContent:c.stopping?'Saving checkpoint…':
       stale?'Training status out of date':c.running&&!c.league?'Previous trainer still running':
-      c.running?c.phase==='starting'?'Starting league…':c.architecture?searchStages[c.architecture.stage]:c.replayStudy?
+      c.running?c.phase==='starting'?'Starting league…':c.architecture?networkStage(c.architecture):c.replayStudy?
         c.replayStudy.replayPct===100?'Learning from replays':'Learning from replays and matches':'Playing full matches':
       c.phase==='error'?'Training interrupted':!c.league?'Ready to start':c.paused?'Paused':'Offline';
     state.className=c.phase==='error'||c.stopping||stale?'amber':c.running?'mint':'';
@@ -5987,12 +6002,13 @@ header>.right{max-width:490px}
         'Pause the previous trainer to start the league.':
       busy?'Stop match training on the Match training tab before starting the league.':
       !ready?'League training unlocks with the stage 7 autonomous driver.':
+      c.architecture?.large?'Resume the large network from its saved checkpoint. The LAN champion stays available.':
       c.architecture?'Resume the network comparison from the saved checkpoint. The LAN champion stays available.':
       c.replayStudy?'Resume replay study from the last saved update.':
       c.league?'Resume from the last saved update. New matches start with the saved learner and champion.':
       'Start full GPU matches against Norm and Nexto. Existing Academy progress and the LAN driver stay protected.';
     start.disabled=!!trainingRequest||c.running||busy||!ready;
-    start.textContent=c.architecture?'Resume comparison':c.league&&c.updatedAt?'Resume league training':'Start league training';
+    start.textContent=c.architecture?.large?'Resume training':c.architecture?'Resume comparison':c.league&&c.updatedAt?'Resume league training':'Start league training';
     start.hidden=c.running;
     stop.hidden=!c.running;
     stop.disabled=!!trainingRequest||!c.running||c.stopping;
@@ -6436,7 +6452,7 @@ header>.right{max-width:490px}
     $('leaguePromotionRules').hidden=!exam?.phase&&!latest?.phase&&!c.sparring;
     $('leagueCheckStatus').textContent=exam?(running?'Testing update ':'Saved test for update ')+fmt(exam.candidateUpdate):
       latest?(latest.promote===true?'Champion promoted':'Champion retained'):'Awaiting first check';
-    $('leagueCheckHelp').textContent=c.architecture?'Saved results from the previous learner. Network comparisons are shown above.':exam?
+    $('leagueCheckHelp').textContent=c.architecture?'Saved results from the previous learner. Current tests are shown above.':exam?
       (exam.phase==='confirmation'?'Confirmation round. The same candidate faces champion ':
         exam.phase==='screen'?'Initial round. A frozen copy faces champion ':'A frozen copy faces champion ')+
         fmt(exam.championUpdate)+'. Both copies also face Nexto.'+
@@ -6703,7 +6719,7 @@ header>.right{max-width:490px}
     library.append(el('h3','Replay library · Epoch '+fmt(r.epoch)),
       el('p',r.total?fmt(r.index)+' of '+fmt(r.total)+' files reviewed · '+num(100*r.index/r.total,'%',3):
         'Indexing replay sources…'),bar,
-      el('p',c.architecture?'The previous learner stopped at this point. The network comparison counts its own replays.':
+      el('p',c.architecture?'The previous learner stopped at this point. Current training counts its own replays.':
         fmt(r.replayPct)+'% of training batches use replays. '+(r.replayPct===100?
         'Full-match practice is paused.':'The remaining batches use simulated matches.')+
         (r.epoch===1&&r.replayPct===100&&r.resumeReplayPct?' After the first pass, training resumes at '+
@@ -6739,29 +6755,49 @@ header>.right{max-width:490px}
     if(r.playStudy)replayPlayStudy(r.playStudy,library,quality);
     panel.append(library,quality);
   }
-  const designNames={baseline:'Baseline',residual:'Residual',attention:'Attention',motion:'Motion',gru:'GRU',joint:'Joint controls'};
+  const designNames={baseline:'Baseline',residual:'Residual',attention:'Attention',motion:'Motion',gru:'GRU',joint:'Joint controls',large:'Large'};
   const designNotes={baseline:'Revised training on the original layout',residual:'Wider layers with skip connections',
     attention:'Attention over the ball and cars',motion:'Attention with recent movement',gru:'Attention with learned memory',
-    joint:'Coordinated buttons and analog axes'};
+    joint:'Coordinated buttons and analog axes',large:'Attention over cars, boost pads and recent motion'};
   const searchArchive=$('leagueSearchArchive');
   searchArchive.onclick=()=>{
     searchArchive.setAttribute('aria-expanded',String(searchArchive.getAttribute('aria-expanded')!=='true'));
     showLeague(practiceSnapshot.practice.competitive);
   };
+  function largePractice(s){
+    const stats=s.simStats??{};
+    $('leagueLargeModel').textContent='Norm uses '+fmt(s.history)+' previous motion samples and the current field. '+
+      'During replay training he predicts controls 0.1, 0.25, 0.5 and 1 second ahead, plus the movement of the ball and other cars at 0.5 and 1 second.';
+    $('leagueLargeBatches').replaceChildren(leagueGrid('Simulation batches by mode and starting point',
+      ['Batches','1v1','2v2','3v3','Ongoing matches','Replay starts'],[
+        [fmt(s.simulations),fmt(stats.duel),fmt(stats.doubles),fmt(stats.standard),fmt(stats.regulation),fmt(stats.handovers)]]));
+    $('leagueLargeOutcomes').textContent=fmt(stats.finished)+' matches completed · '+fmt(stats.draws)+' draws · '+
+      fmt(stats.goals)+' goals · '+fmt(stats.touches)+' touches in ongoing matches.';
+    $('leagueLargeUpdates').textContent=fmt(stats.decisions)+' simulated decisions · '+fmt(stats.optimized)+
+      ' examples used across optimization passes · '+fmt(stats.steps)+' optimizer steps.';
+  }
   function networkComparison(c){
     const s=c.architecture,designs=s.designs,active=designs.filter(row=>row.active).length;
+    const large=!!s.large;
     const practicing=s.stage==='practice',complete=s.stage==='complete';
     const done=practicing?s.waves:s.games,total=practicing?s.target:s.planned;
-    $('leagueSearchRound').textContent='Cycle '+fmt(s.cycle)+' · Round '+fmt(s.rung)+' of '+fmt(s.rungs);
+    $('leagueSearchTitle').textContent=large?'Large network training':'Neural network comparison';
+    $('leagueSearchRound').textContent=large?'Practice update '+fmt(s.learner):
+      'Cycle '+fmt(s.cycle)+' · Round '+fmt(s.rung)+' of '+fmt(s.rungs);
     $('leagueSearchDevice').textContent=c.device??'GPU';
+    $('leagueLargeModel').hidden=$('leagueLargeSimulation').hidden=!large;
+    $('leagueDesignTrainingTitle').textContent=large?'Replay and simulation practice':'Practice by design';
+    if(large)largePractice(s);
     list('leagueSearchMetrics').append(
-      desc('Designs in round',fmt(active)+' / '+fmt(designs.length),'Remaining in this cycle'),
+      large?desc('Network parameters',fmt(designs[0].params),fmt(s.actorParams)+' for controls, rest for value estimates'):
+        desc('Designs in round',fmt(active)+' / '+fmt(designs.length),'Remaining in this cycle'),
       desc('Training replays',fmt(s.trained),fmt(s.validation)+' held out for testing'),
-      desc('Best verified design',designNames[s.incumbent]??'Pending','Network comparison only'),
+      large?desc('Completed matches',fmt(s.simStats?.finished),'GPU self-play'):
+        desc('Best verified design',designNames[s.incumbent]??'Pending','Network comparison only'),
       desc('LAN champion',fmt(s.champion),'League update'));
     const progress=list('leagueSearchProgress');
-    progress.append(el('b',s.parallel?'Training and testing a frozen copy':searchStages[s.stage]));
-    if(total)progress.append(el('small',fmt(done)+' / '+fmt(total)+(practicing?' training games':' games')+' · '+pc(done,total)));
+    progress.append(el('b',s.parallel?(large?networkStage(s)+' · Training continues':'Training and testing a frozen copy'):networkStage(s)));
+    if(total)progress.append(el('small',fmt(done)+' / '+fmt(total)+(practicing?' training replays':' games')+' · '+pc(done,total)));
     if(s.parallel)progress.append(el('small',fmt(s.waves)+' / '+fmt(s.target)+' training replays toward the next check'));
     if(c.running&&!c.stopping&&number(s.trainingPerMinute))progress.append(el('small',fmt(s.trainingPerMinute)+' training replays in the last minute'));
     const bar=$('leagueSearchBar');
@@ -6770,18 +6806,23 @@ header>.right{max-width:490px}
     $('leagueSearchMessage').textContent=s.message??'';
     $('leagueSearchDecision').hidden=!s.lastDecision;
     $('leagueSearchDecision').textContent=s.lastDecision?'Last decision · '+s.lastDecision:'';
-    $('leagueDesignTitle').textContent='Full games against frozen champions';
+    $('leagueDesignTitle').textContent=large?(number(s.candidate)?'Full-game tests · Frozen update '+fmt(s.candidate):
+      'Full-game tests of a frozen copy'):'Full games against frozen champions';
     const record=row=>row?.games?leagueRecord(row):'—';
-    const results=designs.map(({name,active,match})=>{
-      const label=el('span',designNames[name]);
-      label.append(el('small',!active?'Out of round':complete?'Finished':'In round',active?'mint':'sub'));
-      return [label,match?.games?leaguePercent(leaguePoints(match)):'—',
-        record(match),...[1,2,3].map(mode=>record(match?.byMode[mode])),
-        match?.games?fmt(match.goalsFor)+'–'+fmt(match.goalsAgainst):'—'];
-    });
-    $('leagueDesignMatches').replaceChildren(leagueGrid('Head-to-head games by design',
-      ['Design','Score','All modes','1v1','2v2','3v3','Goals'],results));
-    $('leagueDesignScope').textContent=s.stage==='confirmation'?
+    const line=(label,match)=>[label,match?.games?leaguePercent(leaguePoints(match)):'—',
+      record(match),...[1,2,3].map(mode=>record(match?.byMode[mode])),
+      match?.games?fmt(match.goalsFor)+'–'+fmt(match.goalsAgainst):'—'];
+    const results=large?[line('Residual',s.comparison),line('Champion',designs[0].match)]:
+      designs.map(({name,active,match})=>{
+        const label=el('span',designNames[name]);
+        label.append(el('small',!active?'Out of round':complete?'Finished':'In round',active?'mint':'sub'));
+        return line(label,match);
+      });
+    $('leagueDesignMatches').replaceChildren(leagueGrid(large?'Large network results by opponent':'Head-to-head games by design',
+      [large?'Opponent':'Design','Score','All modes','1v1','2v2','3v3','Goals'],results));
+    $('leagueDesignScope').textContent=large?
+      'Norm plays 12 games against Residual, switching sides on each matchup. Confirmation progress includes games against Nexto. The champion row counts only games against the frozen champion.':
+      s.stage==='confirmation'?
       'Confirmation progress includes games against Nexto. This table counts only games against the frozen champion.':
       'Each row shows the latest games against the champion at the time of testing. Earlier rounds can have fewer games.';
     const controls=designs.map(({name,validation:v})=>[designNames[name],

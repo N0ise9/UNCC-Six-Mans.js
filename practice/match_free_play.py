@@ -79,10 +79,10 @@ class Adapter:
         self.design = self.direct and weights.design is not None
         self.pending_motion = None
         if self.design:
-            from league_design_cpu import HISTORY
             if not weights.precision or rng is not None:
                 raise ValueError("Expected a frozen precision design")
-            self.weights = replace(weights, motion_history=np.zeros(HISTORY, np.float32))
+            shape = match_freedom.history_shape(weights.design)
+            self.weights = replace(weights, motion_history=np.zeros(shape, np.float32))
         self.context = Context()
         self.senses = self.fast_obs = None
         if self.direct and weights.precision:
@@ -125,7 +125,7 @@ class Adapter:
             self.senses.write(x, frame)
         if self.design:
             # Commit this sample at the next main observation. Both halves
-            # of this decision use exactly the same six prior main ticks.
+            # of this decision use exactly the same prior main ticks.
             self.pending_motion = None if frame.me.demolished else motion(x)
         return x
 

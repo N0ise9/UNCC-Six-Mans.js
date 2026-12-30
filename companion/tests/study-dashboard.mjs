@@ -2114,6 +2114,29 @@ async function verify(firstVisit, skills) {
         "Confirmation mixed scores with round progress or lost the open archive");
       byId("leagueSearchArchive").click();
       layout();
+      Object.assign(architecture, { large:true, stage:"assessment", rung:1, rungs:1, games:6, planned:12,
+        candidate:688, learner:736, history:32, actorParams:4669045, comparison:architecture.designs[3].match,
+        designs:[{ ...architecture.designs[3], name:"large", params:4734838, match:null }],
+        simStats:{ decisions:1200, optimized:2100, steps:41, regulation:11, handovers:3, finished:12,
+          goals:71, touches:195, draws:2, duel:6, doubles:4, standard:4 } });
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(()=>byId("competitiveState").textContent==="Testing against Residual","Missing large network");
+      check(byId("leagueSearchTitle").textContent==="Large network training"&&
+        byId("leagueSearchRound").textContent.includes("736")&&
+        byId("leagueSearchMetrics").textContent.includes("4,734,838")&&
+        byId("leagueSearchMetrics").textContent.includes("4,669,045")&&
+        byId("leagueLargeModel").textContent.includes("32 previous motion samples")&&
+        byId("leagueSearchProgress").textContent.includes("6 / 12 games")&&
+        byId("leagueSearchBar").firstElementChild.style.width==="50%"&&
+        byId("leagueDesignTitle").textContent.includes("688")&&
+        byId("leagueDesignMatches").textContent.includes("Residual")&&
+        byId("leagueDesignMatches").textContent.includes("3–0–3")&&
+        byId("leagueLargeOutcomes").textContent.includes("12 matches completed")&&
+        byId("leagueLargeUpdates").textContent.includes("2,100 examples")&&
+        !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
+        "Large driver capacity, practice counts or assessment got mixed with previous designs");
+      layout();
       delete window.competitiveLesson.architecture;
     }
     Object.assign(study,{replayPct:75,validation:45});
@@ -2587,6 +2610,19 @@ async function verify(firstVisit, skills) {
     await until(()=>byId("brainStatus").textContent==="Paused · Saved self-play"&&
       byId("brainHelp").textContent.includes("Resume the network comparison"),"Paused trainer marked practice as live");
     layout();
+    stage("assessment",true,true);
+    window.competitiveLesson.architecture.large=true;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(()=>byId("brainHelp").textContent.includes("earlier training"),
+      "Previous design clip looked like fresh large self-play");
+    Object.assign(training,{architecture:"large",hiddenWidth:512,leagueUpdate:72});
+    byId("brainPause").click();
+    await until(()=>byId("brainDriver").textContent==="Norm · Large","Missing large policy clip");
+    check(byId("brainHelp").textContent.includes("6.4 seconds")&&
+      byId("brainWidth1").textContent==="96 / 512"&&byId("brainWidth2").textContent==="96 / 512"&&
+      byId("brainHelp").textContent.includes("five-minute matches"),"Large self-play inherited old cadence or width");
+    Object.assign(training,{architecture:"motion",hiddenWidth:128,leagueUpdate:71});
     change("brainSpeed","2");
     window.competitiveLesson=savedLeague;
     window.fastRevision++;

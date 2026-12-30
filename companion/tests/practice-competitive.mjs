@@ -96,6 +96,47 @@ test("network search exports aggregate design results separately from the saved 
   assert.equal(project().exam.completed, 36);
 });
 
+test("large network keeps mirrored games apart from confirmation while GPU practice continues", () => {
+  const score = { games:2, wins:2, draws:0, losses:0, goalsFor:5, goalsAgainst:2 };
+  const comparison = { ...score, byMode:{ 2:score }, seed:"private" };
+  const match = { ...score, goalsFor:8, byMode:{ 1:{ ...score, goalsFor:8 } } };
+  const design = { name:"large", active:true, params:4734838, updates:30, examples:20332, simSteps:1432, match };
+  const simStats = { decisions:1432, optimized:2124, steps:30, regulation:6, handovers:2, finished:2,
+    goals:19, touches:123, draws:1, duel:3, doubles:3, standard:2 };
+  const architecture = { version:1, large:true, stage:"assessment", cycle:1, rung:1, rungs:1, trained:8,
+    validation:1, index:9, total:109, skipped:0, waves:2, target:1024, champion:18, games:2, planned:12,
+    parallel:true, comparison, designs:[design], incumbent:"large", simulations:8, candidate:106, offset:100,
+    actorParams:4669045, history:32, simStats:{ ...simStats, path:"private" } };
+  const project = () => competitiveSnapshot({ ...leagueReport(), architecture }).metrics.architecture;
+  const report = project();
+  assert.equal(report.large, true);
+  assert.equal(report.parallel, true);
+  assert.equal(report.history, 32);
+  assert.equal(report.candidate, 106);
+  assert.equal(report.learner, 108);
+  assert.equal(report.actorParams, 4669045);
+  assert.equal(report.designs[0].params, 4734838);
+  assert.deepEqual(report.simStats, simStats);
+  assert.deepEqual(report.comparison.byMode[2], score);
+  assert.equal(report.designs[0].match, null);
+  assert.equal(JSON.stringify(report).includes("private"), false);
+  architecture.stage = "confirmation";
+  assert.equal(project().designs[0].match.goalsFor, 8);
+  assert.equal(project().comparison.goalsFor, 5);
+  architecture.waves = architecture.target;
+  architecture.actorParams = 5000000;
+  architecture.simStats.draws = -1;
+  architecture.comparison.wins = 4;
+  assert.equal(project().parallel, undefined);
+  assert.equal(project().actorParams, undefined);
+  assert.equal(project().simStats.draws, undefined);
+  assert.equal(project().comparison, null);
+  architecture.designs.push({ ...design, name:"motion" });
+  assert.equal(project(), undefined);
+  architecture.designs.shift();
+  assert.equal(project(), undefined);
+});
+
 test("champion checks expose only verified replay control and kickoff totals", () => {
   const row = leagueReport(), read = () => competitiveSnapshot(row).metrics.exam.handoff;
   assert.equal(read(), undefined);
