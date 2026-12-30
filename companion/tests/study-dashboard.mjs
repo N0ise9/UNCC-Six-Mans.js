@@ -1631,7 +1631,8 @@ async function verify(firstVisit, skills) {
     const vs={games:10,wins:3,draws:2,losses:5,goalsFor:18,goalsAgainst:23,touchesFor:32,touchesAgainst:52,overtimes:2};
     const group={self:{games:20,draws:0,goals:58,touches:80,overtimes:1},champion:vs,nexto:vs,history:vs};
     const pairings={headToHead:vs,candidateNexto:vs,championNexto:vs};
-    const exam={...pairings,candidateUpdate:52,championUpdate:0,promote:null,completed:30,total:72};
+    const exam={...pairings,candidateUpdate:52,championUpdate:0,promote:null,completed:30,total:72,
+      handoff:{decisions:64,midpoints:31,maxAnalogError:.000004,buttonDifferences:0,directSpawns:2,contested:12,attempts:22}};
     const prior={...exam,candidateUpdate:21,completed:72,promote:false,reason:"Champion retained. A mode regressed."};
     window.competitiveLesson={
       league:true, enabled:true, running:true, phase:"learning", updates:68, championUpdate:0, promotions:0,
@@ -1648,6 +1649,8 @@ async function verify(firstVisit, skills) {
       byId("leagueBreakdown").children.length===3&&
       byId("leagueHistory").children.length===1&&byId("leagueHistory").textContent.includes("regressed")&&
       byId("leagueCheck").textContent.includes("Candidate vs Nexto")&&
+      byId("leagueCheck").textContent.includes("all eight controls on 64 replay decisions")&&
+      byId("leagueCheck").textContent.includes("2 of 5 spawns")&&
       byId("leagueCheck").textContent.includes("30 / 72")&&!byId("leagueCheck").textContent.includes("Active time"),
       "Wrong opponent, totals, decision, timing or check");
     layout();

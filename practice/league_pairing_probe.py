@@ -37,7 +37,7 @@ def read(path):
     if type(update) is not int or update < 0 or type(packet.get("precision", False)) is not bool:
         raise ValueError("Expected a frozen league export")
     return dict(update=update, model=packet["model"], moves=packet["moves"],
-                precision=packet.get("precision", False))
+                precision=packet.get("precision", False), directSpawns=packet.get("directSpawns", 0))
 
 
 def seats(arms, pairs):

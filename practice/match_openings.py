@@ -74,6 +74,11 @@ class Opening:
         self.impact = None
         self.gap = 0.
 
+    def taker_contested(self, hits):
+        """A support player's touch cannot qualify the taker's new run."""
+        when = hits.get(2*self.taker+self.side)
+        return when is not None and when <= min(hits.values())+CONTEST
+
     def step(self, tick, after, hits, counts, credit):
         """Return True once settled. A truncated window is never a free draw."""
         side = self.side

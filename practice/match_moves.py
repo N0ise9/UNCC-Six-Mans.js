@@ -34,11 +34,16 @@ class Moves:
     starts: np.ndarray
     actions: np.ndarray
     network: tuple
+    # A bit is set only for a spawn where this frozen driver has demonstrated
+    # the opening itself. Retain the full table for all other snapshots.
+    direct_spawns: int = 0
 
     def arrays(self):
         return self.launches, self.starts, self.actions, *self.network
 
     def __post_init__(self):
+        if type(self.direct_spawns) is not int or not 0 <= self.direct_spawns < 1 << len(SPAWNS):
+            raise ValueError("Invalid direct kickoff selection")
         n = len(self.starts)
         shapes = ((5, STEPS, 8), (n, STATE), (n, LENGTH, 8), *SHAPES)
         if (n > LIMIT or tuple(a.shape for a in self.arrays()) != shapes
@@ -146,6 +151,9 @@ class Sequence:
                 line = round(f.me.pos[0]*f.me.direction)
                 row = min(range(5), key=lambda i: abs(SPAWNS[i]-line))
                 if abs(SPAWNS[row]-line) > 64 or np.linalg.norm(f.me.vel) > 300:
+                    return None
+                if library.direct_spawns & (1 << row):
+                    self.actions = None
                     return None
                 self.actions = library.launches[row]
                 self.launch, self.index = True, 0

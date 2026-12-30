@@ -199,7 +199,7 @@ def exam(home, foundation, weights, size, side, rival, seed, interval=180):
 
 
 def _rollout(home, foundation, weights, size, side, start, seed, seconds, training, kickoff_test, window,
-             *, exam_interval=0, contest=None, league=False, score_only=False):
+             *, exam_interval=0, contest=None, league=False, score_only=False, opening_probe=False):
     ticks = round(seconds*MOTOR_HZ)
     if side not in (0, 1) or ticks < 1:
         raise ValueError("A match needs a valid team and at least one decision")
@@ -238,6 +238,8 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         raise ValueError("Fast feedback requires an autonomous league exam")
     if score_only and not league:
         raise ValueError("Score-only evaluation requires a league exam")
+    if opening_probe and not (league and score_only and self_play):
+        raise ValueError("An opening probe requires two frozen drivers")
     if not restored and start not in STARTS and (not training or start not in FINISHES + match_creation.STARTS):
         raise ValueError("Invalid opening for direct play")
     sim = Simulation(seed, size, reference=not training, stable_pickups=not training)
@@ -411,6 +413,9 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         first = ours[0]
         if fresh:
             opening = Opening(frames, side, tick) if first.kickoff else None
+            if opening_probe:
+                taker = ours[opening.taker].me
+                spawn = round(taker.pos[0]*taker.direction)
             challenger = None
             if (opening and exercise and (exercise.source == "varied" or retry)
                     and exercise.rival in ("standard", "protected")):
@@ -525,6 +530,12 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         finished = clock.done if clock else tick == ticks-1 or bool((retry or contest) and goal)
         restart = clock.restart if clock else goal
         if score_only:
+            if opening_probe and opening.step(tick, after, sim.opening_hits, kickoffs, lambda *_: None):
+                # Deliberately no regulation score. A calibration can never
+                # be accepted as a game by league_exam._score.
+                kickoffs["takerContested"] = int(opening.taker_contested(sim.opening_hits))
+                yield dict(spawn=spawn, kickoffs=kickoffs)
+                return
             # No score-only worker supplies rewards, demonstrations or
             # skill records. Carry the actual inputs across the boundary,
             # including fractional brake pulses, on both teams.

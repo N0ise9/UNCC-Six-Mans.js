@@ -362,7 +362,8 @@ class Training:
         from academy_train import save
         save(path, dict(generation=self.report["parentGeneration"], academy=self.report["academy"],
                         leagueUpdate=snapshot["update"], foundation=self.foundation,
-                        model=snapshot["model"], moves=snapshot["moves"], precision=snapshot.get("precision", False)))
+                        model=snapshot["model"], moves=snapshot["moves"], precision=snapshot.get("precision", False),
+                        directSpawns=snapshot.get("directSpawns", 0)))
 
     def export_champion(self):
         from league_live import publish
@@ -377,6 +378,9 @@ class Training:
     def freeze_candidate(self):
         model = self.model
         if self.school:
+            if self.test and self.test["candidate"]["update"] == self.report["updates"]:
+                # The exam-start checkpoint must export the calibrated policy.
+                return self.test["candidate"]
             from copy import copy
             model = copy(model)
             model.model = self.school.learner.candidate
@@ -466,6 +470,9 @@ class Training:
         self.poll()
         if self.test is None and exam_due(r):
             candidate = self.freeze_candidate()
+            if self.school:
+                from league_handoff import prepare
+                candidate = prepare(self.school.learner, candidate, self.champion)
             self.test = league_exam.begin(candidate, self.champion, seed=randbits(62))
             r["comparisons"] = r.get("comparisons", 0)+1
             r["exam"] = league_exam.summary(self.test)
@@ -480,7 +487,7 @@ class Training:
                 if self.test is not None:
                     checks.append(self.test["candidate"])
                 if baseline:
-                    checks.append(freeze(self.model, r["updates"]))
+                    checks.append(self.freeze_candidate())
                 self.benchmarks.start(r, checks, r["workers"])
         if self.test is not None:
             self.examiner.schedule(self.test, r["workers"])

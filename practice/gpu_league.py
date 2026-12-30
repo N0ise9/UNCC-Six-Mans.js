@@ -96,8 +96,21 @@ def _snapshot(packet):
     model = DirectLearner("cpu")
     model.model.load_state_dict(packet["model"])
     model.export()
-    restore(packet["moves"])
-    return tuple(model.model.parameters()), packet["moves"]
+    moves = packet["moves"]
+    restore(moves)
+    mask = packet.get("directSpawns", 0)
+    if (type(mask) is not int or not 0 <= mask < 1 << len(SPAWNS)
+            or mask and packet.get("precision") is not True):
+        raise ValueError("Invalid direct kickoff selection")
+    if mask:
+        # Library.select treats an empty launch as no proposal. Only change
+        # the opponent bank's copy, never the stored launch table.
+        runs = moves[0].clone()
+        for i in range(len(SPAWNS)):
+            if mask & (1 << i):
+                runs[i].zero_()
+        moves = (runs, *moves[1:])
+    return tuple(model.model.parameters()), moves
 
 
 class Rivals(Library):

@@ -19,6 +19,7 @@ def freeze(model, update):
 
 
 def driver(snapshot):
+    from dataclasses import replace
     from gpu_moves import restore
     from match_freedom import Direct, DirectLearner
     copy = DirectLearner("cpu")
@@ -26,7 +27,12 @@ def driver(snapshot):
     fast = snapshot.get("precision", False)
     if type(fast) is not bool:
         raise ValueError("Invalid league control cadence")
-    return Direct(copy.export().weights, restore(snapshot["moves"]), precision=fast)
+    moves = restore(snapshot["moves"])
+    if "directSpawns" in snapshot:
+        moves = replace(moves, direct_spawns=snapshot["directSpawns"])
+        if moves.direct_spawns and not fast:
+            raise ValueError("A direct kickoff requires the precision driver")
+    return Direct(copy.export().weights, moves, precision=fast)
 
 
 def pin(trainer):

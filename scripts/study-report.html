@@ -6357,6 +6357,14 @@ header>.right{max-width:490px}
       }
     }
     const result=exam??latest;
+    if(result?.handoff){
+      const h=result.handoff;
+      const controls=h.decisions?
+        'Compared all eight controls on '+fmt(h.decisions)+' replay decisions. Largest axis difference '+h.maxAnalogError.toFixed(6)+
+        '. Button differences '+fmt(h.buttonDifferences)+'.':'Verified driver weights. No replay sample was available.';
+      check.append(el('p',controls+' Learned kickoff selected at '+fmt(h.directSpawns)+' of 5 spawns. '+
+        'Norm contested '+fmt(h.contested)+' of '+fmt(h.attempts)+' practice starts directly.'));
+    }
     if(result?.headToHead){
       const scores=leagueMode&&result.modes?result.modes[leagueMode]:result;
       const name=scores===result?'All modes':format(leagueMode);

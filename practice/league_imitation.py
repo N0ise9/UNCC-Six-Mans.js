@@ -178,9 +178,21 @@ def perturb_history(x, probability=.85, *, order=None):
     i = torch.randperm(len(x), device=x.device) if order is None else order
     swap = torch.rand((len(x), 1), device=x.device) < probability
     start = BASE_WIDTH+V3_WIDTH
-    for v in (x[:, -17:-9], x[:, start:start+12]):
-        v.copy_(torch.where(swap, v[i], v))
-        v[:, 2:5] = torch.where(swap, torch.rand_like(v[:, 2:5])*2-1, v[:, 2:5])
+    recent = x[:, start:start+12]
+    previous = x[:, -17:-9]
+    known = recent[:, :11].any(1, keepdim=True)
+    replace = swap & known & known[i]
+    recent.copy_(torch.where(replace, recent[i], recent))
+    recent[:, 2:5] = torch.where(replace, torch.rand_like(recent[:, 2:5])*2-1, recent[:, 2:5])
+    recent[:, 10:11].masked_fill_(replace, 1.)  # synthesized air axes are known
+
+    # At a tactical boundary these are two encodings of the same command.
+    # A midpoint instead receives the newer command since that boundary.
+    command = torch.cat((recent[:, :5], recent[:, 5:8] > 0), 1)
+    midpoint = previous[i]
+    midpoint[:, 2:5] = torch.rand_like(midpoint[:, 2:5])*2-1
+    previous.copy_(torch.where(swap & (x[:, 193:194] > .5), midpoint,
+                               torch.where(replace, command, previous)))
 
 
 def _counts(raw, bias, y):
@@ -220,6 +232,7 @@ class Imitation:
         self.trunk = driver.model[:-1]
         self.positive = driver.bias.new_tensor([6., 1.6, 4.])
         self.fast = None
+        self.probe = None
         self.optimizer = torch.optim.Adam(self.params, lr=.00025)
         if saved:
             self.original.load_state_dict(saved["original"])
@@ -277,6 +290,9 @@ class Imitation:
 
     def fit(self, data, passes):
         n = len(data.x)
+        # Sample across the games before augmentation. An odd stride avoids
+        # always selecting the same side or decision phase. Never save rows.
+        self.probe = data.x[::(n//64 | 1)][:64].detach().clone()
         batches = 0
         if self.fast is None and self.device.type == "cuda":
             if torch.cuda.mem_get_info(self.device)[0] >= 512*2**20:

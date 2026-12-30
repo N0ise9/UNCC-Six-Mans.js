@@ -12,7 +12,7 @@ import league_live
 from match_controls import selection
 from match_freedom import SHAPES
 from match_live import Driver, Session, available, publish, SHAPES as STANDARD
-from match_moves import SHAPES as SELECTOR, SPAWNS, STATE, STEPS
+from match_moves import SHAPES as SELECTOR, SPAWNS, STATE, STEPS, Sequence
 from match_retention import LENGTH
 from simulation import Simulation
 
@@ -41,11 +41,52 @@ class LeagueLive(TestCase):
                       ((len(SPAWNS), STEPS, 8), (0, STATE), (0, LENGTH, 8), *SELECTOR)]
         self.moves[0][:, 0, 0] = 1.
 
-    def champion(self, update=0, academy=None):
+    def champion(self, update=0, academy=None, **options):
         (self.folder/"champion.pt").write_bytes(f"snapshot {update}".encode())
         self.model["4.bias"][0] = .5 if update == 0 else -.5
-        league_live.publish(self.folder, dict(model=self.model, moves=self.moves, update=update),
+        league_live.publish(self.folder, dict(model=self.model, moves=self.moves, update=update, **options),
                             55, academy or self.academy)
+
+    def test_no_direct_kickoffs_preserves_legacy_headers(self):
+        for fast in (False, True):
+            for options in ({}, {"directSpawns": 0}):
+                self.champion(25, precision=fast, **options)
+                with np.load(self.folder/league_live.FILE) as archive:
+                    np.testing.assert_array_equal(archive["header"], [2 if fast else 1, 55, 25, 17, 987, 84])
+                generation, updates, actor = league_live.load(self.home, 55)
+                self.assertEqual((generation, updates, actor.precision, actor.moves.direct_spawns), (55, 25, fast, 0))
+
+    def test_lan_uses_direct_kickoffs_only_for_selected_spawns(self):
+        for mask in (1, 0b10110, 31):
+            self.champion(25, precision=True, directSpawns=mask)
+            actor = Session(self.home).actor
+            self.assertTrue(actor.precision)
+            self.assertEqual(actor.moves.direct_spawns, mask)
+            self.assertFalse(actor.moves.launches.flags.writeable)
+            for row, line in enumerate(SPAWNS):
+                frame = Mock(kickoff=True, me=Mock(demolished=False, pos=(line, 0, 0), direction=1, vel=(0, 0, 0)))
+                proposal = Sequence().propose(actor.moves, np.zeros(STATE, np.float32), frame, 0)
+                self.assertEqual(proposal is None, bool(mask & (1 << row)))
+        (self.folder/"champion.pt").write_bytes(b"changed")
+        self.assertIsNone(league_live.available(self.home))
+
+    def test_invalid_direct_spawns_never_replace_export_or_load(self):
+        self.champion(precision=True, directSpawns=15)
+        path = self.folder/league_live.FILE
+        before = path.read_bytes()
+        for mask in (True, False, -1, 32, 1.0, None):
+            with self.subTest(mask=mask), self.assertRaises(ValueError):
+                self.champion(precision=True, directSpawns=mask)
+        with self.assertRaises(ValueError):
+            self.champion(directSpawns=1)
+        self.assertEqual(path.read_bytes(), before)
+        with np.load(path) as archive:
+            content = dict(archive)
+        for version, tail in ((1, [15]), (2, [15]), (3, []), (3, [0]), (3, [-1]), (3, [32]), (4, [15])):
+            content["header"] = np.array([version, 55, 0, 17, 987, 84, *tail], np.int64)
+            np.savez(path, **content)
+            with self.subTest(version=version, tail=tail), self.assertRaises(ValueError):
+                league_live.load(self.home, 55)
 
     def test_default_league_champion_uses_only_exam_proposals_and_never_records_legacy_experience(self):
         self.assertEqual(selection(self.base), "learner")

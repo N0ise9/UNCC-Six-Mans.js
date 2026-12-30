@@ -9,6 +9,7 @@ import gpu_observations as field
 import league_replay_features as replay
 from league_precision import device_midpoint
 from league_senses import DeviceSenses
+from neural_features import _controls
 
 
 def game(size=3, n=25):
@@ -51,6 +52,9 @@ def serial(rows, size):
             x = field.observe(cars[s], ball[s], pads[s], prev[s], scores=rows[s, 4:6],
                               remaining=rows[s, 3], touched=touched[s], kickoff=rows[s, 6],
                               opening=opening, history=h)
+            # The serial live encoder knows the previous car's complete
+            # action. These recordings have no measured aerial controls.
+            x[..., field.BASE_WIDTH+field.V3_WIDTH+10] = 0.
             senses.write(x, cars[s], ball[s])
             result.append(x)
         else:
@@ -149,6 +153,25 @@ class ReplayFeaturesTest(unittest.TestCase):
             self.assertFalse(x[i, :, 113:119].any())
         torch.testing.assert_close(x[12:], replay.encode(rows[12:], "cpu"))
         self.assertEqual(x[:6, 0, 193].tolist(), [0, 1, 0, 1, 0, 1])
+
+    def test_control_masks_follow_observed_axes_independently_of_buttons(self):
+        rows, raw = game(1)
+        raw[..., 14:] = np.nan
+        raw[1, 0, 14:19] = (0., np.nan, 0., 1., np.nan)
+        raw[1, 1, 14:19] = (np.nan, -1., np.nan, 0., 1.)
+        raw[2:4, 0, 20] = (0., 1.)  # rising dodge implies only a jump
+        start = field.BASE_WIDTH+field.V3_WIDTH
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            x = replay.encode(rows, device).cpu()
+            recent = x[..., start:start+12]
+            expected = x.new_tensor([_controls(dict(throttle=0., jump=False, boost=True)),
+                                     _controls(dict(steer=-1., boost=False, handbrake=True))])
+            torch.testing.assert_close(recent[2, :, :11], expected)
+            torch.testing.assert_close(recent[3], recent[2])  # midpoint holds tactical history
+            torch.testing.assert_close(recent[2, :, 11], torch.tensor([-2/15, 0.]))
+            torch.testing.assert_close(recent[4, 0, :11], x.new_tensor(_controls(dict(jump=True))))
+            self.assertFalse(recent[[0, 1, 6, 12]].any())
+            self.assertFalse(x[2, :, -15:-12].any())
 
     def test_orientation_boost_pickup_and_spent_flip(self):
         rows, raw = game(1)

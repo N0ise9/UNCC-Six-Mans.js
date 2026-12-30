@@ -114,6 +114,20 @@ function initialDirect(headToHead, groups) {
   return { headToHead, modes:groups };
 }
 
+function driverHandoff(row) {
+  if (!record(row) || !record(row.kickoffs)) return;
+  const { decisions, midpoints, buttonDifferences, maxAnalogError } = row;
+  const { direct, attempts, contested } = row.kickoffs;
+  if (!count(decisions) || decisions > 64 || !count(attempts) || !attempts ||
+      !count(contested) || contested > attempts || !Array.isArray(direct) || direct.length > 5 ||
+      new Set(direct).size !== direct.length || !direct.every(n => [-2048,-256,0,256,2048].includes(n))) return;
+  const result = { decisions, directSpawns:direct.length, attempts, contested };
+  if (!decisions) return result;
+  if (!count(midpoints) || midpoints > decisions || !count(buttonDifferences) ||
+      buttonDifferences > 3*decisions || !points(maxAnalogError) || maxAnalogError > .0001) return;
+  return { ...result, midpoints, buttonDifferences, maxAnalogError };
+}
+
 function evaluation(row, updates, showRounds = false) {
   if (!record(row)) return null;
   const { candidateUpdate, championUpdate, completed, total, reason, promote } = row;
@@ -121,6 +135,8 @@ function evaluation(row, updates, showRounds = false) {
       candidateUpdate > updates || championUpdate > candidateUpdate || completed > total || !total ||
       ![null, true, false].includes(promote) || (promote !== null && completed !== total)) return null;
   const summary = { candidateUpdate, championUpdate, completed, total, promote };
+  const handoff = driverHandoff(row.handoff);
+  if (handoff) summary.handoff = handoff;
   if (Number.isFinite(row.activeSeconds) && row.activeSeconds >= 0) summary.activeSeconds = row.activeSeconds;
   if ((row.phase === "screen" && total === 72) ||
       (row.phase === "confirmation" && total === 144 && completed >= 72)) summary.phase = row.phase;

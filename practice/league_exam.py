@@ -248,6 +248,8 @@ def _summarize(state):
                           "Comparing frozen drivers over complete games."))
     if "activeSeconds" in state:
         result["activeSeconds"] = int(state["activeSeconds"])
+    if "handoff" in state["candidate"]:
+        result["handoff"] = deepcopy(state["candidate"]["handoff"])
     if confirm:
         result["initial"] = screen
     return result, screen, fresh, pairs, jobs

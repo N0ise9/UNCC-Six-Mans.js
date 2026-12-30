@@ -104,6 +104,30 @@ class ReplayTests(unittest.TestCase):
         self.assertTrue(torch.equal(x[:, -9:], data.x[:, -9:]))
         torch.testing.assert_close(data.actions, y, equal_nan=True)
 
+    def test_perturbation_keeps_command_masks_and_midpoint_timing_consistent(self):
+        rows, raw = game(size=1)
+        raw[1, 1, 14:19] = [np.nan, .4, 0., 1., 0.]
+        raw[2, 1, 14:19] = [.7, -.3, 1., 0., 1.]
+        start = imitation.BASE_WIDTH+imitation.V3_WIDTH
+        x = imitation.lesson(rows, "pro", "cpu").x
+        before = x.clone()
+        # Swap seats on each tick, then copy a midpoint's history to a
+        # main tick to exercise commands with different temporal offsets.
+        order = torch.arange(len(x)) ^ 1
+        order[4], order[6] = 7, 5
+        imitation.perturb_history(x, probability=1., order=order)
+        recent = x[:, start:start+12]
+        command = x[:, -17:-9]
+        torch.testing.assert_close(x[:2], before[:2])
+        self.assertFalse(recent[:4].any())
+        torch.testing.assert_close(recent[4, 8:11], torch.tensor([0., 1., 1.]))
+        torch.testing.assert_close(command[4, :5], recent[4, :5])
+        torch.testing.assert_close(command[4, 5:], torch.tensor([0., 1., 0.]))
+        torch.testing.assert_close(recent[4, 5:8], torch.tensor([-1., 1., -1.]))
+        torch.testing.assert_close(command[7, :2], before[6, -17:-15])
+        self.assertFalse(command[4, 0])
+        self.assertEqual(recent[4, 1], .4)
+
     def test_missing_buttons_and_no_press_do_not_score(self):
         driver = DirectLearner("cpu")
         y = torch.ones(8, 8)

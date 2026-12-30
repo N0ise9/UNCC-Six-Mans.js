@@ -25,6 +25,22 @@ function leagueReport() {
     exam, lastExam, examHistory:[lastExam], private:"private" };
 }
 
+test("champion checks expose only verified replay control and kickoff totals", () => {
+  const row = leagueReport(), read = () => competitiveSnapshot(row).metrics.exam.handoff;
+  assert.equal(read(), undefined);
+  const data = row.exam.handoff = { decisions:64, midpoints:30, maxAnalogError:.000004, buttonDifferences:0,
+    private:"private", kickoffs:{ attempts:22, contested:12, direct:[-256,0] } };
+  assert.deepEqual(read(), { decisions:64, midpoints:30, maxAnalogError:.000004, buttonDifferences:0,
+    directSpawns:2, attempts:22, contested:12 });
+  data.kickoffs.direct=[0,0];
+  assert.equal(read(), undefined);
+  data.kickoffs.direct=[];
+  data.maxAnalogError=NaN;
+  assert.equal(read(), undefined);
+  data.decisions=0;
+  assert.deepEqual(read(), { decisions:0, directSpawns:0, attempts:22, contested:12 });
+});
+
 test("autonomous league reports preserve protected and live identities, separate finished results and hide secrets", () => {
   const row = leagueReport(), snapshot = competitiveSnapshot(row);
   const c = competitiveTraining(snapshot, false, true, pid => pid === 24);

@@ -74,17 +74,16 @@ def _physics(rows, reset, direction, layout):
     time = rows[:, 0]
     # Last command only. Unrecorded aerial axes are unknown, not labels.
     actions = _lag(raw[..., 14:21])
-    buttons = actions[..., 2:5]
-    valid = torch.isfinite(buttons) & known[..., None]
+    valid = torch.isfinite(actions[..., :5]) & known[..., None]
     previous = rows.new_zeros((*raw.shape[:2], 8))
-    previous[..., :2] = actions[..., :2].nan_to_num().clamp(-1, 1)*known[..., None]
-    previous[..., 5:] = torch.where(valid, buttons.clamp(0, 1), 0.)
+    previous[..., :2] = torch.where(valid[..., :2], actions[..., :2].clamp(-1, 1), 0.)
+    previous[..., 5:] = torch.where(valid[..., 2:], actions[..., 2:5].clamp(0, 1), 0.)
     # A rising dodge/double-jump flag marks one additional jump press.
     # Require both preceding snapshots to belong to this play.
     pressed = ((actions[..., 5:] > .5) & (_lag(actions[..., 5:]) == 0)).any(-1)
     pressed &= known & _lag(known)
     previous[..., 5].masked_fill_(pressed, 1.)
-    valid[..., 0] |= pressed
+    valid[..., 2] |= pressed
 
     # Same world-space axes as simulation._rotation, including vertical cars.
     quat = raw[..., 6:10]
@@ -146,14 +145,17 @@ class _History:
         gap = field._length(delta)
         self.change = field._stack((ball[:, 4:5]-self.velocity_before[:, 1:2])*d/6000,
                                    (gap-_lag(gap))/1500)*known[..., None]
-        held = (2*previous[..., 5:]-1)*valid
+        # Match neural_features._controls. Unknown buttons have signed value
+        # zero. The three flags indicate known throttle, steering and air axes.
+        held = (2*previous[..., 5:]-1)*valid[..., 2:]
+        air_known = torch.zeros_like(valid[..., :1])
         sign = held[..., 0]
         run = idx[:, None]-_starts((sign != _lag(sign)) | ~known)+1
         jump = sign*(run*2/15).clamp_max(1.)
         offset = age.clamp_max(7)
         then = idx-offset
         diff = cars[..., :6]-cars[then, :, :6]
-        self.recent = torch.cat((previous[..., :5], held, valid, jump[..., None],
+        self.recent = torch.cat((previous[..., :5], held, valid[..., :2], air_known, jump[..., None],
                                  (offset/7.5)[:, None, None].expand(-1, c, -1),
                                  (ball[:, None, :3]-ball[then, None, :3])*scale/3000,
                                  diff[..., :3]*scale/1150, diff[..., 3:]*scale/4600), -1)
