@@ -12,6 +12,8 @@ Run `npm run practice:setup-neural` once to install the neural trainer. The sepa
 
 **Autonomous League** is the Study dashboard home once the league is active. **Learning progress** tracks the large learner between champion checks. **Play on LAN** controls the game, **Brain** shows individual decisions and **Academy** keeps the original 84 lessons and their results.
 
+For the large network, the home tab shows replay coverage, training pace over the last minute, completed self-play games and the replays left before the next candidate. During a champion check, the progress bar includes Nexto games. The win, draw and loss counts cover only the candidate against the champion. **Driving progress** compares the latest complete fixed test with the test 100 training replays earlier. A dash means the comparison is unavailable. Open **All skills** for longer trends or **Training details** for the full tables. **How it’s measured** explains each table.
+
 1. Complete Academy and enable match training. The first league start requires a ready Stage 7 autonomous driver in `match/training.pt`. Keep `academy/enabled` and `match/enabled` in the practice data folder.
 2. Build the current CUDA simulator with `npm run practice:setup-gpu`. The league needs at least 5 GiB of free GPU memory at startup. Install the [verified Nexto files](TEACHER-PILOT.md) in `sparring/nexto` under the practice data folder.
 3. Pause the previous trainer and wait for it to save. Choose **Start league training** in **Autonomous League**. [Start Norm Practice.cmd](../Start%20Norm%20Practice.cmd) remembers the selected trainer. Training runs independently of Rocket League and never launches the game.

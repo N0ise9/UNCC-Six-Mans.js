@@ -761,6 +761,55 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueReport .inline{gap:5px 12px}
 #leagueReport .leagueMeta{margin-top:12px}
 #leagueSearch{grid-column:1/-1}
+#leagueOverview{display:grid;gap:20px}
+#leaguePace{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px 0}
+#leaguePace>div{padding-inline:clamp(12px,2vw,40px);border-left:1px solid var(--line)}
+#leaguePace>div:first-child{border:0;padding-left:0}
+#leaguePace dd{font-weight:650;font-size:clamp(22px,2.1vw,34px);letter-spacing:-.03em;margin:2px 0}
+#leaguePace small{display:block}
+#leaguePanels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#leagueReport #leaguePanels article{padding:clamp(15px,1.5vw,30px)}
+#leaguePanels h2{font-size:clamp(18px,1.4vw,22px)}
+#leaguePanels .row{min-height:34px}
+#leagueOpenProgress{font-size:13px;padding:5px 10px;min-height:32px}
+#leagueContest .checkScore{display:flex;gap:5px 18px;flex-wrap:wrap;align-items:baseline;margin-top:12px;font-size:clamp(17px,1.45vw,25px);font-weight:600}
+#leagueContest .checkScore small{margin-left:auto;font-weight:400}
+#leagueContest .checkModes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:16px 0 10px;gap:8px}
+#leagueContest .checkModes div{border-top:1px solid var(--line);padding-top:10px}
+#leagueContest .checkModes b{display:block;font-size:16px;margin-top:2px}
+#leagueContest .label{margin-top:12px}
+#leagueContest .label+.checkScore{margin-top:2px}
+#leagueContest .checkModes span{font-size:12px;font-weight:400;color:var(--muted);margin-right:6px}
+#leagueContest .checkModes span:last-child{margin-right:0}
+#leagueContest .track{margin:5px 0}
+#leagueContest .track i{background:var(--blue)}
+#leagueDrivingRows>div{display:grid;grid-template-columns:minmax(110px,1.4fr) minmax(40px,1.5fr) 80px 98px;align-items:center;gap:12px;text-align:right;padding:10px 0;border-top:1px solid var(--line)}
+#leagueDrivingRows>div:first-child{border:0;padding-bottom:7px;font-size:12px;color:var(--muted)}
+#leagueDrivingRows span:first-child{text-align:left}
+#leagueDrivingRows svg{width:100%;height:24px;display:block}
+#leagueTechnical{margin-top:18px;padding-top:14px}
+#leagueTechnical.legacy{margin:0;padding:0;border:0}
+#leagueTechnical summary{color:var(--blue)}
+#leagueTechnical[open]>summary{margin-bottom:18px}
+#leagueTechnical article summary{font-size:13px;color:var(--muted)}
+@media(max-width:1099px){
+  #leaguePanels{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:800px){
+  #leaguePace{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #leaguePace>div:nth-child(odd){padding-left:0;border:0}
+  #leaguePace>div:nth-child(even){padding-right:0}
+}
+@media(max-width:560px){
+  #leagueDrivingRows>div{grid-template-columns:1fr 64px 70px;gap:4px;font-size:13px}
+  #leagueDrivingRows>div>:nth-child(2){display:none}
+  #leaguePanels .row{gap:6px}
+  #leagueContest .checkModes b{font-size:14px}
+  #leagueContest .checkScore{gap:3px 10px}
+  #leagueContest .checkScore small{margin-left:0}
+  #leaguePace dt{font-size:10px;letter-spacing:.04em}
+  #leaguePace small{font-size:12px}
+}
 #leagueSearch .searchCards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:18px 0}
 #leagueSearch article p{margin:6px 0}
 #leagueSearch :is(td,th){white-space:nowrap;padding-inline:7px}
@@ -1505,12 +1554,23 @@ header>.right{max-width:490px}
       </section>
       <div id="leagueReport" hidden>
         <section class="block" id="leagueSearch" hidden>
+          <div id="leagueOverview" hidden>
+            <dl id="leaguePace"></dl>
+            <div id="leaguePanels">
+              <article id="leagueContest"></article>
+              <article id="leagueDrivingSignals">
+                <div class="row"><h2>Driving progress</h2><button type="button" id="leagueOpenProgress">All skills →</button></div>
+                <div id="leagueDrivingRows"></div>
+              </article>
+            </div>
+          </div>
+          <details id="leagueTechnical">
+          <summary>Training details</summary>
           <div class="row">
             <h2 id="leagueSearchTitle">Neural network comparison</h2>
             <div class="inline"><b id="leagueSearchRound" class="blue"></b><span class="tag" id="leagueSearchDevice"></span></div>
           </div>
           <dl class="metrics" id="leagueSearchMetrics"></dl>
-          <p id="leagueLargeModel" hidden></p>
           <div class="row" id="leagueSearchProgress"></div>
           <div class="track" id="leagueSearchBar" aria-hidden="true"><i></i></div>
           <p id="leagueSearchMessage"></p>
@@ -1519,58 +1579,66 @@ header>.right{max-width:490px}
           <div class="searchCards">
             <article>
               <h3 id="leagueDesignTrainingTitle">Practice by design</h3>
-              <p>Time includes optimization and simulation practice. Latency measures the 95th percentile of decision time for one car on the CPU.</p>
               <div class="leagueTable" id="leagueSearchDetails" tabindex="0" role="region" aria-labelledby="leagueDesignTrainingTitle"></div>
-              <p>Replay examples cover individual players. The decision count measures active cars in the simulator.</p>
               <div id="leagueLargeSimulation" hidden>
                 <h3>GPU self-play</h3>
-                <p id="leagueLargeSchedule"></p>
                 <div class="leagueTable" id="leagueLargeBatches" tabindex="0" role="region" aria-label="Self-play batches by mode and starting point"></div>
                 <p id="leagueLargeOutcomes"></p>
-                <p id="leagueLargeUpdates"></p>
               </div>
+              <details><summary>How it’s measured</summary>
+                <p id="leagueLargeModel" hidden></p>
+                <p id="leagueLargeSchedule" hidden></p>
+                <p id="leagueLargeUpdates" hidden></p>
+                <p>Time includes simulation and optimization. Latency is the 95th percentile for one car on the CPU. Examples count individual players. Decisions count active cars.</p>
+              </details>
             </article>
             <article>
               <h3 id="leagueDesignControlTitle">Control accuracy on held-out replays</h3>
-              <p>Results cover the latest 32 test replays per network, or all available so far. Lower error is better for the five axes. Higher F1 is better for jump, boost and powerslide.</p>
               <div id="leagueDesignControls" class="leagueTable" tabindex="0" role="region" aria-labelledby="leagueDesignControlTitle"></div>
               <div id="leagueControlChanges" hidden>
-                <h3>Does Norm change inputs on time?</h3>
-                <p id="leagueControlScope"></p>
+                <h3>Input timing</h3>
                 <div class="leagueTable" id="leagueControlEvents" role="region" tabindex="0" aria-label="Timing of new inputs on held-out games"></div>
-                <p id="leagueControlErrors"></p>
               </div>
-              <p>Strong pitch shows how often Norm and the estimated replay input each exceed 90% nose up or down on the same samples. A dash means the measurement is unavailable.</p>
-              <p id="leagueAirEstimate" hidden></p>
+              <details id="leagueControlGuide"><summary>How it’s measured</summary>
+                <p>Up to 32 recent test replays per network. Lower axis error and higher button F1 are better. Strong pitch compares how often Norm and the replay exceed 90% nose up or down.</p>
+                <p id="leagueControlScope" hidden></p>
+                <p id="leagueControlErrors" hidden></p>
+                <p id="leagueAirEstimate" hidden></p>
+              </details>
             </article>
             <article id="leaguePlanning" class="planning" hidden>
-              <h3>Practice mix since the planning update</h3>
-              <p>Targets count blocks in a 20-block cycle. Blocks take different amounts of time.</p>
+              <h3>Practice mix</h3>
               <div class="leagueTable" id="leaguePlanMix" tabindex="0" role="region" aria-label="Practice block targets and completed work"></div>
               <p id="leaguePlanFocus"></p>
-              <h3>What happened in simulation?</h3>
-              <p id="leaguePlanChoices"></p>
+              <h3>Simulated aerial carries</h3>
               <div class="leagueTable" id="leaguePlanMechanics" tabindex="0" role="region" aria-label="Mechanical opportunities and outcomes"></div>
-              <p>An aerial attempt needs a jump and a climb toward the ball. Pressure means an opponent within 1,100 units of the ball on approach. Completion needs two touches and four consecutive readings of controlled upfield flight. Retention needs four more readings of control.</p>
+              <details><summary>How it’s measured</summary>
+                <p id="leaguePlanChoices"></p>
+                <p>Targets count blocks in a 20-block cycle. Block durations vary.</p>
+                <p>Aerial attempts require jumping and climbing toward the ball. Pressure means an opponent within 1,100 units on approach. Completion requires two touches and four readings of controlled upfield flight. Retention requires four more readings of control.</p>
+              </details>
             </article>
             <article id="leaguePlanningTest" class="planning" hidden>
-              <h3>Can Norm predict a new press?</h3>
-              <p id="leaguePlanScope"></p>
+              <h3>Button predictions</h3>
               <div class="leagueTable" id="leaguePlanTiming" tabindex="0" role="region" aria-label="New presses after a released button"></div>
-              <p>On time shows how many player starts Norm matched exactly. Precision is the share of Norm’s predicted starts that were correct. Late presses may copy a held input. False starts count presses while the player kept the button released.</p>
-              <h3>How far ahead can Norm anticipate a jump or boost?</h3>
-              <p>Lower Brier error is better. The baseline always predicts the observed start rate for that time window. A negative reduction means Norm did worse.</p>
+              <h3>Jump and boost forecasts</h3>
               <div class="leagueTable" id="leaguePlanForecast" tabindex="0" role="region" aria-label="Forecast errors by time ahead"></div>
+              <details><summary>How it’s measured</summary>
+                <p id="leaguePlanScope"></p>
+                <p>On time counts exact matches. Precision shows the share of predictions that were correct. A false start means the player kept the button released.</p>
+                <p>Lower Brier error is better. The baseline predicts the observed start rate in each time window. A negative reduction means Norm did worse.</p>
+              </details>
             </article>
             <article>
               <h3 id="leagueDesignTitle">Match performance</h3>
-              <p>Wins, draws and losses in full games. A win earns one point and a draw earns half. Goals show scored and conceded.</p>
               <div id="leagueDesignMatches" class="leagueTable" tabindex="0" role="region" aria-labelledby="leagueDesignTitle"></div>
-              <p id="leagueDesignScope"></p>
+              <details><summary>How it’s measured</summary>
+                <p>A win earns one point and a draw earns half. Goals show scored and conceded.</p>
+                <p id="leagueDesignScope"></p>
+              </details>
             </article>
             <article>
               <h3 id="leagueDesignDrillTitle">Fixed driving tests</h3>
-              <p>Each design faces the same shots, recoveries after a miss and approaches from both sides.</p>
               <div id="leagueDesignDrills" class="leagueTable" tabindex="0" role="region" aria-labelledby="leagueDesignDrillTitle"></div>
             </article>
           </div>
@@ -1578,6 +1646,7 @@ header>.right{max-width:490px}
             <p id="leagueSearchNote"></p>
             <button id="leagueSearchArchive" type="button" aria-expanded="false" aria-controls="leagueTraining leagueBenchmarks leagueExams">Show saved league report</button>
           </div>
+          </details>
         </section>
         <section class="block" id="leagueTraining">
           <div class="row"><h2 id="leagueTrainingTitle">Full matches on the GPU</h2><span id="leagueDevice" class="tag"></span></div>
@@ -6629,6 +6698,12 @@ header>.right{max-width:490px}
       preference(){if(!automatic())queued=null;if(open){status();schedulePoll();}}
     };
   })();
+  const drivingTests=[
+    ['approaches','Ball approaches','Reach a stationary ball within four seconds from either side.',120],
+    ['recovery','Recoveries','Turn back and reach the ball after overshooting it at speed.',18],
+    ['positioning','Shot coverage','Get between the ball and goal in time to cover the shot lane.',24],
+    ['defense','Saves','Touch the shot, prevent a goal and leave no immediate threat.',24]
+  ];
   const showProgress=(()=>{
     const skill=$('progressSkill'),range=$('progressRange'),plot=$('progressPlot');
     const definitions=[],groups=new Map(),nodes=new Map();
@@ -6648,10 +6723,7 @@ header>.right{max-width:490px}
       $('progressRows').append(row);nodes.set(key,row);
       definitions.push({group,key,label,help,total,lower});
     };
-    add('Driving','approaches','Ball approaches','Reach a stationary ball within four seconds from either side.',120);
-    add('Driving','recovery','Recoveries','Turn back and reach the ball after overshooting it at speed.',18);
-    add('Driving','positioning','Shot coverage','Get between the ball and goal in time to cover the shot lane.',24);
-    add('Driving','defense','Saves','Touch the shot, prevent a goal and leave no immediate threat.',24);
+    for(const test of drivingTests)add('Driving',...test);
     for(const [key,name] of Object.entries({steer:'Steering',throttle:'Throttle',pitch:'Pitch',yaw:'Yaw',roll:'Roll'}))
       add('Controls',key,name+' error','Average distance from the recorded '+name.toLowerCase()+' input. Only available control labels count.',0,true);
     add('Controls','changes','Change error','Steering and throttle error when the recorded input changes by more than 0.5.',0,true);
@@ -6857,6 +6929,7 @@ header>.right{max-width:490px}
   $('brainView').onclick=()=>trainingView(false,true);
   $('competitiveView').onclick=()=>trainingView(false,false,true);
   $('progressView').onclick=()=>trainingView(false,false,false,true);
+  $('leagueOpenProgress').onclick=$('progressView').onclick;
 
   let competitiveExpiry;
   const searchStages={practice:'Training designs',assessment:'Testing designs',confirmation:'Confirming results',complete:'Comparison complete'};
@@ -6875,6 +6948,8 @@ header>.right{max-width:490px}
     state.className=c.phase==='error'||c.stopping||stale?'amber':c.running?'mint':'';
     $('competitiveHelp').textContent=c.phase==='error'?'Check the local training log before restarting.':
       stale?'Waiting for a fresh report.':
+      c.running&&c.architecture?.large&&number(c.architecture.learner)?
+        'Learner G'+fmt(c.architecture.learner)+' · LAN champion G'+fmt(c.architecture.champion):
       c.running?c.league?'Pause to save progress. Training and LAN play run independently.':
         'Pause the previous trainer to start the league.':
       busy?'Stop match training on the Match training tab before starting the league.':
@@ -6892,6 +6967,7 @@ header>.right{max-width:490px}
     clearTimeout(competitiveExpiry);
     if(stale){
       $('competitiveView').textContent='Autonomous League';
+      if(c.architecture?.large)overviewPace(c,c.architecture);
       if(!trainingRequest)$('aiTrainingState').textContent='League status out of date';
     }
     if(c.running&&!stale)competitiveExpiry=setTimeout(()=>{
@@ -7637,6 +7713,9 @@ header>.right{max-width:490px}
     attention:'Attention over the ball and cars',motion:'Attention with recent movement',gru:'Attention with learned memory',
     joint:'Coordinated buttons and analog axes',large:'Attention over cars, boost pads and recent motion'};
   const searchArchive=$('leagueSearchArchive');
+  $('leagueTechnical').ontoggle=()=>{
+    if(!$('leagueTechnical').open&&searchArchive.getAttribute('aria-expanded')==='true')searchArchive.click();
+  };
   searchArchive.onclick=()=>{
     searchArchive.setAttribute('aria-expanded',String(searchArchive.getAttribute('aria-expanded')!=='true'));
     showLeague(practiceSnapshot.practice.competitive);
@@ -7697,16 +7776,101 @@ header>.right{max-width:490px}
     $('leagueLargeUpdates').textContent=fmt(stats.decisions)+' simulated decisions · '+fmt(stats.optimized)+
       ' examples used across optimization passes · '+fmt(stats.steps)+' optimizer steps.';
   }
+  function overviewPace(c,s){
+    const pace=list('leaguePace'),left=Math.max(0,s.target-s.waves);
+    const live=c.running&&!c.stopping&&Date.now()-Date.parse(c.updatedAt)<120000;
+    pace.append(
+      desc('Replay library',s.total?pc(s.index,s.total):'Indexing',s.total?fmt(s.index)+' / '+fmt(s.total)+' reviewed':null,'mint'),
+      desc('Training pace',live?num(s.trainingPerMinute,' / min'):'—',fmt(s.trained)+' replays trained'),
+      desc('Simulated games',fmt(s.simStats?.finished),'Completed in self-play'),
+      desc('Next candidate',s.target?(left?fmt(left):'Ready'):'—',s.target&&left?'Training replays left':s.target?'Practice block complete':null,'blue'));
+  }
+  function overviewContest(s){
+    const panel=list('leagueContest'),residual=s.stage==='assessment',active=residual||s.stage==='confirmation';
+    // The champion record still belongs to the previous candidate during the Residual check.
+    const match=residual?s.comparison:s.designs[0].match;
+    const head=el('div',null,'row');
+    head.append(el('h2',residual?'Residual check':active?'Champion check':match?'Last champion check':'Champion check'));
+    if(number(s.candidate)&&(active||match))head.append(el('b','G'+fmt(s.candidate),'blue'));
+    panel.append(head);
+    if(active&&s.planned){
+      const bar=el('div',null,'track'),fill=el('i');
+      fill.style.width=100*s.games/s.planned+'%';
+      bar.append(fill);
+      panel.append(bar,el('small',fmt(s.games)+' / '+fmt(s.planned)+' games'+(residual?'':' including Nexto')));
+    }
+    if(match?.games){
+      const score=el('div',null,'checkScore'),modes=el('div',null,'checkModes');
+      if(active&&!residual)panel.append(el('div','Against the champion','label'));
+      score.append(el('span',fmt(match.wins)+(match.wins===1?' win':' wins'),'mint'),
+        el('span',fmt(match.draws)+(match.draws===1?' draw':' draws'),'sub'),
+        el('span',fmt(match.losses)+(match.losses===1?' loss':' losses'),'amber'),
+        el('small',fmt(match.goalsFor)+'–'+fmt(match.goalsAgainst)+' goals'));
+      for(const mode of [1,2,3]){
+        const record=match.byMode?.[mode],box=el('div');
+        box.append(el('small',format(mode)));
+        const line=el('b',record?.games?'':'—');
+        if(record?.games)line.append(fmt(record.wins),el('span','W'),fmt(record.draws),el('span','D'),fmt(record.losses),el('span','L'));
+        box.append(line);modes.append(box);
+      }
+      panel.append(score,modes);
+    }else panel.append(el('p',active?'Waiting for the first result.':'No completed champion check yet.'));
+    if(!active&&s.lastDecision)panel.append(el('p',s.lastDecision,'blue'));
+  }
+  function overviewDriving(s){
+    const grid=list('leagueDrivingRows'),p=s.progress,rows=p?.rows??[];
+    const end=rows.findLastIndex(r=>drivingTests.every(([k])=>number(r.values[k])));
+    if(end<0){
+      grid.append(el('p',p?.drillIssue?'Driving test unavailable.':'Waiting for the first driving test.'));
+      return;
+    }
+    const last=rows[end],prior=rows.find(r=>r.trained===last.trained-p.interval);
+    const head=el('div'),recent=rows.slice(Math.max(0,end-11),end+1);
+    head.append(el('span','G'+fmt(s.learner-s.trained+last.trained)),el('span',recent.length>1?'Last '+fmt(recent.length)+' checks':''),
+      el('span','Passed'),el('span','Δ '+fmt(p.interval)+' replays'));
+    grid.append(head);
+    for(const [key,name,,total] of drivingTests){
+      const line=el('div'),plot=el('span'),n=last.values[key],delta=number(prior?.values[key])?n-prior.values[key]:null;
+      const chart=svg('svg',{viewBox:'0 0 160 24',preserveAspectRatio:'none','aria-hidden':'true'},plot);
+      let path='',previous=null;
+      recent.forEach((r,i)=>{
+        const value=r.values[key];
+        if(!number(value))return;
+        const x=2+156*i/Math.max(1,recent.length-1),y=22-20*value/total;
+        path+=(previous!==null&&r.trained-previous===p.interval?'L':'M')+x+' '+y;
+        previous=r.trained;
+        svg('circle',{cx:x,cy:y,r:1.5,fill:'var(--blue)'},chart);
+      });
+      svg('path',{d:path,fill:'none',stroke:'var(--blue)','stroke-width':1.5,'vector-effect':'non-scaling-stroke'},chart);
+      line.append(el('span',name),plot,el('b',fmt(n)+' / '+fmt(total)),
+        el('b',delta===null?'—':signed(delta),delta>0?'mint':delta<0?'amber':'sub'));
+      grid.append(line);
+    }
+    if(p.drillIssue)grid.append(el('p','Latest driving test unavailable. Showing the last complete test.','amber'));
+  }
   function networkComparison(c){
     const s=c.architecture,designs=s.designs,active=designs.filter(row=>row.active).length;
     const large=!!s.large;
+    const technical=$('leagueTechnical');
+    $('leagueOverview').hidden=!large;
+    if(technical.dataset.kind!==(large?'large':'legacy')){
+      technical.dataset.kind=large?'large':'legacy';
+      technical.classList.toggle('legacy',!large);
+      technical.open=!large;
+      technical.querySelector('summary').hidden=!large;
+    }
+    if(large){
+      overviewPace(c,s);
+      overviewContest(s);
+      overviewDriving(s);
+    }
     const practicing=s.stage==='practice',complete=s.stage==='complete';
     const done=practicing?s.waves:s.games,total=practicing?s.target:s.planned;
     $('leagueSearchTitle').textContent=large?'Large network training':'Neural network comparison';
     $('leagueSearchRound').textContent=large?'Practice update '+fmt(s.learner):
       'Cycle '+fmt(s.cycle)+' · Round '+fmt(s.rung)+' of '+fmt(s.rungs);
     $('leagueSearchDevice').textContent=c.device??'GPU';
-    $('leagueLargeModel').hidden=$('leagueLargeSimulation').hidden=!large;
+    $('leagueLargeModel').hidden=$('leagueLargeSchedule').hidden=$('leagueLargeUpdates').hidden=$('leagueLargeSimulation').hidden=!large;
     $('leagueDesignTrainingTitle').textContent=large?'Replay and simulation practice':'Practice by design';
     if(large)largePractice(s);
     const planning=large&&s.planning,test=large&&designs[0].validation?.planning;
@@ -7738,7 +7902,7 @@ header>.right{max-width:490px}
     const line=(label,match)=>[label,match?.games?leaguePercent(leaguePoints(match)):'—',
       record(match),...[1,2,3].map(mode=>record(match?.byMode[mode])),
       match?.games?fmt(match.goalsFor)+'–'+fmt(match.goalsAgainst):'—'];
-    const results=large?[line('Residual',s.comparison),line('Champion',designs[0].match)]:
+    const results=large?[line('Residual',s.comparison),line('Champion',s.stage==='assessment'?null:designs[0].match)]:
       designs.map(({name,active,match})=>{
         const label=el('span',designNames[name]);
         label.append(el('small',!active?'Out of round':complete?'Finished':'In round',active?'mint':'sub'));
@@ -7757,7 +7921,7 @@ header>.right{max-width:490px}
     $('leagueDesignControls').replaceChildren(leagueGrid('Replay errors and button F1 by design',
       ['Design','Steer','Throttle','Pitch','Yaw','Roll','F1','Samples','Strong pitch'],controls));
     const changes=large&&designs[0].validation?.changes;
-    $('leagueControlChanges').hidden=!changes;
+    $('leagueControlChanges').hidden=$('leagueControlErrors').hidden=$('leagueControlScope').hidden=!changes;
     if(changes){
       $('leagueControlScope').textContent='Across '+fmt(changes.games)+' held-out games, how often did Norm match a press or release on the exact recorded frame? Holding an unchanged input earns no credit here.';
       $('leagueControlEvents').replaceChildren(leagueGrid('Button timing',
@@ -9546,7 +9710,7 @@ header>.right{max-width:490px}
       switchView();
       showPractice();
       $('report').hidden=false;
-      for(const id of open)if(id!=='matchTeams'&&$(id))$(id).open=true;
+      for(const id of open)if(id!=='matchTeams'&&id!=='leagueTechnical'&&$(id))$(id).open=true;
       return;
     }
     const x=scrollX,y=scrollY;
@@ -9571,7 +9735,7 @@ header>.right{max-width:490px}
     switchView();
     render();
     $('report').hidden=false;
-    for(const id of open)if($(id))$(id).open=true;
+    for(const id of open)if(id!=='leagueTechnical'&&$(id))$(id).open=true;
     if(y||x)scrollTo(x,y);
   }
   function issueText(n){
@@ -9615,7 +9779,7 @@ header>.right{max-width:490px}
       try{showPractice(ai,previous);}
       catch(error){aiMode=filter;showPractice();throw error;}
       finally{
-        for(const id of open)if(id!=='matchTeams'&&$(id))$(id).open=true;
+        for(const id of open)if(id!=='matchTeams'&&id!=='leagueTechnical'&&$(id))$(id).open=true;
         if(focus&&!focus.isConnected){
           const target=summary?$(summary)?.querySelector('summary'):[...$('aiModes').children].find(b=>b.value===modeButton);
           target?.focus({preventScroll:true});

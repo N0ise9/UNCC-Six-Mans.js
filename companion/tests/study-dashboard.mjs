@@ -446,6 +446,45 @@ async function verify(firstVisit, skills) {
   const auto = byId("autoRefresh");
   const visible = (id) => byId(id).getClientRects().length > 0;
   const scores = () => ["motionScores", "tacticScores"].every((id) => byId(id).querySelector(".meter"));
+  async function leagueOverview() {
+    const technical = byId("leagueTechnical");
+    check(visible("leagueOverview") && visible("leagueTechnical") && visible("competitiveStop"),
+      "Large training should land on the overview with training controls");
+    check(!technical.open,"Technical details did not collapse after the legacy report");
+    // Chrome can return layout boxes for content inside a closed details element.
+    check(!byId("leagueDesignControls").checkVisibility() && !byId("leagueLargeSimulation").checkVisibility(),
+      "Large training leaked details into the compact overview");
+    const pace = byId("leaguePace").textContent, contest = byId("leagueContest").textContent;
+    check(["Replay library","Training pace","Next candidate","48"].every(label => pace.includes(label)) &&
+      byId("leagueDrivingRows").textContent.includes("Waiting") &&
+      ["Residual check","G688","3 wins","6 / 12 games"].every(label => contest.includes(label)),
+      "Overview mixed the training pace, frozen candidate or opponent");
+    function cards() {
+      layout();
+      const boxes = ["leaguePace","leagueContest","leagueDrivingSignals"].map(id => byId(id).getBoundingClientRect());
+      const [stats,left,right] = boxes;
+      check(boxes.every(b => b.width>0 && b.left>=0 && b.right<=innerWidth+1) && stats.bottom<=left.top &&
+        (innerWidth>=1100 ? left.right<right.left && Math.abs(left.top-right.top)<1 : left.bottom<right.top),
+        "Incorrect league overview layout at "+innerWidth);
+    }
+    cards();
+    if (window.parent !== window) {
+      for (const width of [2560,1440,1024,760,360]) {
+        window.parent.postMessage({width},"*");
+        await until(() => innerWidth===width, "Unable to resize the league overview");
+        cards();
+      }
+    }
+    technical.querySelector("summary").click();
+    check(technical.open && visible("leagueDesignControls") && visible("leagueLargeSimulation"),
+      "Could not expand the technical training report");
+    const guide = byId("leagueControlGuide");
+    check(!guide.open && !byId("leagueAirEstimate").checkVisibility(), "Method notes should start folded");
+    guide.querySelector("summary").click();
+    check(visible("leagueAirEstimate") && byId("leagueAirEstimate").innerText.includes("2,035 known inputs"),
+      "Opening the method notes did not reveal air input quality");
+    guide.querySelector("summary").click();
+  }
   async function learningProgress(architecture) {
     const view = byId("progressView"), skill = byId("progressSkill"), range = byId("progressRange");
     const panel = byId("progressPanel"), trend = () => byId("progressTrend").textContent;
@@ -522,8 +561,13 @@ async function verify(firstVisit, skills) {
       }
     }
     byId("competitiveView").click();
-    check(visible("leagueSearch") && !visible("progressPanel"), "Learning progress leaked into the live report");
-    view.click();
+    check(visible("leagueOverview") && !visible("progressPanel") && visible("leagueOpenProgress") &&
+      !byId("leagueTechnical").open, "Navigation lost the compact league overview");
+    check(["Driving progress","Ball approaches","Saves","G501,100","86 / 120","11 / 24"].every(label =>
+      byId("leagueDrivingSignals").innerText.includes(label)) &&
+      byId("leagueDrivingRows").querySelectorAll("svg").length===4, "Missing driving benchmarks on the overview");
+    layout();
+    byId("leagueOpenProgress").click();
     check(skill.value==="steer" && range.value==="1000" && visible("progressData"), "Tab switch lost the comparison");
     check(!auto.checked, "Learning progress changed the refresh preference");
     auto.click();
@@ -2168,6 +2212,7 @@ async function verify(firstVisit, skills) {
       byId("refresh").click();
       await until(()=>visible("leagueSearch")&&!visible("leagueTraining"),"Network comparison missing");
       check(!visible("leagueExams")&&!visible("leagueBenchmarks")&&!visible("progressView")&&
+        !visible("leagueOverview")&&byId("leagueTechnical").open&&visible("leagueDesignControls")&&
         byId("competitiveState").textContent==="Training designs"&&
         byId("leagueSearchMetrics").textContent.includes("5 / 6")&&
         byId("leagueSearchMetrics").textContent.includes("LAN champion293")&&
@@ -2219,6 +2264,7 @@ async function verify(firstVisit, skills) {
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>byId("competitiveState").textContent==="Testing against Residual","Missing large network");
+      await leagueOverview();
       check(byId("leagueSearchTitle").textContent==="Large network training"&&
         byId("leagueSearchRound").textContent.includes("736")&&
         byId("leagueSearchMetrics").textContent.includes("4,734,838")&&
@@ -2247,7 +2293,7 @@ async function verify(firstVisit, skills) {
       byId("refresh").click();
       await until(()=>visible("leaguePlanningTest"),"Missing held-out planning tests");
       const cells=(id,row)=>[...byId(id).querySelectorAll("tbody tr")[row].cells].map(cell=>cell.textContent).join("|");
-      check(visible("leaguePlanning")&&!byId("leagueLargeSchedule").textContent.includes("Every fourth")&&
+      check(byId("leagueTechnical").open&&visible("leaguePlanning")&&!byId("leagueLargeSchedule").textContent.includes("Every fourth")&&
         byId("leaguePlanMix").textContent.includes("21 replays")&&byId("leaguePlanMix").textContent.includes("7 / 20")&&
         byId("leaguePlanChoices").textContent.includes("21 of 48")&&
         cells("leaguePlanMechanics",2).endsWith("|2 / 3|66.7%")&&cells("leaguePlanMechanics",3).endsWith("|3 / 4|75%")&&
@@ -2257,6 +2303,23 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Planning confused attempts, held-out timing, simulation outcomes or opponent results");
       layout();
+      byId("leagueTechnical").querySelector("summary").click();
+      check(!byId("leaguePlanning").checkVisibility()&&visible("leagueOverview"), "Closing details hid the overview");
+      const contest = byId("leagueContest");
+      Object.assign(architecture,{ stage:"confirmation",games:15,planned:72 });
+      architecture.designs[0].match={games:6,wins:2,draws:2,losses:2,goalsFor:12,goalsAgainst:10,
+        byMode:{1:{...record,wins:0,losses:0,draws:2,goalsAgainst:4},2:record,3:record}};
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(() => contest.innerText.includes("Champion check"), "Missing overview confirmation");
+      check(contest.innerText.includes("2 wins") && contest.innerText.includes("15 / 72 games") &&
+        !byId("leagueTechnical").open, "Confirmation confused match record with total progress or expanded details");
+      Object.assign(architecture,{stage:"practice",games:0,planned:0,parallel:false,lastDecision:"Champion retained."});
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(() => contest.innerText.includes("Last champion check"), "Previous match result still marked live");
+      check(contest.innerText.includes("2 wins") && !contest.innerText.includes("15 / 72 games"),
+        "Finished champion check lost the last result or kept the active progress bar");
       await learningProgress(architecture);
       delete window.competitiveLesson.architecture;
     }
