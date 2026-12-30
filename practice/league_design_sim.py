@@ -254,15 +254,36 @@ class _Rollout:
             self._second()
         self.graphs = first, second
 
-    def sampler(self, students, history):
-        # Arena graphs may contain spare fields. Never draw random commands
-        # for those fields, or capture a different graph for every tail size.
-        if (not self.graphs or len(students) != 1 or len(history) != self.f.n*self.f.c
+    def sampler(self, students, history, tails=None):
+        if (not self.graphs or len(students) != 1 or not 0 < len(history) <= self.f.n*self.f.c
                 or not history.is_cuda or self.action_graph is False):
             return None
         student, = students.values()
         if student.model.name != "large" or not student.capture:
             return None
+        # Partially occupied fields still have 192 policy calls per handover.
+        # Key by real seats only. Spare fields must consume no random draws.
+        seats = len(history)
+        if seats < self.f.n*self.f.c:
+            if tails is None:
+                return None
+            graph = tails.pop(seats, None)
+            if graph is not None and graph.compatible(student, history):
+                tails[seats] = graph
+                return graph
+            if torch.cuda.mem_get_info(history.device)[0] < 3*2**30:
+                return None
+            # One small LRU across all modes. Preserve the full-size graph in
+            # each arena even when the next replay has a different seat count.
+            if len(tails) >= 3:
+                tails.pop(next(iter(tails)))
+            try:
+                graph = _ActionGraph(student, self.x.flatten(0, 1)[:seats], history)
+            except (RuntimeError, NotImplementedError, MemoryError) as exc:
+                warnings.warn(f"Using eager handover controls for {seats} seats: {exc}")
+                return None
+            tails[seats] = graph
+            return graph
         if self.action_graph is not None and not self.action_graph.compatible(student, history):
             self.action_graph = None
         if self.action_graph is None:
@@ -311,10 +332,12 @@ class _Rollout:
 class Practice:
     def __init__(self, *, graphs=True):
         self.pool = {}
+        self.tails = {}
         self.graphs = graphs
         self.stream = None
 
     def close(self):
+        self.tails.clear()
         for batch in self.pool.values():
             batch.close()
         self.pool.clear()
@@ -322,6 +345,8 @@ class Practice:
     def _batch(self, size, n, group_count, seed):
         # Keep at most one fixed-capacity batch per mode during a round.
         allow = self.graphs and n <= 64*group_count and torch.cuda.mem_get_info()[0] >= 3*2**30
+        if not allow:
+            self.tails.clear()
         capacity = 64*group_count if allow else n
         old = self.pool.get(size)
         if old is not None:
@@ -367,7 +392,7 @@ class Practice:
         batch.load(state.repeat(len(groups), 1), clock.repeat(len(groups), 1), seed)
         shape, = {getattr(s.model, "history_shape", (6, 32)) for s in students.values()}
         history = state.new_zeros((n*size*2, *shape))
-        sampler = batch.sampler(students, history)
+        sampler = batch.sampler(students, history, self.tails)
 
         def act(x):
             if sampler is not None:

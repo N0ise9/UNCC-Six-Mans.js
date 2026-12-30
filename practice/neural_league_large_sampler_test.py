@@ -35,6 +35,32 @@ class SamplerTest(TestCase):
         self.assertTrue(a[0].eq(1.).all() and a[1].eq(2.).all() and a[2].eq(1.).all())
         self.assertTrue(b[0].eq(3.).all() and b[1].eq(4.).all() and b[2].eq(3.).all())
 
+    def test_partial_seat_graphs_are_bounded_and_require_free_memory(self):
+        batch = sim._Rollout.__new__(sim._Rollout)
+        batch.f = SimpleNamespace(n=64, c=2)
+        batch.graphs, batch.action_graph = True, None
+        batch.x = torch.zeros(64, 2, 7)
+        students = {"large": SimpleNamespace(model=SimpleNamespace(name="large"), capture=True)}
+        history = MagicMock(is_cuda=True, device="cuda")
+        tails = {}
+        def graph(n):
+            history.__len__.return_value = n
+            return batch.sampler(students, history, tails)
+        with patch.object(torch.cuda, "mem_get_info", return_value=(6*2**30, 16*2**30)) as memory, \
+                patch.object(sim, "_ActionGraph", side_effect=lambda *args: Mock()) as capture:
+            first = graph(8)
+            self.assertEqual(capture.call_args.args[1].shape, (8, 7))
+            graph(16)
+            graph(24)
+            self.assertIs(graph(8), first)
+            graph(32)
+            self.assertEqual(list(tails), [24, 8, 32])
+            memory.return_value = (2*2**30, 16*2**30)
+            self.assertIsNone(graph(64))
+            self.assertIsNone(graph(130))
+            self.assertEqual(capture.call_count, 4)
+            self.assertIsNone(batch.action_graph)
+
     def test_low_memory_and_capture_failure_leave_eager_path(self):
         batch = sim._Rollout.__new__(sim._Rollout)
         batch.f = SimpleNamespace(n=64, c=2)
@@ -94,9 +120,18 @@ class HandoverTest(TestCase):
         first = compare(1, 64)
         self.assertTrue(first)
         self.assertIs(compare(1, 11), first)
+        partial = fast.tails[22]
+        self.assertEqual(partial.x.shape[0], 22)
         student.model.actor.bias.add_(.05)
+        compare(1, 11)
+        self.assertIs(fast.tails[22], partial)
         self.assertIs(compare(1, 64), first)
         student.model.actor.bias = torch.nn.Parameter(student.model.actor.bias.clone()+.02)
+        compare(1, 11)
+        self.assertIsNot(fast.tails[22], partial)
         self.assertIsNot(compare(1, 64), first)
         for size in (2, 3):
             self.assertTrue(compare(size, 64))
+            compare(size, 48)
+        fast.close()
+        self.assertFalse(fast.tails)
