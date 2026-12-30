@@ -31,10 +31,12 @@ class Reference(nn.Module):
 
 class LargeStudent(Student):
     batch_size = 2048
-    transition_bonus = 1.
 
     def __init__(self, device, saved=None):
         super().__init__("large", device)
+        # Jump, boost, powerslide. Keep these on device outside CUDA capture.
+        self.start_weight = self.bias.new_tensor([2., 4., 3.])
+        self.stop_weight = self.bias.new_tensor([2., 3., 2.])
         self.replay_scale = 1.
         self.validation = LargeAccuracy(saved["metrics"] if saved else ())
         self.ppo_graph = None
@@ -91,6 +93,19 @@ class LargeStudent(Student):
         warm = min(1., .1+.9*examples/1_000_000)
         return self.replay_scale*warm*max(.000006, .00012*(8_000_000/max(examples, 8_000_000))**.7)
 
+    def button_weights(self, x, previous, target):
+        """Emphasize real transitions only when the presented prior agrees.
+
+        The input augmentation can substitute another seat's command. A
+        recorded press paired with a substituted held button still teaches
+        the ordinary control target, but cannot teach the onset. At a
+        midpoint the immediate command supersedes the main tick's copy.
+        """
+        aligned = x[:, -12:-9] == previous
+        start = aligned & (previous == 0.) & (target == 1.)
+        stop = aligned & (previous == 1.) & (target == 0.)
+        return torch.where(start, self.start_weight, torch.where(stop, self.stop_weight, 1.))
+
     def objective(self, data, teacher, guide, *, rehearsal=False):
         x, h, y, z, labels = data
         raw, hidden, intent = self.model(x, h, planning=True)
@@ -108,10 +123,7 @@ class LargeStudent(Student):
             import league_intent
             targets, previous = labels[:, boundary:].split((league_intent.WIDTH, 3), 1)
             planning = league_intent.objective(intent, targets)
-            # Teach both starting and stopping. Measure events from aligned
-            # labels before augmentation, never from a perturbed observation.
-            change = (previous.isfinite() & y[:, 5:].isfinite() & (previous != y[:, 5:]))
-            buttons_loss = (terms[:, 5:]*(1.+self.transition_bonus*change)).sum(1)
+            buttons_loss = (terms[:, 5:]*self.button_weights(x, previous, y[:, 5:])).sum(1)
         else:
             buttons_loss = terms[:, 5:].sum(1)
         controls = terms[:, :2].sum(1)+.4*stick+.65*buttons_loss

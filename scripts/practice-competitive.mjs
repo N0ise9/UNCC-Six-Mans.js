@@ -446,8 +446,23 @@ function planningValidation(row) {
     if (!record(b) || ![b.presses, b.matched, b.predicted, b.late].every(count) ||
         b.matched > b.predicted || b.matched + b.late > b.presses) return;
     timing[key] = { presses:b.presses, matched:b.matched, predicted:b.predicted, late:b.late };
+    const r = b.retry;
+    if (record(r) && [r.trials,r.withPlayer,r.withNorm].every(count) && r.trials > 0 &&
+        r.trials <= b.presses-b.matched && r.withPlayer <= Math.min(r.trials,b.late) && r.withNorm <= r.trials) {
+      timing[key].retry = { trials:r.trials, withPlayer:r.withPlayer, withNorm:r.withNorm };
+    }
   }
-  return { games:row.games, horizons, timing };
+  const planning = { games:row.games, horizons, timing };
+  const window = {};
+  for (const key of Object.keys(timing)) {
+    const w = row.window?.[key], b = timing[key];
+    if (!record(w) || ![w.presses,w.exact,w.early,w.after].every(count) ||
+        w.presses > b.presses || w.exact > b.matched || w.early+w.after+w.exact > w.presses ||
+        w.after > (b.retry?.withNorm ?? 0)) continue;
+    window[key] = { presses:w.presses, exact:w.exact, early:w.early, after:w.after };
+  }
+  if (Object.keys(window).length) planning.window = window;
+  return planning;
 }
 
 function planningPractice(row) {

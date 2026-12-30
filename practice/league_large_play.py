@@ -24,6 +24,23 @@ HANDOVER = 4
 GROUP = 3
 
 
+def branch_sources(info, device):
+    """Couple corresponding cars during exploration and then during follow-up."""
+    cars = info.mode*2
+    if not info.actors or any(not 0 <= seat < cars for seat in info.actors):
+        raise ValueError("Expected one focal car per replay group")
+    # Order is origin, copy, seat. Corresponding cars in other origins
+    # remain independent. Only the selected driver draws fresh alternatives.
+    explore, follow = [], []
+    for group, actor in enumerate(info.actors):
+        base = group*branches.COPIES*cars
+        for copy in range(branches.COPIES):
+            for seat in range(cars):
+                explore.append(base+seat+(copy*cars if seat == actor else 0))
+                follow.append(base+seat)
+    return torch.tensor([explore, follow], device=device, dtype=torch.long)
+
+
 def block(replays, pending):
     """Each 21 replays yield seven full batches and up to six practice sets."""
     # Start special practice on the first allocation of a new group. Use
@@ -244,8 +261,10 @@ class LeaguePractice:
                 field = scene%len(initial[0])
                 car = info.actors[field//branches.COPIES] if info else (scene//HANDOVER)%2*mode
                 trace = DesignTrace(viewer, "large", field, car//mode, mode, car=car)
-            prior = handover.seats() if handover is not None else None
-            rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS, trace, prior=prior)
+            prior, previous = handover.seats() if handover is not None else (None, None)
+            sources = branch_sources(info, student.bias.device) if info is not None else None
+            rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS, trace,
+                                             prior=prior, sources=sources, previous=previous)
             if trace:
                 trace.publish(student, rows)
             bootstrap = ends["large"][1]
@@ -266,7 +285,7 @@ class Handover:
         self.prepared = branches.prepare(frames, seed, device, targeted=kind == "targeted", focus=focus)
         self.context = {}
 
-    def collect(self, history, start):
+    def collect(self, history, x, start):
         if self.prepared is None:
             return
         _, info = self.prepared
@@ -275,11 +294,15 @@ class Handover:
         for i in info.origins:
             index = i*width-start
             if 0 <= index < len(history):
-                self.context[i] = history[index:index+width].clone()
+                # The pre-action observation already resolves which earlier
+                # command this seat can see, including refinement packets.
+                seat = slice(index, index+width)
+                self.context[i] = history[seat].clone(), x[seat, -17:-9].clone()
 
     def seats(self):
         _, info = self.prepared
-        # Each alternative gets the same observed past, never the recorded
-        # commands, outcomes, or history of a replay frame after its origin.
-        rows = torch.stack([self.context[i] for i in info.origins])
-        return rows.repeat_interleave(branches.COPIES, dim=0).flatten(0, 1)
+        # Each alternative gets the same pre-action context for every car.
+        histories, commands = zip(*(self.context[i] for i in info.origins), strict=True)
+        prior = torch.stack(histories).repeat_interleave(branches.COPIES, dim=0)
+        previous = torch.stack(commands).repeat_interleave(branches.COPIES, dim=0)
+        return prior.flatten(0, 1), previous

@@ -209,7 +209,7 @@ class LargeTraining(Search):
             self.handover = Handover(frames, 104322+self.s["trained"], student.bias.device,
                                      kind, plan["focus"]) if kind else None
         if self.handover is not None:
-            self.handover.collect(batch.history, count)
+            self.handover.collect(batch.history, batch.x, count)
 
     @torch.no_grad()
     def measure_training(self, student, batch):

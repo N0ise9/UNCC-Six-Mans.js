@@ -10,12 +10,16 @@ import torch.nn.functional as F
 
 import gpu_observations as obs
 from gpu_fields import Fields
+from gpu_match import HZ
 from league_design_lessons import joint_raw
 import league_memory
 from league_precision import device_midpoint
 from league_rewards import Reward
 from league_senses import DeviceSenses
 from match_freedom import _parameters
+
+
+EXPLORE_TICKS = HZ  # One second of alternative decisions, then matched draws.
 
 
 def starts(frames, count, seed, device, *, return_indices=False):
@@ -54,15 +58,30 @@ def starts(frames, count, seed, device, *, return_indices=False):
     return (*initial, pick) if return_indices else initial
 
 
-def distribution(model, bias, x, history, actual=None):
+def distribution(model, bias, x, history, actual=None, *, sources=None):
     """Likelihood of the sampled command, including conditional axes and unclipped noise."""
     raw, hidden = model(x, history)
     _, _, shift = _parameters(raw, torch.tanh)
     logits = shift+bias
-    buttons = (torch.bernoulli(logits.sigmoid()) if actual is None else actual[:, 5:])
+    if actual is not None:
+        buttons = actual[:, 5:]
+    elif sources is None:
+        buttons = torch.bernoulli(logits.sigmoid())
+    else:
+        # Common random numbers couple corresponding seats across copies.
+        # Each seat still thresholds its own probabilities, then conditions
+        # its analog distribution on the buttons it actually selected.
+        uniform = torch.rand_like(logits).index_select(0, sources)
+        buttons = (uniform < logits.sigmoid()).to(logits.dtype)
     raw = joint_raw(model, hidden, raw, buttons)
     mean, scale, _ = _parameters(raw, torch.tanh)
-    axes = mean+torch.randn_like(mean)*scale.exp() if actual is None else actual[:, :5]
+    if actual is None:
+        noise = torch.randn_like(mean)
+        if sources is not None:
+            noise = noise.index_select(0, sources)
+        axes = mean+noise*scale.exp()
+    else:
+        axes = actual[:, :5]
     normal = -.5*((axes-mean)*(-scale).exp()).square()-scale-.5*log(2*pi)
     binary = F.binary_cross_entropy_with_logits(logits, buttons, reduction="none")
     return torch.cat((axes, buttons), -1), normal.sum(-1)-binary.sum(-1), raw[:, -1]
@@ -124,9 +143,10 @@ def learn(student, rollout, bootstrap):
 class _ActionGraph:
     """One exact-size stochastic forward, shared by main and midpoint calls."""
 
-    def __init__(self, student, observation, history):
+    def __init__(self, student, observation, history, coupled=False):
         self.x = torch.zeros_like(observation)
         self.history = torch.zeros_like(history)
+        self.sources = torch.arange(len(history), device=history.device) if coupled else None
         self.model, self.bias = student.model, student.bias
         self.owner = torch.cuda.current_stream(history.device)
         self.storage = self._addresses()
@@ -134,18 +154,19 @@ class _ActionGraph:
         # training generator or the first sampled command of this handover.
         with torch.random.fork_rng(devices=[history.device]):
             for _ in range(3):
-                distribution(self.model, self.bias, self.x, self.history)
+                distribution(self.model, self.bias, self.x, self.history, sources=self.sources)
             self.graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(self.graph, stream=self.owner):
-                self.output = distribution(self.model, self.bias, self.x, self.history)
+                self.output = distribution(self.model, self.bias, self.x, self.history, sources=self.sources)
 
     def _addresses(self):
         return tuple(v.data_ptr() for v in (*self.model.parameters(), *self.model.buffers(), self.bias))
 
-    def compatible(self, student, history):
+    def compatible(self, student, history, coupled=False):
         # Ordinary optimizer updates write in place and are visible to the
         # captured kernels. Replacing the policy or its storage is different.
         return (self.model is student.model and self.bias is student.bias
+                and (self.sources is not None) == coupled
                 and self.owner == torch.cuda.current_stream(history.device)
                 and self.history.shape == history.shape and self.history.dtype == history.dtype
                 and self.storage == self._addresses())
@@ -180,8 +201,12 @@ class _Rollout:
         self.previous, self.controls, self.extra = (f.cars.new_zeros(f.n, f.c, 8) for _ in range(3))
         self.x = self._observe()
 
-    def load(self, state, clock, seed):
+    def load(self, state, clock, seed, previous=None, prior=None):
         f = self.f
+        used = len(state)
+        if previous is not None and (previous.shape != (used, f.c, 8) or previous.dtype != state.dtype
+                                     or previous.device != state.device):
+            raise ValueError("Wrong previous controls for simulation seats")
         # Spare arenas have independent physics and receive zero controls.
         if len(state) < f.n:
             state = torch.cat((state, state[:1].expand(f.n-len(state), -1)))
@@ -193,6 +218,8 @@ class _Rollout:
         self.seeds.copy_(torch.arange(f.n, device=f.device)+seed)
         self.live.fill_(True)
         self.previous.zero_()
+        if previous is not None:
+            self.previous[:used].copy_(previous)
         self.controls.zero_()
         self.extra.zero_()
         self.memory.reset(self.live)
@@ -200,6 +227,18 @@ class _Rollout:
         self.extras.reset(self.live)
         self.score.reset()
         self.x.copy_(self._observe())
+        if previous is not None:
+            # Observation history deliberately has zero age on import. Restore
+            # its command fields only, leaving all physics deltas unobserved.
+            known = previous.ne(0).any(-1)
+            if prior is not None:
+                known |= prior[..., -1].gt(0).any(-1).view_as(known)
+            held = 2*previous[..., 5:]-1.
+            streak = held[..., 0]*(2./HZ)*known
+            self.memory.jump[:used].copy_(streak)
+            start = obs.BASE_WIDTH+obs.V3_WIDTH
+            recent = torch.cat((previous[..., :5], held, torch.ones_like(held), streak[..., None]), -1)
+            self.x[:used, :, start:start+12] = recent*known[..., None]
 
     def _observe(self):
         f = self.f
@@ -254,7 +293,7 @@ class _Rollout:
             self._second()
         self.graphs = first, second
 
-    def sampler(self, students, history, tails=None):
+    def sampler(self, students, history, tails=None, *, coupled=False):
         if (not self.graphs or len(students) != 1 or not 0 < len(history) <= self.f.n*self.f.c
                 or not history.is_cuda or self.action_graph is False):
             return None
@@ -268,7 +307,7 @@ class _Rollout:
             if tails is None:
                 return None
             graph = tails.pop(seats, None)
-            if graph is not None and graph.compatible(student, history):
+            if graph is not None and graph.compatible(student, history, coupled):
                 tails[seats] = graph
                 return graph
             if torch.cuda.mem_get_info(history.device)[0] < 3*2**30:
@@ -278,19 +317,19 @@ class _Rollout:
             if len(tails) >= 3:
                 tails.pop(next(iter(tails)))
             try:
-                graph = _ActionGraph(student, self.x.flatten(0, 1)[:seats], history)
+                graph = _ActionGraph(student, self.x.flatten(0, 1)[:seats], history, coupled)
             except (RuntimeError, NotImplementedError, MemoryError) as exc:
                 warnings.warn(f"Using eager handover controls for {seats} seats: {exc}")
                 return None
             tails[seats] = graph
             return graph
-        if self.action_graph is not None and not self.action_graph.compatible(student, history):
+        if self.action_graph is not None and not self.action_graph.compatible(student, history, coupled):
             self.action_graph = None
         if self.action_graph is None:
             if torch.cuda.mem_get_info(history.device)[0] < 2*2**30:
                 return None
             try:
-                self.action_graph = _ActionGraph(student, self.x.flatten(0, 1), history)
+                self.action_graph = _ActionGraph(student, self.x.flatten(0, 1), history, coupled)
             except (RuntimeError, NotImplementedError, MemoryError) as exc:
                 warnings.warn(f"Using eager handover controls after graph capture failed: {exc}")
                 self.action_graph = False
@@ -371,43 +410,54 @@ class Practice:
         return batch
 
     @torch.no_grad()
-    def play(self, students, size, initial, seed, ticks, trace=None, *, prior=None):
+    def play(self, students, size, initial, seed, ticks, trace=None, *, prior=None, sources=None, previous=None):
         caller = torch.cuda.current_stream()
         if self.stream is None:
             self.stream = torch.cuda.Stream(device=caller.device)
         self.stream.wait_stream(caller)
         with torch.cuda.stream(self.stream):
             try:
-                return self._play(students, size, initial, seed, ticks, trace, prior)
+                return self._play(students, size, initial, seed, ticks, trace, prior, sources, previous)
             finally:
                 # All model updates and the reader run on the caller's stream.
                 self.stream.synchronize()
 
-    def _play(self, students, size, initial, seed, ticks, trace, prior=None):
+    def _play(self, students, size, initial, seed, ticks, trace, prior=None, sources=None, previous=None):
         state, clock = initial
         seats = len(state)*size*2
         groups = {name: slice(i*seats, (i+1)*seats) for i, name in enumerate(students)}
         n = len(state)*len(groups)
-        batch = self._batch(size, n, len(groups), seed)
-        batch.load(state.repeat(len(groups), 1), clock.repeat(len(groups), 1), seed)
         shape, = {getattr(s.model, "history_shape", (6, 32)) for s in students.values()}
         if prior is not None and (prior.shape != (n*size*2, *shape) or prior.dtype != state.dtype
                                   or prior.device != state.device):
             raise ValueError("Wrong replay history for simulation seats")
         history = state.new_zeros((n*size*2, *shape)) if prior is None else prior
-        sampler = batch.sampler(students, history, self.tails)
+        if sources is not None and (len(groups) != 1 or sources.shape != (2, seats)
+                                    or sources.dtype != torch.long or sources.device != state.device):
+            raise ValueError("Wrong replay sampling map for simulation seats")
+        batch = self._batch(size, n, len(groups), seed)
+        batch.load(state.repeat(len(groups), 1), clock.repeat(len(groups), 1), seed, previous, prior)
+        sampler = batch.sampler(students, history, self.tails, coupled=sources is not None)
+        draw_map = None
 
         def act(x):
             if sampler is not None:
                 a, p, v = sampler.sample(x.flatten(0, 1), history)
                 return a.view(n, size*2, 8), p, v
-            output = [distribution(s.model, s.bias, x.flatten(0, 1)[groups[name]], history[groups[name]])
+            output = [distribution(s.model, s.bias, x.flatten(0, 1)[groups[name]], history[groups[name]],
+                                   sources=draw_map)
                       for name, s in students.items()]
             a, p, v = (torch.cat(values) for values in zip(*output, strict=True))
             return a.view(n, size*2, 8), p, v
 
         rollout = []
         for t in range(ticks):
+            if sources is not None and t in (0, EXPLORE_TICKS):
+                # Rebind both main and midpoint calls on each handoff and
+                # at the end of the intervention, even on cached graphs.
+                draw_map = sources[int(t == EXPLORE_TICKS)]
+                if sampler is not None:
+                    sampler.sources.copy_(draw_map)
             row = batch.advance(act, history, n, t, trace)
             rollout.append(row)
             history = league_memory.advance(

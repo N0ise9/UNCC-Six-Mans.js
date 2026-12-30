@@ -1,4 +1,4 @@
-"""Four independent simulated continuations of a real, legal ground approach.
+"""Four paired simulated continuations of a real, legal ground approach.
 
 Only the reset pose and clock enter the simulator. Recorded future behavior
 helps select situations, never supplies actions, critic targets or rewards.
@@ -8,13 +8,14 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
-from league_design_sim import starts
+from league_design_sim import EXPLORE_TICKS, starts
+from gpu_match import HZ
 
 
 COPIES = 4
 GROUPS = 64 // COPIES
 KINDS = ("air", "jump", "boost", "handbrake")
-HZ = 15
+LOOKAHEAD = EXPLORE_TICKS + HZ
 
 
 class Branches(NamedTuple):
@@ -153,21 +154,31 @@ def prepare(frames, seed, device, *, targeted=False, focus=None):
 
 
 def _contrast(rewards, values, valid):
-    """Use actual discounted consequences and three independent peer outcomes."""
-    step = torch.arange(len(rewards), device=rewards.device)
+    """Compare one second of decisions and one second of matched follow-up.
+
+    The peer comparison requires a difference in realized rewards. Only the
+    critic check bootstraps at the horizon, and never across a terminal.
+    The ordinary PPO returns still include the entire continuation.
+    """
+    limit = min(len(rewards), LOOKAHEAD)
+    step = torch.arange(limit, device=rewards.device)
     weight = .996**step[:, None]
-    terms = rewards.masked_fill(~valid, 0.)*weight
+    terms = rewards[:limit].masked_fill(~valid[:limit], 0.)*weight
     returns = terms.flip(0).cumsum(0).flip(0)/weight
     group = returns.view(len(step), -1, COPIES)
-    alive = valid.view_as(group)
+    alive = valid[:limit].view_as(group)
     remaining = alive.sum(-1, keepdim=True)-1
     peer = (group.sum(-1, keepdim=True)-group)/remaining.clamp_min(1)
     relative = (group-peer).masked_fill(~alive | (remaining < 1), 0.).flatten(1)
     # A lucky branch in a bad position must also beat its critic baseline.
     # If the peer and critic disagree, leave the ordinary PPO signal alone.
-    residual = (returns-values).masked_fill(~valid, 0.)
+    residual = returns-values[:limit]
+    if len(values) > limit:
+        future = values[limit].masked_fill(~valid[limit], 0.)
+        residual = residual+future*(.996**limit)/weight
+    residual.masked_fill_(~valid[:limit], 0.)
     magnitude = (.10*torch.minimum(relative.abs(), residual.abs())).clamp_max(.02)
-    change = magnitude*relative.sign()*(relative*residual > 0)
+    change = (magnitude*relative.sign()*(relative*residual > 0))[:EXPLORE_TICKS]
     spread = (group[0].masked_fill(~alive[0], -torch.inf).amax(-1)
               -group[0].masked_fill(~alive[0], torch.inf).amin(-1))
     return change, (spread > 1e-5).sum(), (relative[0] > 1e-5).sum()
@@ -246,7 +257,7 @@ def analyze(rows, info):
     valid = active & (ended.cumsum(0) == ended.long())
     change, diverged, better = _contrast(reward, value, valid)
     adjustment = reward.new_zeros(len(rows), rows[0].earned.numel())
-    adjustment.index_copy_(1, ids, change)
+    adjustment[:len(change)].index_copy_(1, ids, change)
     keys = ("diverged", "better", "opportunities", "attempts", "completed", "retained",
             "pressureAttempts", "pressureCompleted")
     counts = torch.stack((diverged, better, *_air_stats(rows, info, ids, valid))).tolist()

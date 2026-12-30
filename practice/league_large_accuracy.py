@@ -47,10 +47,48 @@ def _events(presses, on, releases, off):
                 releases=int(releases), releaseRecall=_rate(off, releases))
 
 
+def _retry(policy, x, history, bias, on, missed, early, stride):
+    """Re-score the next packet with just the missed press still off.
+
+    This is a one-step sensitivity check. The car, ball and all other inputs
+    still follow the replay. Score both predictions on the same set of
+    verified commands, independently even when two buttons were missed.
+    """
+    recent = imitation.BASE_WIDTH + imitation.V3_WIDTH
+    following = x[stride:]
+    # A jump label may be shifted relative to the replicated button. Only
+    # test an actual prior press. Midpoints retain the main tick's older
+    # signed controls, so only their newer command is relevant.
+    mid = following[:, 193:194] > .5
+    observed = (following[:, -12:-9] == 1.) & (mid | (following[:, recent+5:recent+8] == 1.))
+    eligible = missed & observed
+    indices, buttons = eligible.nonzero(as_tuple=True)
+    with_norm = on.new_zeros(len(BUTTONS), dtype=torch.long)
+    recovered = torch.zeros_like(with_norm)
+    for offset in range(0, len(indices), 2048):
+        rows, keys = indices[offset:offset+2048], buttons[offset:offset+2048]
+        slot = torch.arange(len(rows), device=x.device)
+        retry = following.index_select(0, rows)
+        retry[slot, keys-12] = 0.
+        main = retry[:, 193] <= .5
+        signed = retry[slot, recent+5+keys]
+        retry[slot, recent+5+keys] = torch.where(main, -1., signed)
+        # Extend the previous release in main ticks, or begin a new one.
+        duration = -((-x[rows, recent+11]).relu()+2/15).clamp_max(1.)
+        retry[:, recent+11] = torch.where(main & (keys == 0), duration, retry[:, recent+11])
+        raw, _, _ = policy(retry, history.index_select(0, rows+stride), planning=True)
+        predicted = _parameters(raw, torch.tanh)[2]+bias >= 0.
+        hit = predicted & (keys[:, None] == torch.arange(len(BUTTONS), device=x.device))
+        with_norm += hit.sum(0)
+        recovered += (hit & ~early.index_select(0, rows)).sum(0)
+    return torch.stack((eligible.sum(0), (eligible & on[stride:]).sum(0), with_norm), 1), recovered
+
+
 class LargeAccuracy(Accuracy):
     """Retain the original 21 counters and add paired comparisons to new games."""
     legacy = Accuracy.width + 3 + 4*len(BUTTONS)
-    width = legacy + 3*len(league_intent.HORIZONS) + 4*len(BUTTONS)
+    timed = legacy + 3*len(league_intent.HORIZONS) + 4*len(BUTTONS)
+    width = timed + 7*len(BUTTONS)
 
     def counts(self, data, s, mean, predicted):
         base = super().counts(data, s, mean, predicted)
@@ -97,11 +135,18 @@ class LargeAccuracy(Accuracy):
         y, prior = data.actions[:, 5:], data.previous[:, 5:]
         eligible = (prior == 0.) & y.isfinite()
         start = eligible & (y == 1.)
-        late = ((start & ~on)[:-stride] & (prior[stride:] == 1.)
-                & (y[stride:] == 1.) & on[stride:])
+        missed = (start & ~on)[:-stride] & (prior[stride:] == 1.) & (y[stride:] == 1.)
+        late = missed & on[stride:]
         timing = torch.stack((start.sum(0), (start & on).sum(0),
                               (eligible & on).sum(0), late.sum(0)), 1)
-        return torch.cat((primary, forecast.flatten(), timing.flatten()))
+        # Count each observed start once. A frame before a missed start
+        # qualifies only if the same car was also released before that frame.
+        # A later prediction must survive replacing the player's prior press.
+        early = torch.zeros_like(start)
+        early[stride:] = ((start & ~on)[stride:] & eligible[:-stride] & on[:-stride])
+        retry, recovered = _retry(policy, x, data.history, bias, on, missed, early, stride)
+        adjacent = torch.stack((start.sum(0), (start & on).sum(0), early.sum(0), recovered), 1)
+        return torch.cat((primary, forecast.flatten(), timing.flatten(), retry.flatten(), adjacent.flatten()))
 
     def result(self):
         # Older checkpoints contribute to the same rolling 32-game primary
@@ -116,8 +161,8 @@ class LargeAccuracy(Accuracy):
             result["changes"] = dict(games=len(extra), axes=int(axes), mae=_rate(error, axes),
                                      repeatMae=_rate(repeat, axes), **_events(*events.sum(1)),
                                      buttons={key: _events(*v) for key, v in zip(BUTTONS, events.T)})
-        assessed = [row[self.legacy:] for row in self.rows if len(row) == self.width
-                    and any(row[self.legacy:])]
+        assessed = [row[self.legacy:self.timed] for row in self.rows if len(row) in (self.timed, self.width)
+                    and any(row[self.legacy:self.timed])]
         if assessed:
             totals = np.asarray(assessed, np.float64).sum(0)
             horizons = []
@@ -129,4 +174,15 @@ class LargeAccuracy(Accuracy):
             result["planning"] = dict(games=len(assessed), horizons=horizons,
                 timing={button: dict(zip(("presses", "matched", "predicted", "late"), map(int, row)))
                         for button, row in zip(BUTTONS, totals[-12:].reshape(3, 4))})
+            measured = [row[self.timed:] for row in self.rows if len(row) == self.width]
+            if measured:
+                totals = np.asarray(measured, np.float64).sum(0)
+                retries = totals[:9].reshape(len(BUTTONS), 3)
+                for button, counts in zip(BUTTONS, retries):
+                    if counts[0]:
+                        result["planning"]["timing"][button]["retry"] = dict(
+                            zip(("trials", "withPlayer", "withNorm"), map(int, counts)))
+                result["planning"]["window"] = {
+                    button: dict(zip(("presses", "exact", "early", "after"), map(int, counts)))
+                    for button, counts in zip(BUTTONS, totals[9:].reshape(len(BUTTONS), 4))}
         return result

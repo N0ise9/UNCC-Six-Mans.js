@@ -2407,8 +2407,8 @@ async function verify(firstVisit, skills) {
         focus:"air",unavailable:2,groups:12,diverged:10,observed:9,contrasts:3,better:21,opportunities:8,
         attempts:6,completed:4,retained:3,pressureAttempts:3,pressureCompleted:2};
       const press={presses:10,matched:3,predicted:7,late:5};
-      architecture.designs[0].validation.planning={games:3,timing:{jump:press,boost:press,
-        handbrake:{presses:0,matched:0,predicted:0,late:0}},
+      architecture.designs[0].validation.planning={games:3,timing:{jump:press,boost:{...press,retry:{trials:5,withPlayer:4,withNorm:1}},
+        handbrake:{presses:0,matched:0,predicted:0,late:0}},window:{boost:{presses:8,exact:3,early:2,after:1}},
         horizons:[100,250,500,1000,3000].map(ms=>ms===3000?{ms,count:0,base:null,brier:null}:
           {ms,count:2048,base:.2,brier:ms===100?.1:ms===500?.16:.25})};
       window.fastRevision++;
@@ -2419,7 +2419,10 @@ async function verify(firstVisit, skills) {
         byId("leaguePlanMix").textContent.includes("21 replays")&&byId("leaguePlanMix").textContent.includes("7 / 20")&&
         byId("leaguePlanChoices").textContent.includes("21 of 48")&&
         cells("leaguePlanMechanics",2).endsWith("|2 / 3|66.7%")&&cells("leaguePlanMechanics",3).endsWith("|3 / 4|75%")&&
-        cells("leaguePlanTiming",0)==="Jump|10|3 · 30%|42.9%|5|4"&&cells("leaguePlanTiming",2)==="Powerslide|0|—|—|0|0"&&
+        cells("leaguePlanTiming",0)==="Jump|10|3 · 30%|—|42.9%|4"&&cells("leaguePlanTiming",2)==="Powerslide|0|—|—|—|0"&&
+        cells("leaguePlanTiming",1)==="Boost|10|3 · 30%|6 / 8 · 75%|42.9%|4"&&
+        !byId("leaguePlanTiming").textContent.includes("One frame late")&&
+        cells("leagueRetryScores",0)==="Boost|5|80%|20%"&&byId("leagueRetryScores").querySelectorAll("tbody tr").length===1&&
         cells("leaguePlanForecast",0).endsWith("|50%")&&cells("leaguePlanForecast",1).endsWith("|-25%")&&
         cells("leaguePlanForecast",4)==="3 s|0|—|—|—"&&byId("leagueDesignMatches").textContent.includes("Residual")&&
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),

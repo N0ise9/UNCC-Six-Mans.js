@@ -1682,11 +1682,16 @@ header>.right{max-width:490px}
             <article id="leaguePlanningTest" class="planning" hidden>
               <h3>Button predictions</h3>
               <div class="leagueTable" id="leaguePlanTiming" tabindex="0" role="region" aria-label="New presses after a released button"></div>
+              <div id="leagueRetry" hidden>
+                <h3>After a missed start</h3>
+                <div class="leagueTable" id="leagueRetryScores" tabindex="0" role="region" aria-label="Next-frame button predictions using the player’s or Norm’s previous input"></div>
+              </div>
               <h3>Jump and boost forecasts</h3>
               <div class="leagueTable" id="leaguePlanForecast" tabindex="0" role="region" aria-label="Forecast errors by time ahead"></div>
               <details><summary>How it’s measured</summary>
                 <p id="leaguePlanScope"></p>
-                <p>On time counts exact matches. Precision shows the share of predictions that were correct. A false start means the player kept the button released.</p>
+                <p>Exact timing checks the recorded start. Precision and false starts use this strict timing. The ±1 frame column also accepts a press one frame early or one frame later with Norm’s missed input. It counts each start once and only uses games with this measurement.</p>
+                <p>After a miss, we check the next frame twice if the player kept holding the button. The percentages show how often Norm predicts the button down given the player’s press or his own missed input. Both checks use the same replay physics. Older checks without this comparison are excluded.</p>
                 <p>Lower Brier error is better. The baseline predicts the observed start rate in each time window. A negative reduction means Norm did worse.</p>
               </details>
             </article>
@@ -7868,12 +7873,22 @@ header>.right{max-width:490px}
   function planningValidation(v){
     $('leaguePlanScope').textContent='Latest '+fmt(v.games)+' held-out '+(v.games===1?'game':'games')+
       ' since the update. Each test begins with a released button. A probability of 50% or more counts as a predicted press.';
-    $('leaguePlanTiming').replaceChildren(leagueGrid('Independent action timing',
-      ['Button','Player starts','On time','Precision','One frame late','False starts'],
-      [['jump','Jump'],['boost','Boost'],['handbrake','Powerslide']].map(([key,title])=>{
-        const b=v.timing[key];
+    const buttons=[['jump','Jump'],['boost','Boost'],['handbrake','Powerslide']];
+    $('leaguePlanTiming').replaceChildren(leagueGrid('Replay action timing',
+      ['Button','Player starts','Exact','±1 frame','Precision','False starts'],
+      buttons.map(([key,title])=>{
+        const b=v.timing[key],w=v.window?.[key];
         return [title,fmt(b.presses),b.presses?fmt(b.matched)+' · '+pc(b.matched,b.presses):'—',
-          pc(b.matched,b.predicted),fmt(b.late),fmt(b.predicted-b.matched)];
+          w?.presses?fmt(w.exact+w.early+w.after)+' / '+fmt(w.presses)+' · '+pc(w.exact+w.early+w.after,w.presses):'—',
+          pc(b.matched,b.predicted),fmt(b.predicted-b.matched)];
+      })));
+    const measured=buttons.filter(([key])=>v.timing[key].retry?.trials);
+    $('leagueRetry').hidden=!measured.length;
+    const retries=list('leagueRetryScores');
+    if(measured.length)retries.append(leagueGrid('Button down on the next replay frame',
+      ['Button','Misses tested','After player press','After Norm miss'],measured.map(([key,title])=>{
+        const r=v.timing[key].retry;
+        return [title,fmt(r.trials),pc(r.withPlayer,r.trials),pc(r.withNorm,r.trials)];
       })));
     $('leaguePlanForecast').replaceChildren(leagueGrid('Jump and boost starts from a released button',
       ['Within','Predictions','Norm error','Baseline','Error reduction'],v.horizons.map(h=>[

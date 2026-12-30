@@ -130,6 +130,25 @@ class Approaches(TestCase):
 
 
 class Comparisons(TestCase):
+    def test_matched_follow_up_has_consequences_but_only_the_varied_commands_get_extra_credit(self):
+        info = branches.Branches(1, (0,), (0,), ("boost",), (False,))
+        rows = simulated(info, ticks=96)
+        end = branches.LOOKAHEAD
+        rows[end].earned[0] = 10.
+        change, stats = branches.analyze(rows, info)
+        self.assertFalse(change.any())
+        self.assertEqual(stats["diverged"], 0)
+        rows[end-1].earned[0] = .1
+        change, stats = branches.analyze(rows, info)
+        credits = change.reshape(96, -1)
+        self.assertTrue((credits[:branches.EXPLORE_TICKS, 0] > 0).all())
+        self.assertFalse(credits[branches.EXPLORE_TICKS:].any())
+        self.assertAlmostEqual(float(credits[0, 0]), .01*.996**(end-1))
+        rows[end].value[0] = -2.
+        self.assertFalse(branches.analyze(rows, info)[0].any())
+        rows[end-1].terminal[0] = True
+        torch.testing.assert_close(branches.analyze(rows, info)[0], change)
+
     def test_replay_evidence_cannot_supply_a_reward_or_change_the_advantage(self):
         info = branches.Branches(1, (0,), (45,), ("air",), (True,))
         rows = simulated(info)

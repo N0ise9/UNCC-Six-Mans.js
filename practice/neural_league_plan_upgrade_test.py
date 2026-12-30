@@ -173,6 +173,23 @@ class PlanUpgrade(TestCase):
                                     model.plan.weight)
         self.assertGreater(grad.norm(), 0.)
 
+    def test_only_aligned_press_and_release_labels_get_extra_weight(self):
+        student = LargeStudent("cpu")
+        x = torch.zeros(8, INPUTS)
+        previous = torch.tensor([[i, i, i] for i in (0., 1., 0., 1., 0., 1., 0., 1.)])
+        y = 1.-previous
+        x[:, -12:-9] = previous
+        x[2:4, -12:-9] = y[2:4]  # A contradictory substituted prior.
+        y[4:6] = previous[4:6]   # A release held, then a press held.
+        previous[6] = torch.nan
+        y[7] = torch.nan
+        x[1, 193] = 1.  # Midpoint sees the new command.
+        result = student.button_weights(x, previous, y)
+        torch.testing.assert_close(result[:2], torch.tensor([[2., 4., 3.], [2., 3., 2.]]))
+        self.assertTrue(result[2:].eq(1.).all())
+        x[0, -11] = 1.
+        torch.testing.assert_close(student.button_weights(x, previous, y)[0], torch.tensor([2., 1., 3.]))
+
     def test_timing_and_calibration_respect_player_slot_cut_and_batch_boundary(self):
         class Predictions:
             plan = True
