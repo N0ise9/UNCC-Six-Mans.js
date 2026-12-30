@@ -31,13 +31,45 @@ class Reference(nn.Module):
 
 class LargeStudent(Student):
     batch_size = 2048
+    transition_bonus = 1.
 
     def __init__(self, device, saved=None):
-        super().__init__("large", device, saved)
-        self.validation = LargeAccuracy(self.validation.rows)
+        super().__init__("large", device)
+        self.validation = LargeAccuracy(saved["metrics"] if saved else ())
         self.ppo_graph = None
         if not saved:
             self.ppo.param_groups[0]["lr"] = .000004
+        else:
+            self._restore(saved)
+
+    def _restore(self, saved):
+        weights = saved["model"]
+        upgrade = "plan.weight" not in weights
+        if upgrade:
+            # A legacy network starts with exactly its old policy and critic.
+            # Grow the optimizer groups immediately before the auxiliary head.
+            additions = ("plan.weight", "plan.bias", "feedback.weight")
+            if any(k in weights for k in additions):
+                raise ValueError("Incomplete planning weights")
+            old = len(list(self.model.parameters()))-len(additions)
+            with torch.no_grad():
+                self.model.feedback.weight.zero_()
+            current = self.model.state_dict()
+            weights = dict(weights, **{k: current[k] for k in additions})
+        self.model.load_state_dict(weights)
+        self.aux.load_state_dict(saved["aux"])
+        for key, optimizer in (("optimizer", self.optimizer), ("ppo", self.ppo)):
+            state = saved[key]
+            if upgrade:
+                group, = state["param_groups"]
+                ids = group["params"]
+                if ids != list(range(old+(2 if key == "optimizer" else 0))):
+                    raise ValueError("Invalid legacy optimizer layout")
+                # Existing moment tensors retain their IDs, including the
+                # auxiliary head. New tensors start at their own Adam step 0.
+                new = list(range(len(ids), len(ids)+len(additions)))
+                state = dict(state, param_groups=[dict(group, params=ids[:old]+new+ids[old:])])
+            optimizer.load_state_dict(state)
 
     def build(self, name):
         from league_large import Policy
@@ -53,7 +85,7 @@ class LargeStudent(Student):
 
     def objective(self, data, teacher, guide):
         x, h, y, z, labels = data
-        raw, hidden = self.model(x, h)
+        raw, hidden, intent = self.model(x, h, planning=True)
         buttons = torch.where(y[:, 5:].isfinite(), y[:, 5:],
                               (_parameters(raw, torch.tanh)[2]+self.bias >= 0).float())
         raw = joint_raw(self.model, hidden, raw, buttons)
@@ -62,7 +94,19 @@ class LargeStudent(Student):
         # direction still has to match, and missing axes never earn credit.
         air = y[:, 2:5].nan_to_num().abs().square()
         stick = (terms[:, 2:5]*(1.+1.5*air)).sum(1)
-        controls = terms[:, :2].sum(1)+.4*stick+.65*terms[:, 5:].sum(1)
+        boundary = play.LABELS+play.WIDTH+sequence.WIDTH
+        planning = 0.
+        if labels.shape[1] > boundary:
+            import league_intent
+            targets, previous = labels[:, boundary:].split((league_intent.WIDTH, 3), 1)
+            planning = league_intent.objective(intent, targets)
+            # Teach both starting and stopping. Measure events from aligned
+            # labels before augmentation, never from a perturbed observation.
+            change = (previous.isfinite() & y[:, 5:].isfinite() & (previous != y[:, 5:]))
+            buttons_loss = (terms[:, 5:]*(1.+self.transition_bonus*change)).sum(1)
+        else:
+            buttons_loss = terms[:, 5:].sum(1)
+        controls = terms[:, :2].sum(1)+.4*stick+.65*buttons_loss
         priority = labels[:, play.PRIORITY]
         loss = controls*(.6+.4*priority/priority.mean().clamp_min(.01))
         if teacher is not None:
@@ -72,8 +116,8 @@ class LargeStudent(Student):
         future, tactical, plan = self.aux(hidden).split((imitation.FORECAST, play.WIDTH, sequence.WIDTH), 1)
         motion = F.smooth_l1_loss(future, z.nan_to_num(), beta=.2, reduction="none")*z.isfinite()
         anticipate = play.objective(tactical, labels[:, play.LABELS:play.LABELS+play.WIDTH])
-        actions = sequence.objective(plan, labels[:, -sequence.WIDTH:])
-        return (loss+.25*motion.mean(1)+.08*anticipate+.35*actions).mean()
+        actions = sequence.objective(plan, labels[:, boundary-sequence.WIDTH:boundary])
+        return (loss+.25*motion.mean(1)+.08*anticipate+.35*actions+.55*planning).mean()
 
 
 def _objective(student, x, mid, past, a, b, refined, old, advantage, returns):
@@ -148,7 +192,7 @@ class _PPOGraph:
         student.ppo.step()
 
 
-def reinforce(student, rollout, bootstrap):
+def reinforce(student, rollout, bootstrap, *, adjustment=None):
     """Keep real optimization counts separate from the number of available decisions."""
     student.check_fit()
     with torch.no_grad():
@@ -158,6 +202,12 @@ def reinforce(student, rollout, bootstrap):
         if len(ids) < 2:
             return 0, 0, 0
         returns = a + data.value
+        if adjustment is not None:
+            if adjustment.shape != a.shape or adjustment.device != a.device:
+                raise ValueError("Mismatched alternative decisions")
+            # Only the policy compares alternative executions. The critic,
+            # reward ledger and match evaluations keep the real returns.
+            a = a+adjustment
         a = (a-a[ids].mean())/a[ids].std().clamp_min(.001)
     rows = data.x, data.mid, data.past, data.a, data.b, data.refined, data.old, a, returns
     graph = None

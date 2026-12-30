@@ -89,10 +89,14 @@ class Policy:
 
     def __init__(self, packet):
         if (not isinstance(packet, dict) or type(packet.get("version")) is not int
-                or packet["version"] != 1 or packet.get("name") != NAME
+                or packet["version"] not in (1, 2) or packet.get("name") != NAME
                 or not isinstance(packet.get("weights"), dict)):
             raise ValueError("Unknown large league controller format")
         weights, shapes = packet["weights"], _shapes()
+        self.planning = packet["version"] == 2
+        if self.planning:
+            shapes.update({"plan.weight": (48, WIDTH), "plan.bias": (48,),
+                           "feedback.weight": (WIDTH, 48)})
         if set(weights) != set(shapes):
             raise ValueError("Inconsistent large league controller layers")
         self.w = {}
@@ -148,10 +152,18 @@ class Policy:
                 activity[f"wide{i}"] = wide
             h = h+.5*self._linear(f"blocks.{i}.2", wide)
             hidden = _norm(h)
+        if activity is not None:
+            activity["narrow4"] = hidden
+        if self.planning:
+            logits = self._linear("plan", hidden)
+            plan = 1./(1.+np.exp(-np.clip(logits, -80., 80.)))
+            hidden = hidden + self.w["feedback.weight"] @ (plan-.5)
+            if activity is not None:
+                activity.update(plan=plan, combined=hidden)
         out = np.empty(14, np.float32)
         out[:13] = self._linear("actor", hidden)
         if activity is not None:
-            activity.update(narrow4=hidden, actor=out[:13].copy(), offsets=self._linear("condition", hidden))
+            activity.update(actor=out[:13].copy(), offsets=self._linear("condition", hidden))
         pressed = 9*np.tanh(out[10:13]/9)+PRESSES >= 0
         start = 5*int(pressed @ BITS)
         s = slice(start, start+5)

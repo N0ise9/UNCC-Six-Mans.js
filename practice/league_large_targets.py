@@ -132,6 +132,11 @@ def _build(rows, actions):
     return torch.cat((controls.transpose(1, 2).flatten(2), world.flatten(2)), -1)
 
 
+def _with_plan(rows, actions):
+    from league_intent import targets as intent
+    return torch.cat((_build(rows, actions), intent(rows, actions)), -1)
+
+
 class _Graph:
     capacity = 12288
 
@@ -142,10 +147,10 @@ class _Graph:
         side = torch.cuda.Stream(rows.device)
         side.wait_stream(self.owner)
         with torch.cuda.stream(side):
-            _build(self.rows, self.actions)
+            _with_plan(self.rows, self.actions)
             self.graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(self.graph, stream=side):
-                self.output = _build(self.rows, self.actions)
+                self.output = _with_plan(self.rows, self.actions)
         self.owner.wait_stream(side)
 
     def run(self, rows, actions):
@@ -165,17 +170,18 @@ _GRAPHS = {}
 
 
 @torch.no_grad()
-def targets(rows, actions):
+def targets(rows, actions, *, planning=False):
     """Generate labels on the source device before cutting context or shuffling."""
     if (rows.ndim != 2 or rows.shape[1] not in (58, 100, 142)
             or actions.shape != (len(rows), (rows.shape[1]-16)//21, 8)
             or rows.device != actions.device):
         raise ValueError("Expected native Soccar rows with aligned eight-channel controls")
     if len(rows) < 2:
-        return rows.new_full((*actions.shape[:2], WIDTH), torch.nan)
+        from league_intent import WIDTH as intents
+        return rows.new_full((*actions.shape[:2], WIDTH+(intents if planning else 0)), torch.nan)
     if (not rows.is_cuda or rows.dtype != torch.float32 or actions.dtype != torch.float32
             or not 256 <= len(rows) <= _Graph.capacity or torch.cuda.is_current_stream_capturing()):
-        return _build(rows, actions)
+        return _with_plan(rows, actions) if planning else _build(rows, actions)
     key = rows.device, rows.shape[1]
     if key not in _GRAPHS and torch.cuda.mem_get_info(rows.device)[0] >= 2*2**30:
         try:
@@ -184,8 +190,9 @@ def targets(rows, actions):
             _GRAPHS[key] = None
     graph = _GRAPHS.get(key)
     if graph is not None and torch.cuda.current_stream(rows.device) == graph.owner:
-        return graph.run(rows, actions)
-    return _build(rows, actions)
+        output = graph.run(rows, actions)
+        return output if planning else output[..., :WIDTH]
+    return _with_plan(rows, actions) if planning else _build(rows, actions)
 
 
 def objective(prediction, labels):

@@ -32,6 +32,9 @@ def rollout(student, size, ticks=2):
 
 class Eager(unittest.TestCase):
     def test_active_samples_and_early_termination(self):
+        # Fix the random four-seat case so this tests the two-pass path.
+        # A high-divergence sample can validly stop after one pass.
+        torch.manual_seed(1)
         student = LargeStudent("cpu")
         turns, bootstrap = rollout(student, 7)
         for step in turns:

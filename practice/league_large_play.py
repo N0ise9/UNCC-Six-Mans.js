@@ -15,12 +15,23 @@ from league_large_lessons import reinforce
 from league_precision import device_midpoint
 from league_rewards import Reward
 from league_senses import DeviceSenses
+import league_branches as branches
 
 
 SEATS = 192
 TICKS = 96
 HANDOVER = 4
 GROUP = 3
+
+
+def block(replays, pending):
+    """Each 21 replays yield seven full batches and up to six practice sets."""
+    # Start special practice on the first allocation of a new group. Use
+    # the other two for imitation and regulation without stacking rollouts.
+    if pending != 0:
+        return None
+    return ("alternatives", "targeted", "alternatives", None,
+            "alternatives", "targeted", "alternatives")[(replays//GROUP) % 7]
 
 
 def schedule(pending, regulation, handover):
@@ -201,26 +212,47 @@ class LeaguePractice:
             finally:
                 self.stream.synchronize()
 
-    def run(self, student, frames, seed, scene, regulation, pending, viewer=None):
+    def run(self, student, frames, seed, scene, regulation, pending, viewer=None, *, planning=None):
         began = monotonic()
-        initial = None
-        if scene % HANDOVER == HANDOVER-1:
+        initial = info = adjustment = None
+        if planning is not None:
+            kind = block(planning["replay"], pending)
+            planning["replay"] += 1
+            if kind:
+                prepared = branches.prepare(frames, seed, student.bias.device,
+                                            targeted=kind == "targeted", focus=planning["focus"])
+                if prepared is None:
+                    planning["unavailable"] += 1
+                else:
+                    initial, info = prepared
+        elif scene % HANDOVER == HANDOVER-1:
             initial = starts(frames, 64, seed, student.bias.device)
-        mode, pending = schedule(pending, regulation, initial is not None)
-        if mode is None:
+        mode, pending = schedule(pending, regulation, planning is None and initial is not None)
+        if mode is None and initial is None:
             return None, {}, 0., pending
         if mode:
             rows, bootstrap, events = self.regulation(student, mode, seed, regulation, viewer)
             stats = dict(regulation=1, touches=events[0], goals=events[1]+events[2],
                          finished=events[5], draws=events[6])
+            if planning is not None:
+                planning["regulation"] += 1
         else:
             mode = int(frames[0, 1])
-            trace = DesignTrace(viewer, "large", scene%len(initial[0]), (scene//HANDOVER)%2, mode) if viewer else None
+            trace = None
+            if viewer:
+                field = scene%len(initial[0])
+                car = info.actors[field//branches.COPIES] if info else (scene//HANDOVER)%2*mode
+                trace = DesignTrace(viewer, "large", field, car//mode, mode, car=car)
             rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS, trace)
             if trace:
                 trace.publish(student, rows)
             bootstrap = ends["large"][1]
             stats = dict(handovers=1)
-        samples, optimized, steps = reinforce(student, rows, bootstrap)
+            if info is not None:
+                adjustment, evidence = branches.analyze(rows, info)
+                planning[kind] += 1
+                for name, value in evidence.items():
+                    planning[name] = planning.get(name, 0)+value
+        samples, optimized, steps = reinforce(student, rows, bootstrap, adjustment=adjustment)
         torch.cuda.synchronize()
         return mode, dict(stats, decisions=samples, optimized=optimized, steps=steps), monotonic()-began, pending

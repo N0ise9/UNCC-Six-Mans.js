@@ -10,7 +10,7 @@ import torch
 from gpu_fields import LIBRARY
 from gpu_match import SECONDS, HZ
 from league_large_lessons import LargeStudent
-from league_large_play import Regulation, GROUP, HANDOVER, SEATS, schedule
+from league_large_play import Regulation, GROUP, HANDOVER, SEATS, schedule, block
 from league_rewards import KEYS
 from neural_league_design_sim_fast_test import scenes
 import league_large_train as training
@@ -96,6 +96,33 @@ class LongGames(TestCase):
             self.assertFalse(rows[1].past.any())
             self.assertTrue((fast.timer.left == SECONDS*HZ).all())
             stream.synchronize()
+
+
+class PlanningSchedule(TestCase):
+    def test_each_starting_remainder_keeps_the_full_practice_mix(self):
+        for remainder in range(GROUP):
+            pending, matches = remainder, 0
+            blocks = []
+            for replay in range(21):
+                kind = block(replay, pending)
+                mode, pending = schedule(pending, matches, False)
+                if mode:
+                    self.assertIsNone(kind)
+                    self.assertEqual(mode, 1+matches%3)
+                    matches += 1
+                if kind:
+                    blocks.append(kind)
+            self.assertEqual((matches, pending), (7, remainder))
+            self.assertEqual(blocks.count("alternatives"), 4)
+            self.assertEqual(blocks.count("targeted"), 2)
+
+    def test_rehearsals_alternate_air_with_timing_and_revisit_all_buttons(self):
+        # Perfect jumping, no boost starts or false positives, and weak slides.
+        counts = [[10, 10, 10], [0, 12, 0], [1, 9, 7]]
+        choices = [training.rehearsal_focus(i, counts) for i in range(18)]
+        self.assertEqual(choices[::2], ["air"]*9)
+        self.assertEqual(choices[1:4:2], ["boost"]*2)
+        self.assertEqual(choices[5::6], ["jump", "boost", "handbrake"])
 
 
 class Review(TestCase):

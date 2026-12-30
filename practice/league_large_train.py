@@ -14,11 +14,35 @@ from league_inverse import Inverse
 from league_large_lessons import LargeStudent, Reference
 from league_large_play import LeaguePractice, GROUP, SEATS
 from league_search import CHECKPOINT, Corpus, Search, initial, restore
+from match_freedom import _parameters
+from league_large_accuracy import BUTTONS
 
 FILE = "large-training.pt"
 ENABLED = "large.enabled"
 FIRST, BLOCK = 384, 1024
 PAIRS = 2
+
+
+def planning_state():
+    counts = dict.fromkeys(("replay", "regulation", "alternatives", "targeted", "unavailable",
+                            "groups", "diverged", "opportunities", "attempts", "completed",
+                            "retained", "pressureAttempts", "pressureCompleted", "better",
+                            "observed", "contrasts"), 0)
+    return dict(version=1, mix=[35, 35, 20, 10], focus="air", **counts)
+
+
+def rehearsal_focus(done, counts):
+    # Alternate air setups with the weakest press F1 on training games.
+    # Rotate through the others occasionally. Held-out games never choose
+    # what the learner rehearses, even when their sample is much larger.
+    if done % 2 == 0:
+        return "air"
+    if done % 6 == 5:
+        return BUTTONS[(done//6) % len(BUTTONS)]
+    def score(i):
+        matched, expected, predicted = counts[i]
+        return (2.*matched+1.)/(expected+predicted+1.) if expected > 5 else 2.
+    return BUTTONS[min(range(3), key=score)]
 
 
 class LargeTraining(Search):
@@ -73,6 +97,12 @@ class LargeTraining(Search):
                 (s["stage"] != "practice") != bool(s.get("parallel"))):
             raise ValueError("Inconsistent large-driver checkpoint")
         s["regulationSeats"] = GROUP*SEATS
+        self.rows["large"]["params"] = sum(p.numel() for p in student.model.parameters())
+        s["actorParams"] = self.rows["large"]["params"]-sum(p.numel() for p in student.model.critic.parameters())
+        s.setdefault("planning", planning_state())
+        s.setdefault("practiceTiming", [[0., 0., 0.] for _ in BUTTONS])
+        if s["planning"]["version"] != 1:
+            raise ValueError("Unknown planning checkpoint")
         if not 0 <= s.setdefault("pendingRegulation", 0) < GROUP:
             raise ValueError("Invalid number of pending regulation windows")
         self.report.update(architecture=s, device=torch.cuda.get_device_name(0))
@@ -88,13 +118,33 @@ class LargeTraining(Search):
         if self.champion.get("design", {}).get("name") == "large":
             self.promote()
 
+    @torch.no_grad()
+    def measure_training(self, student, batch):
+        # A systematic sample of the current replay, before augmentation
+        # or fitting. Avoid striding by a multiple of the roster size.
+        from league_imitation import known_controls
+        take = slice(None, None, 23)
+        x = batch.x[take].clone()
+        known_controls(x)
+        prediction, _ = student.model(x, batch.history[take])
+        on = _parameters(prediction, torch.tanh)[2]+student.bias >= 0.
+        y = batch.actions[take, 5:]
+        valid = (batch.play[take, -3:] == 0.) & y.isfinite()
+        hits = torch.stack((valid & on & (y == 1.), valid & (y == 1.), valid & on), -1)
+        counts = hits.sum(0).tolist()
+        running = self.s["practiceTiming"]
+        for i, row in enumerate(counts):
+            running[i] = [.97*a+b for a, b in zip(running[i], row, strict=True)]
+
     def simulate(self, students, frames):
         s, row = self.s, self.rows["large"]
         viewer = watch(self.home, self.report["parentGeneration"], s["offset"]+s["trained"])
         stats = s["simStats"]
+        plan = s["planning"]
+        plan["focus"] = rehearsal_focus(plan["targeted"], s["practiceTiming"])
         mode, report, seconds, s["pendingRegulation"] = self.sim.run(
             students["large"], frames, 104321+s["trained"], s["trained"]-1,
-            stats["regulation"], s["pendingRegulation"], viewer)
+            stats["regulation"], s["pendingRegulation"], viewer, planning=plan)
         if mode is None:
             s["message"] = "Learning from replays and preparing the next GPU match batch"
             return

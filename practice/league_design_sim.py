@@ -18,7 +18,7 @@ from league_senses import DeviceSenses
 from match_freedom import _parameters
 
 
-def starts(frames, count, seed, device):
+def starts(frames, count, seed, device, *, return_indices=False):
     """The GPU public pose import creates fresh wheels. Require every car on the floor."""
     raw = frames[:, 16:].reshape(len(frames), -1, 21)
     q = raw[:, :, 6:10]
@@ -50,7 +50,8 @@ def starts(frames, count, seed, device):
     from league_replay_air import _axes
     right_neg, up, front_neg = _axes(F.normalize(cars[..., 6:10], dim=-1)).unbind(-2)
     state = torch.cat((cars[..., :6], cars[..., 10:13], -front_neg, -right_neg, up, cars[..., 13:14]), -1)
-    return torch.cat((rows[:, 7:16], state.flatten(1)), 1).contiguous(), rows[:, 3:6]
+    initial = torch.cat((rows[:, 7:16], state.flatten(1)), 1).contiguous(), rows[:, 3:6]
+    return (*initial, pick) if return_indices else initial
 
 
 def distribution(model, bias, x, history, actual=None):

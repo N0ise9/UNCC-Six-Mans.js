@@ -31,6 +31,9 @@ class Policy(nn.Module):
         self.actor = nn.Linear(WIDTH, 13)
         self.condition = nn.Linear(WIDTH, 8*5)
         self.critic = nn.Sequential(nn.Linear(WIDTH, 128), nn.Tanh(), nn.Linear(128, 1))
+        # Append to keep both optimizers' original parameter order on upgrade.
+        self.plan = nn.Linear(WIDTH, 48)
+        self.feedback = nn.Linear(48, WIDTH, bias=False)
         with torch.no_grad():
             self.actor.weight.mul_(.1)
             self.actor.bias.zero_()
@@ -92,7 +95,7 @@ class Policy(nn.Module):
     def analog(self, hidden, raw, buttons):
         return self.actions(hidden, buttons)
 
-    def forward(self, x, history, *, inspect=False, activity=None):
+    def forward(self, x, history, *, inspect=False, activity=None, planning=False):
         if (x.ndim != 2 or x.shape[1] != INPUTS or not len(x)
                 or history.shape != (len(x), *HISTORY)):
             raise ValueError("Expected a batch of observations and 32 motion samples per car")
@@ -114,6 +117,14 @@ class Policy(nn.Module):
                 activity[f"wide{i}"] = wide = block[1](block[0](hidden))
                 h = h+.5*block[2](wide)
             hidden = F.layer_norm(h, (WIDTH,))
+        # Reconsider the plan on both control decisions. Only current and
+        # previous observations enter the controller, never the replay labels.
+        logits = self.plan(hidden)
+        likelihood = logits.sigmoid()
+        combined = hidden + self.feedback(likelihood-.5)
+        if activity is not None:
+            activity.update(narrow4=hidden, plan=likelihood, combined=combined)
+        hidden = combined
         raw = self.actor(hidden)
         pressed = 9*torch.tanh(raw[:, 10:13]/9)+self.prior >= 0
         axes = raw[:, :5]+self._offset(hidden, pressed)
@@ -123,13 +134,15 @@ class Policy(nn.Module):
         else:
             value = self.critic[1](self.critic[0](hidden.detach()))
             estimate = self.critic[2](value)
-            activity.update(narrow4=hidden, actor=raw, offsets=self.condition(hidden),
+            activity.update(actor=raw, offsets=self.condition(hidden),
                             value=value, estimate=estimate)
         output = torch.cat((axes, raw[:, 5:], estimate), 1)
+        if planning:
+            return output, hidden, logits
         return (output, hidden, first) if inspect else (output, hidden)
 
     @torch.no_grad()
     def export(self):
         weights = {key: value.detach().float().cpu().numpy().copy()
                    for key, value in self.state_dict().items()}
-        return dict(version=1, name=self.name, weights=weights)
+        return dict(version=2, name=self.name, weights=weights)

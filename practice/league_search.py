@@ -274,6 +274,8 @@ class Search:
                     metrics = student.validation.measure(student.model, batch, student.bias)
                     totals[name] = metrics if totals[name] is None else totals[name]+metrics
             else:
+                if s.get("planning") and count == 0:
+                    self.measure_training(students["large"], batch)
                 teach(students, batch, source, self.teacher, examples, seconds)
                 air += int(batch.actions[:, 2].isfinite().sum())
                 steps += (len(batch.x)+size-1)//size

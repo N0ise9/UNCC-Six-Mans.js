@@ -71,7 +71,9 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
     count = 2*int(frames[0, 1])
     # Context overlaps. Each seat at each scored timestamp occurs exactly once.
     for first, i, stop in spans(frames, 54_000//count):
-        part = frames[first:stop+150]
+        # Cover the five-second intent target through 60 Hz, with room
+        # for reconstruction. A gap or missing future is masked separately.
+        part = frames[first:stop+(320 if large else 150)]
         rows = torch.as_tensor(part, device=device)
         x, reset, main = encode(part, device, rows=rows, with_timing=True)
         # Share the GPU's tick assignments between both history encodings.
@@ -80,11 +82,17 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
         history = window(x, reset, main, owner, length=32 if large else 6)
         actions, future, decisions = design_targets(rows, inverse)
         s = slice(i-first, stop-first)
-        if large and not validation:
+        if large:
             from league_large_targets import targets
-            # Future commands and outcomes are supervision only. The actor
-            # receives just x and its completed history on every decision.
-            decisions = torch.cat((decisions, targets(rows, actions)), -1)
+            from league_large_accuracy import previous_actions
+            import league_intent
+            if validation:
+                plans = league_intent.targets(rows, actions)
+            else:
+                # Carry only the prior aligned buttons as supervision. No
+                # label can enter the observable state, even after shuffling.
+                prior = previous_actions(rows, actions[..., 5:])
+                decisions = torch.cat((decisions, targets(rows, actions, planning=True), prior), -1)
         data = Examples(*(v[s].flatten(0, 1) for v in (x, history, actions, future, decisions)))
         if not (data.x.isfinite().all() & data.history.isfinite().all() &
                 ~data.actions.isinf().any() & ~data.play.isinf().any() & ~data.future.isinf().any()
@@ -94,7 +102,7 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
             # Use the timeline overlap to score the first command of a chunk
             # against the actual preceding command for that same player.
             from league_large_accuracy import held_out
-            data = held_out(data, rows, actions, s)
+            data = held_out(data, rows, actions, s, plans)
         yield data
 
 
