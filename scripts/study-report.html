@@ -787,6 +787,24 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueDrivingRows>div:first-child{border:0;padding-bottom:7px;font-size:12px;color:var(--muted)}
 #leagueDrivingRows span:first-child{text-align:left}
 #leagueDrivingRows svg{width:100%;height:24px;display:block}
+#leagueBreakout{margin:0;border:0;padding:0}
+#leagueBreakout summary{color:var(--muted)}
+#leagueInsights{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:10px}
+#leagueInsights article{padding:clamp(14px,1.15vw,24px)}
+#leagueInsights article>div{display:grid;gap:5px 10px;grid-template-columns:1fr auto auto;align-items:baseline;font-size:14px;padding:8px 0;border-top:1px solid var(--line)}
+#leagueInsights article>div:first-of-type{border:0;color:var(--muted);font-size:12px;margin-top:5px}
+#leagueInsights article>div:last-child{padding-bottom:0}
+#leagueInsights article>div>*:last-child{min-width:62px;text-align:right}
+#leagueInsights article>div>b{font-variant-numeric:tabular-nums}
+#leagueInsights :is(#leagueAnticipation,#leagueLearningOverview)>div{grid-template-columns:1fr auto}
+#leagueInsights #leagueLearningOverview>div:first-of-type{margin:0;color:inherit;font-size:14px}
+#leagueInsights #leagueLearningOverview h3{margin-bottom:5px}
+@media(max-width:1599px){#leagueInsights{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:819px){#leagueInsights{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:480px){
+  #leagueInsights article>div{font-size:13px;gap:4px}
+  #leagueInsights article>div>*:last-child{min-width:54px}
+}
 #leagueTechnical{margin-top:18px;padding-top:14px}
 #leagueTechnical.legacy{margin:0;padding:0;border:0}
 #leagueTechnical summary{color:var(--blue)}
@@ -1563,6 +1581,15 @@ header>.right{max-width:490px}
                 <div id="leagueDrivingRows"></div>
               </article>
             </div>
+            <details id="leagueBreakout" open>
+              <summary>Practice breakdown</summary>
+              <div id="leagueInsights">
+                <article id="leagueTiming"></article>
+                <article id="leagueAnticipation"></article>
+                <article id="leagueAerial"></article>
+                <article id="leagueLearningOverview"></article>
+              </div>
+            </details>
           </div>
           <details id="leagueTechnical">
           <summary>Training details</summary>
@@ -6704,6 +6731,12 @@ header>.right{max-width:490px}
     ['positioning','Shot coverage','Get between the ball and goal in time to cover the shot lane.',24],
     ['defense','Saves','Touch the shot, prevent a goal and leave no immediate threat.',24]
   ];
+  function learningReason(d){
+    const reasons={warming:'Collecting a baseline',improving:'Consolidating gains',
+      unstable:'Unstable scores',regressing:'Scores slipping',plateau:'Stable plateau',
+      steady:'Monitoring changes',mastered:'High accuracy'};
+    return d.unavailable?'Development check missed':reasons[d.reason];
+  }
   const showProgress=(()=>{
     const skill=$('progressSkill'),range=$('progressRange'),plot=$('progressPlot');
     const definitions=[],groups=new Map(),nodes=new Map();
@@ -6866,10 +6899,7 @@ header>.right{max-width:490px}
       const d=s?.learning;
       $('progressLearning').hidden=!d;
       if(!d)return;
-      const reasons={warming:'Collecting a baseline',improving:'Consolidating gains',
-        unstable:'Unstable scores',regressing:'Scores slipping',plateau:'Stable plateau',
-        steady:'Monitoring changes',mastered:'High accuracy'};
-      const reason=d.unavailable?'Development check missed':reasons[d.reason];
+      const reason=learningReason(d);
       const rate=fmt(d.scale*100)+'% of base';
       const count=fmt(d.count)+' saved contender'+(d.count===1?'':'s');
       $('progressLearningSummary').textContent='Replay rate '+rate+' · '+fmt(d.stored)+' decisions in memory · '+count;
@@ -7848,6 +7878,60 @@ header>.right{max-width:490px}
     }
     if(p.drillIssue)grid.append(el('p','Latest driving test unavailable. Showing the last complete test.','amber'));
   }
+  function overviewInsights(s){
+    const p=s.progress,latest=p?.rows.at(-1),plan=s.designs[0].validation?.planning;
+    const practice=s.planning,d=s.learning;
+    const timing=list('leagueTiming'),forecast=list('leagueAnticipation'),air=list('leagueAerial'),memory=list('leagueLearningOverview');
+    const row=(card,...cells)=>{
+      const line=el('div');
+      for(const cell of cells)line.append(typeof cell==='string'?el('span',cell):cell);
+      card.append(line);
+    };
+    const change=(n,unit)=>number(n)?el('b',signed(n)+unit,n>0?'mint':n<0?'amber':'sub'):'—';
+    // Compare exact-frame starts on the same pinned games. A missing test is never a zero.
+    timing.hidden=!latest;
+    if(latest){
+      const prior=p.rows.find(r=>r.trained===latest.trained-1000);
+      timing.append(el('h3','Input timing'));
+      row(timing,fmt(p.games)+' fixed replays','On time','Δ 1k replays');
+      for(const [name,key] of [['Jump','jumpRecall'],['Boost','boostRecall'],['Powerslide','handbrakeRecall']]){
+        const now=latest.values[key],then=prior?.values[key];
+        row(timing,name,el('b',pc(now,1)),change(number(now)&&number(then)?100*(now-then):null,' pp'));
+      }
+    }
+    forecast.hidden=!plan;
+    if(plan){
+      forecast.append(el('h3','Jump and boost forecasts'));
+      row(forecast,fmt(plan.games)+' test replays','Error vs baseline');
+      for(const ms of [500,1000,3000]){
+        const h=plan.horizons.find(item=>item.ms===ms);
+        const gain=h?.count&&h.base>0&&number(h.brier)?100*(h.base-h.brier)/h.base:null;
+        const result=gain===null?'—':el('b',fmt(Math.abs(gain),1)+'% '+(gain<0?'higher':gain>0?'lower':'change'),
+          gain>0?'mint':gain<0?'amber':'sub');
+        row(forecast,'Within '+fmt(ms/1000,1)+' s',result);
+      }
+    }
+    air.hidden=!practice;
+    if(practice){
+      air.append(el('h3','Simulated aerial carries'));
+      row(air,'Stage','Count','Rate');
+      for(const [label,n,total] of [['Attempted',practice.attempts,practice.opportunities],
+        ['Completed',practice.completed,practice.attempts],['Under pressure',practice.pressureCompleted,practice.pressureAttempts]]){
+        row(air,label,fmt(n)+' / '+fmt(total),el('b',pc(n,total)));
+      }
+    }
+    memory.hidden=!d;
+    if(d){
+      memory.append(el('h3','Learning and memory'));
+      const rate=el('b',pc(d.scale,1)+' of base','blue');
+      rate.title=learningReason(d);
+      row(memory,'Replay rate',rate);
+      row(memory,'Decisions stored',el('b',fmt(d.stored)));
+      row(memory,'Decisions rehearsed',el('b',fmt(d.reviewed)));
+      row(memory,'Saved contenders',el('b',fmt(d.count)));
+    }
+    $('leagueBreakout').hidden=timing.hidden&&forecast.hidden&&air.hidden&&memory.hidden;
+  }
   function networkComparison(c){
     const s=c.architecture,designs=s.designs,active=designs.filter(row=>row.active).length;
     const large=!!s.large;
@@ -7863,6 +7947,7 @@ header>.right{max-width:490px}
       overviewPace(c,s);
       overviewContest(s);
       overviewDriving(s);
+      overviewInsights(s);
     }
     const practicing=s.stage==='practice',complete=s.stage==='complete';
     const done=practicing?s.waves:s.games,total=practicing?s.target:s.planned;

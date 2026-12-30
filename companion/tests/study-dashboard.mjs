@@ -451,6 +451,7 @@ async function verify(firstVisit, skills) {
     check(visible("leagueOverview") && visible("leagueTechnical") && visible("competitiveStop"),
       "Large training should land on the overview with training controls");
     check(!technical.open,"Technical details did not collapse after the legacy report");
+    check(!visible("leagueBreakout") && !visible("leagueLearningOverview"), "Older training invented a learning schedule");
     // Chrome can return layout boxes for content inside a closed details element.
     check(!byId("leagueDesignControls").checkVisibility() && !byId("leagueLargeSimulation").checkVisibility(),
       "Large training leaked details into the compact overview");
@@ -485,6 +486,45 @@ async function verify(firstVisit, skills) {
       "Opening the method notes did not reveal air input quality");
     guide.querySelector("summary").click();
   }
+  async function learningInsights() {
+    const ids = ["leagueTiming","leagueAnticipation","leagueAerial","leagueLearningOverview"];
+    const breakout = byId("leagueBreakout");
+    check(breakout.open && visible("leagueInsights") && ids.every(id => byId(id).checkVisibility()) &&
+      !byId("leagueTechnical").open, "Overview insights should be available without opening the technical report");
+    const lines = id => [...byId(id).querySelectorAll(":scope > div")].map(line =>
+      [...line.children].map(cell => cell.textContent).join("|"));
+    const timing = lines("leagueTiming"), anticipation = byId("leagueAnticipation").textContent;
+    check(timing.includes("Jump|41%|+10 pp") && timing.includes("Boost|7%|0 pp") && timing.includes("Powerslide|—|—"),
+      "Timing used rolling matches, lost the 1,000-replay comparison or invented an absent powerslide measurement");
+    check(["20% lower","25% higher","—"].every(value => anticipation.includes(value)) && !anticipation.includes("50%"),
+      "Anticipation must use the 500, 1,000 and 3,000 ms test windows");
+    const aerial = lines("leagueAerial"), learning = lines("leagueLearningOverview");
+    check(aerial.includes("Attempted|6 / 8|75%") && aerial.includes("Completed|4 / 6|66.7%") &&
+      aerial.includes("Under pressure|2 / 3|66.7%"), "Aerial results used the wrong stage or denominator");
+    check(["Replay rate|105% of base","Decisions stored|320","Decisions rehearsed|2,580","Saved contenders|1"]
+      .every(line => learning.includes(line)), "Learning overview lost the replay rate, memory or contender count");
+    function cards() {
+      layout();
+      const boxes = ids.map(id => byId(id).getBoundingClientRect());
+      const columns = innerWidth>=1600 ? 4 : innerWidth>=820 ? 2 : 1;
+      check(boxes.every((b,i) => b.width>0 && b.left>=0 && b.right<=innerWidth+1 &&
+        (i%columns===0 || (boxes[i-1].right<b.left && Math.abs(b.top-boxes[i-1].top)<1)) &&
+        (i<columns || boxes[i-columns].bottom<b.top)), "Incorrect learning insights layout at "+innerWidth);
+    }
+    cards();
+    if (window.parent !== window) {
+      for (const width of [2560,1600,1440,820,760,360]) {
+        window.parent.postMessage({width},"*");
+        await until(() => innerWidth===width,"Unable to resize learning insights");
+        cards();
+      }
+    }
+    const toggle = breakout.querySelector("summary");
+    toggle.click();
+    check(!byId("leagueInsights").checkVisibility() && visible("leagueContest") && !byId("leagueTechnical").open,
+      "Folding practice details changed the rest of the dashboard");
+    toggle.click();
+  }
   async function learningProgress(architecture) {
     const view = byId("progressView"), skill = byId("progressSkill"), range = byId("progressRange");
     const panel = byId("progressPanel"), trend = () => byId("progressTrend").textContent;
@@ -498,7 +538,7 @@ async function verify(firstVisit, skills) {
     const bench = i => ({ trained:i*100, values:{
       approaches:42+4*i, defense:[3,5,7,9,10,11,12,13,14,15,11,8][i-1],
       positioning:0, recovery:8, steer:.25-i*.01, throttle:.14, buttons:.78,
-      jump:.35, boost:.02, forecast500:.18
+      jump:.35, boost:.02, jumpRecall:.30+i*.01, boostRecall:.07, forecast500:.18
     } });
     const publish = count => {
       // Use a fresh snapshot so a poll must detect the change without a full page reload.
@@ -566,7 +606,7 @@ async function verify(firstVisit, skills) {
     check(["Driving progress","Ball approaches","Saves","G501,100","86 / 120","11 / 24"].every(label =>
       byId("leagueDrivingSignals").innerText.includes(label)) &&
       byId("leagueDrivingRows").querySelectorAll("svg").length===4, "Missing driving benchmarks on the overview");
-    layout();
+    await learningInsights();
     byId("leagueOpenProgress").click();
     check(skill.value==="steer" && range.value==="1000" && visible("progressData"), "Tab switch lost the comparison");
     check(!auto.checked, "Learning progress changed the refresh preference");
@@ -2288,7 +2328,7 @@ async function verify(firstVisit, skills) {
       architecture.designs[0].validation.planning={games:3,timing:{jump:press,boost:press,
         handbrake:{presses:0,matched:0,predicted:0,late:0}},
         horizons:[100,250,500,1000,3000].map(ms=>ms===3000?{ms,count:0,base:null,brier:null}:
-          {ms,count:2048,base:.2,brier:ms===100?.1:.25})};
+          {ms,count:2048,base:.2,brier:ms===100?.1:ms===500?.16:.25})};
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>visible("leaguePlanningTest"),"Missing held-out planning tests");
