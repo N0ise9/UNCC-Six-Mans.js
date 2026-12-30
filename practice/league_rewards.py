@@ -3,6 +3,7 @@ import torch
 
 from gpu_contested_rewards import _lane
 from gpu_match import HZ
+from gpu_observations import _flight
 from league_contact import PlayCredit
 from league_attack import Attack
 from league_contests import Contests
@@ -50,6 +51,7 @@ class Reward:
         self.owner = torch.zeros_like(f.scores, dtype=torch.bool)
         self.incoming = torch.zeros_like(self.owner)
         self.prior_target = torch.zeros_like(self.owner)
+        self.prior_danger = torch.zeros_like(self.owner)
         self.history_valid = torch.zeros_like(self.owner[:, :1])
         self.offset = f.ball.new_tensor([8200., 10400., 2050.])
         self.position = f.ball.new_tensor([4100., 5200., 2050.])
@@ -65,7 +67,7 @@ class Reward:
 
     def reset(self):
         # Discard CUDA graph warmup, never reset at optimizer boundaries.
-        for buf in (self.control, self.owner, self.incoming, self.prior_target,
+        for buf in (self.control, self.owner, self.incoming, self.prior_target, self.prior_danger,
                     self.history_valid, self.paid, self.fault, self.block):
             buf.zero_()
         for module in (self.plays, self.contests, self.rotation, self.mechanics, self.attack, self.passing):
@@ -134,13 +136,23 @@ class Reward:
         return .30*saved
 
     def paths(self, ball):
-        # Only a shot inside 2.5 s can earn shot or save credit. Slowing it
-        # without taking it off target is not a clearance. Use the limiting
-        # horizontal travel under the same .03 drag as the field forecast
-        # for the defensive veto, without paying for distant attacking rolls.
+        # Use 2.5 s at current speed as the direct-shot estimate. The full
+        # forecast must confirm a crossing on that side. Keep a longer
+        # defensive veto so slowing a shot on target is not a clearance.
         directed = _lane(ball, self.direction, min_speed=1., horizon=1./.03)
         imminent = (ball[:, 1:2]+2.5*ball[:, 4:5])*self.direction > 5120.
         return directed & imminent, directed
+
+    def projected(self, forecast):
+        # The forecast marks only the first goal crossing. Use its actual
+        # side, including banks and balls that reverse under sliding friction.
+        # The full forecast vetoes unsafe play. Only a near-term goal can
+        # set up save credit, even if a more distant roll stays dangerous.
+        path, _, goal = forecast[:3]
+        line = torch.where(goal, path[..., 1], 0.).sum(-1, keepdim=True)
+        side = line*self.direction > 0.
+        soon = (goal & (self.attack.t <= 2.5)).any(-1, keepdim=True)
+        return side, side & soon
 
     def step(self, f, delta, winner, restart, kickoff, x, controls=None, *,
              late_pitch=None, first_dodge=None, next_fields=None, boost_commands=None):
@@ -156,6 +168,7 @@ class Reward:
         if coast.shape[1] >= 9 and x.shape[-1] >= BASE_WIDTH+19:
             coast[:, 6:9] = 6.*x[:, 0, BASE_WIDTH+15:BASE_WIDTH+18]
         outlook = self.attack.opportunity(f if next_fields is None else next_fields, coast)
+        projected, imminent = self.projected(self.attack.forecast)
         delta_car = x[..., 15:18]*self.offset
         gap = delta_car.norm(dim=-1)
         velocity = x[..., 3:6]*2300.
@@ -165,26 +178,34 @@ class Reward:
             # lack positions and have only a velocity on the first frame.
             origin = x[:, 0, :3]*self.position + delta_car[:, 0]
             initial = torch.where(origin[:, 2:3] > 0., origin, f.ball[:, :3])
-            prior_ball = torch.cat((initial, coast[:, 3:6]), -1)
-            first = Attack.target(prior_ball, self.direction)
-            _, prior_line = self.paths(prior_ball)
+            # Retain the incoming spin. A slowly sliding ball can reverse
+            # before it reaches the net even while its velocity points in.
+            prior_ball = torch.cat((initial, coast[:, 3:]), -1)
+            first, prior_line = self.paths(prior_ball)
+            pre_goal, pre_soon = self.projected(_flight(prior_ball, self.attack.t))
+            first = first & pre_goal
             previous = torch.where(self.history_valid, self.prior_target, first)
-            prior = torch.where(self.history_valid, self.incoming, prior_line.flip(-1))
+            prior = torch.where(self.history_valid, self.incoming, (prior_line | pre_goal).flip(-1))
+            danger_before = torch.where(self.history_valid, self.prior_danger, (first | pre_soon).flip(-1))
         else:
             # GPU games always start on a kickoff. These buffers hold the
             # previous decision even when PPO rolls over to a new window.
             previous = self.prior_target.clone()
             prior = self.incoming
-        before = previous.float()-previous.flip(-1).float()
+            danger_before = self.prior_danger
+        before = previous.float()-danger_before.float()
         already_incoming = self.seats(prior) | x[..., 27].bool()
         goals = delta.bool()
         gain, (would_score, will_score) = outlook
-        confirmed = self.threat & will_score
+        # Keep the stricter direct-shot test for the attacking team. A
+        # projected danger alone must not promote a touch into a shot.
+        confirmed = self.threat & will_score & projected
         threat = torch.where(stopped[:, None], goals, confirmed).float()
-        against = torch.where(stopped[:, None], goals, directed).flip(-1)
+        against = torch.where(stopped[:, None], goals, directed | projected).flip(-1)
         danger = threat-against.float()
         self.incoming.copy_(against & ~stopped[:, None])
         self.prior_target.copy_(confirmed & ~stopped[:, None])
+        self.prior_danger.copy_((confirmed | imminent).flip(-1) & ~stopped[:, None])
         self.history_valid.fill_(True)
         paused = stopped | x[:, 0, 13].bool()
         active = ~(paused[:, None] | f.cars[..., 18].bool())
