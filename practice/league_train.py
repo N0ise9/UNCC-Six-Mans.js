@@ -153,10 +153,14 @@ class Training:
         self.pick_history(0)
         self.prepare_controls()
 
-    def prepare_controls(self):
+    def prepare_controls(self, jumps=None):
         """Upgrade only the mutable learner. Every snapshot owns its cadence."""
         import torch
+        from league_jumps import JumpPractice
         r = self.report
+        self.jumps = JumpPractice(self.model.bias.device, jumps)
+        r.setdefault("jumpPracticeSince", r["updates"])
+        r["jumpPractice"] = self.jumps.report()
         if type(r.get("precision", False)) is not bool:
             raise ValueError("Invalid learner control cadence")
         if not r.get("precision"):
@@ -229,7 +233,7 @@ class Training:
                     not r["championUpdate"] < result["candidateUpdate"] <= r["updates"]):
                 raise ValueError("League assessment belongs to a different update")
             driver(self.test["candidate"])
-        self.prepare_controls()
+        self.prepare_controls(saved.get("jumps"))
 
     def open(self):
         import torch
@@ -269,7 +273,7 @@ class Training:
                  sessions=r["sessions"]+1, fieldSecondsPerSecond=0.)
         moments = self.model.optimizer.state_dict() if r["updates"] else None
         self.gpu = League(self.model, self.champion, self.opponent, moments,
-                          fields=fields, window=WINDOW, seed=randbits(31))
+                          fields=fields, window=WINDOW, seed=randbits(31), jump_practice=self.jumps)
         self.gpu.viewer = lambda update: watch(self.home, r["parentGeneration"], update)
         self.gpu.steering_since = r["steeringSince"]
         self.gpu.mixes = self.schedule.targets()
@@ -302,7 +306,8 @@ class Training:
         save(self.path, dict(format=2, report=self.report, learner=_state(self.model),
                              foundation=self.foundation, champion=self.champion, history=self.history,
                              index=self.index, test=self.test, schedule=self.schedule.rows,
-                             sparring=self.sparring.state(), records=self.records.state()))
+                             sparring=self.sparring.state(), records=self.records.state(),
+                             jumps=self.jumps.state()))
         self.export(self.folder / "candidate.pt", freeze(self.model, self.report["updates"]))
 
     def finish_exam(self, result):
@@ -404,6 +409,7 @@ class Training:
                     "impactCredits", "entryCredits", "speedCredits"):
             r[key] += result.get(key, 0)
         r["memory"] = self.model.memory.report()
+        r["jumpPractice"] = self.jumps.report()
         league_exploration.observe(r, result)
         self.schedule.observe(result)
         if result["updates"]:

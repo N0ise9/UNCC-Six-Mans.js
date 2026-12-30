@@ -273,8 +273,8 @@ class Games:
         flex = torch.arange(f.n)[:, None] >= f.n*sum(MINIMUM.values())//100
         seats = seats | flex
         frozen = frozen | (flex & ~team.repeat_interleave(mode, -1))
-        # Identify a real learner seat against Nexto before transferring the roster.
-        field = int((category == 2).nonzero()[0, 0])
+        # The first champion field is reserved even during a roster transfer.
+        field = int((category == RIVALS.index("champion")).nonzero()[0, 0])
         self.viewer = (field, int(team[field, 1]), int(seats[:field].sum()))
         self.learners = seats.flatten().nonzero().flatten().to(f.device)
         self.side = team.to(f.device)
@@ -504,6 +504,8 @@ class Graph:
                            routeTests=self.routes.attempts if example is not None else 0,
                            routeExamples=self.routes.accepted if example is not None else 0)
         accepted = remember(model.memory, b, game.size) if metrics["epochs"] else 0
+        if metrics["epochs"]:
+            game.actor.jump_practice.collect(b)
         events = b.events.sum(0)
         useful, prepared, fast = torch.stack([((credit > 0) & b.learner).sum()
                                               for credit in (b.impact, b.preparation, b.speed)]).tolist()
@@ -528,7 +530,8 @@ class Graph:
 
 class League:
     """Train one policy across rotating 1v1, 2v2 and 3v3 full games."""
-    def __init__(self, model, champion, history, state=None, *, fields=120, window=128, seed=42):
+    def __init__(self, model, champion, history, state=None, *, fields=120, window=128, seed=42,
+                 jump_practice=None):
         if (type(fields) is not int or fields < 40 or fields % 40 or type(window) is not int
                 or not 16 <= window <= 512 or fields*3*8//5*window > Actor.max_rows
                 or type(seed) is not int or not 0 <= seed < 2**63-300010):
@@ -545,6 +548,10 @@ class League:
         self.version, self.packets = 0, (champion, history)
         with torch.cuda.stream(self.stream):
             self.actor = Actor(0, device, None)
+            self.actor.league_jumps = True
+            self.actor.balance_champion = True
+            from league_jumps import JumpPractice
+            self.actor.jump_practice = jump_practice if jump_practice is not None else JumpPractice(device)
             self.actor.driver.model = model.model
             self.actor.driver.strategy = model.strategy
             self.actor.driver.optimizer = torch.optim.Adam(model.model.parameters(), lr=1.e-5)

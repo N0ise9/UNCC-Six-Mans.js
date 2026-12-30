@@ -21,6 +21,7 @@ from match_freedom import (
     _parameters,
 )
 from match_retention import LENGTH, LIMIT
+from match_policy import BASE_WIDTH
 
 GAMMA = 0.992
 
@@ -82,8 +83,8 @@ def advantages(
 
 
 @torch.no_grad()
-def _opponent_advantages(adv, opponent, eligible=None):
-    """Balance the policy signal within each league opponent, keeping row counts.
+def _opponent_advantages(adv, opponent, eligible=None, *, balance_champion=False):
+    """Balance the policy signal within each league opponent, keeping all rows.
 
     A lopsided match can have both a large value error and many more scoring
     events. Neither should set the baseline for ordinary self-play. Limit
@@ -107,10 +108,20 @@ def _opponent_advantages(adv, opponent, eligible=None):
     before = within + count * (mean - sums.sum() / total).square()
     floor = (0.5 * (before.sum() / total).sqrt()).clamp_min(0.03)
     scale = torch.maximum((within / divisor).sqrt(), floor)
-    scaled = (centered / scale[:, None]).sum(0)
+    weights = torch.ones_like(count)
+    if balance_champion:
+        # Both self-play teams learn. A champion game supplies only one.
+        # Share their combined policy weight across the two opponents,
+        # capping any champion row at 2x even during field transfers. Leave
+        # history, Nexto, returns and critic targets unchanged.
+        s, c = RIVALS.index("self"), RIVALS.index("champion")
+        shift = torch.minimum((count[s]-count[c]).relu()*.5, count[c])
+        weights[s] = 1. - shift/divisor[s]
+        weights[c] = 1. + shift/divisor[c]
+    scaled = (centered * (weights/scale)[:, None]).sum(0)
 
     # Share of squared advantages, not gradient norm or win probability.
-    after = within / scale.square()
+    after = within * (weights/scale).square()
 
     def share(values):
         return 100.0 * values[RIVALS.index("nexto")] / values.sum().clamp_min(1e-16)
@@ -138,6 +149,8 @@ class Actor:
         self.foundation = None
         self._lessons = None
         self.rehearsal_strength = 1.0
+        self.league_jumps = False
+        self.balance_champion = False
         # Captured rollouts read this same address after every schedule change.
         self._scale = self.driver.bias.new_ones(())
         self.exploration = 1.0
@@ -174,13 +187,47 @@ class Actor:
         scale = end if update >= decay else start + (end - start) * (update / decay)
         return self.set_exploration(scale)
 
-    def _distribution(self, output, trial=None):
+    def _jump_temperature(self, x):
+        """Explore jump timing around a reachable play, using only this observation.
+
+        The midpoint refreshes velocity, distance and the last executed button.
+        Its intercept estimate is still the one from the start of the tick.
+        A zero temperature here selects the original exploration law.
+        """
+        if not self.league_jumps:
+            return None
+        dx, dy, dz = x[..., 15] * 8200., x[..., 16] * 10400., x[..., 17] * 2050.
+        gap = torch.hypot(dx, dy)
+        ground, flip = x[..., 11] > .5, x[..., 12] > .5
+        pressed = x[..., -12] > .5
+        live = (x[..., 13] < .5) & (x[..., BASE_WIDTH + 19 + 17] < .5)
+        near = live & (gap < 1100.) & (dz.abs() < 700.)
+        eta = x[..., 21] * 3.
+        high = (x[..., 24] - x[..., 2]) * 2050. > 140.
+        closing = (x[..., 3] * dx + x[..., 4] * dy) * 2300.
+        contest = ((x[..., 25].abs() * 4. < .25) & (closing > 500. * gap)
+                   & (x[..., 58] > .5) & (x[..., 69] < .5))
+        launch = (near & ground & ~pressed & (x[..., 14] < .5)
+                  & (eta <= .7) & (high | contest))
+        # Give the initial press a chance to turn into a held jump through
+        # the rising part of takeoff. Release and a second press remain draws.
+        # Four physics ticks after jumping, the suspension can still
+        # register wheel contact despite a full upward impulse.
+        rising = ~ground | (x[..., 5]*2300. > 100.)
+        hold = (near & rising & pressed & (x[..., 5] > 0.)
+                & (x[..., 2] * 2050. < 165.) & (dz > -100.))
+        dodge = (near & ~ground & ~pressed & flip & (gap < 530.)
+                 & (dz.abs() < 270.) & ((closing > 0.) | (gap < 250.)))
+        return torch.where(hold, 5., torch.where(launch, 1.2, torch.where(dodge, 1.1, 0.)))
+
+    def _distribution(self, output, trial=None, *, jump=None):
         """Use the same behavior law for sampling, PPO ratios, entropy and step KL.
 
         Reduce analog noise around the original mean. Sharpen each button's
         preference while retaining some of its original probability so even
         rare jump and release actions stay available. The deterministic
-        threshold stays at zero. Full scale preserves the driver's exact logits.
+        threshold stays at zero. Optional league jump temperatures soften
+        only that button, leaving the deployed decision threshold unchanged.
         """
         axes, buttons = self.driver._distribution(output)
         logits = buttons.logits
@@ -188,6 +235,9 @@ class Actor:
             torch.sigmoid(logits / self._scale), buttons.probs, 0.5 * self._scale
         )
         mixed = torch.where(self._scale == 1.0, logits, torch.logit(probability))
+        if jump is not None:
+            press = torch.where(jump > 0., logits[..., 0] / jump.clamp_min(1.), mixed[..., 0])
+            mixed = torch.cat((press[..., None], mixed[..., 1:]), -1)
         spread = axes.scale * self._scale
         if trial is not None:
             # Only at the beginning of a sustained driving trial. The
@@ -334,7 +384,7 @@ class Actor:
     @torch.no_grad()
     def sample(self, x, *, generator=None, trial=None):
         output = self.driver.model(x)
-        dist = self._distribution(output, trial)
+        dist = self._distribution(output, trial, jump=self._jump_temperature(x))
         axes, buttons = dist
         noise = torch.randn(
             axes.loc.shape, device=x.device, dtype=x.dtype, generator=generator
@@ -530,7 +580,8 @@ class Actor:
                 # A trainable movement gate gets policy credit even when the
                 # driver did not act. Frozen controls have no such decision.
                 eligible = None if count == n or choices is not None else raw
-                adv, shares = _opponent_advantages(adv, opponent, eligible)
+                adv, shares = _opponent_advantages(adv, opponent, eligible,
+                                                   balance_champion=self.balance_champion)
             elif count == n or choices is not None:
                 adv = (adv - adv.mean()) / adv.std(unbiased=False).clamp_min(0.03)
             else:
@@ -552,7 +603,8 @@ class Actor:
             # Keep hidden activations bounded even with many parallel fields.
             batches = x.split(self.chunk)
             old = torch.cat([model(batch) for batch in batches])
-            previous = self._distribution(old, trial)
+            jump = self._jump_temperature(x)
+            previous = self._distribution(old, trial, jump=jump)
             buttons = action[:, 5:]
             # Scalar norm checks avoid an observation-sized temporary.
             valid = (
@@ -576,10 +628,11 @@ class Actor:
             # and one KL budget. Timed moves and rival seats have no second
             # likelihood. Never give them gradient or entropy credit.
             if midpoint is not None:
+                mid_jump = self._jump_temperature(mx)
 
                 def mid_distribution():
                     return self._distribution(
-                        torch.cat([model(t) for t in mx.split(self.chunk)])
+                        torch.cat([model(t) for t in mx.split(self.chunk)]), jump=mid_jump
                     )
 
                 prior_mid = mid_distribution()
@@ -619,11 +672,13 @@ class Actor:
                 reference = torch.cat([reference_policy(batch) for batch in batches])
             if self._lessons is not None:
                 states, labels, scale = self._lessons
-                lesson_prior = self._distribution(model(states))
+                lesson_jump = self._jump_temperature(states)
+                lesson_prior = self._distribution(model(states), jump=lesson_jump)
 
         def objectives(output, rows):
             dist = self._distribution(
-                output, trial[rows] if trial is not None else None
+                output, trial[rows] if trial is not None else None,
+                jump=jump[rows] if jump is not None else None,
             )
             ll = _log_prob(dist, action[rows])
             entropies = sum(d.entropy().sum(-1) for d in dist)
@@ -632,7 +687,9 @@ class Actor:
                 ll = choices.likelihood(rows, branch, ll)
                 entropies = choices.entropy(rows, branch, entropies)
             if midpoint is not None:
-                second = self._distribution(model(mx[rows]))
+                second = self._distribution(
+                    model(mx[rows]), jump=mid_jump[rows] if mid_jump is not None else None
+                )
                 ll = ll + enabled[rows] * _log_prob(second, ma[rows])
                 entropies = entropies + enabled[rows] * sum(
                     d.entropy().sum(-1) for d in second
@@ -707,6 +764,8 @@ class Actor:
                         examples = torch.where(half[:, None], mx[index], examples)
                     symmetry = symmetry_loss(model, examples)
                     (symmetry_weight * symmetry).backward()
+            if getattr(self, "jump_practice", None) is not None:
+                self.jump_practice.backward(model, self.driver.bias)
             if self._lessons is not None:
                 # One auxiliary gradient per epoch, independent of chunk count.
                 # Never treat a demonstration as an on-policy action or reward.
@@ -729,7 +788,7 @@ class Actor:
                     steering.warm(self)
                 for attempt in range(9):
                     proposed = torch.cat([model(batch) for batch in batches])
-                    current = self._distribution(proposed, trial)
+                    current = self._distribution(proposed, trial, jump=jump)
                     shift = sum(
                         torch.distributions.kl_divergence(a, b).sum(-1)
                         for a, b in zip(previous, current)
@@ -753,7 +812,7 @@ class Actor:
                     if self._lessons is not None:
                         # Safety on scarce verified states cannot be diluted
                         # by a much larger batch of unrelated self-play rows.
-                        after = self._distribution(model(states))
+                        after = self._distribution(model(states), jump=lesson_jump)
                         lesson_kl = sum(
                             torch.distributions.kl_divergence(a, b).sum(-1)
                             for a, b in zip(lesson_prior, after)

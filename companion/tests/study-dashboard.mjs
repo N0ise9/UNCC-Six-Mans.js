@@ -2181,13 +2181,14 @@ async function verify(firstVisit, skills) {
     byId("brainView").click();
     await until(() => reads && byId("brainStatus").textContent.includes("Waiting for league"), "League feed not requested");
     await pause(100);
-    check(!visible("brainScene") && byId("brainHelp").textContent.includes("Nexto"),
+    check(!visible("brainScene") && !/Nexto|champion/i.test(byId("brainHelp").textContent),
       "Archived non-league trace appeared during league training");
     training.leagueUpdate = 0;
     byId("refresh").click();
     await until(() => visible("brainScene") && byId("brainGeneration").textContent === "League update 0",
       "League baseline was shown as a legacy generation");
-    check(byId("brainRival").textContent.includes("vs Nexto") && byId("brainValue").textContent === "+0.123" &&
+    check(byId("brainRival").textContent.includes("vs Nexto") && byId("brainHelp").textContent.includes("Nexto") &&
+      byId("brainValue").textContent === "+0.123" &&
       byId("brainReward").textContent === "-0.0400" && byId("brainRewardLabel").textContent === "Team reward" &&
       byId("brainRewardNote").textContent.includes("immediate") && !byId("brainHelp").textContent.includes("learner"),
       "Wrong league driver, opponent or reward timing");
@@ -2199,11 +2200,14 @@ async function verify(firstVisit, skills) {
     };
     check(inspect(113).includes("Previous skill indicator"),"Legacy Brain layout unexpectedly changed");
     training.leagueUpdate = 68;
+    delete training.rival;
     training.precision = true;
     training.contactCredit = true;
     training.generation = 191;
     byId("refresh").click();
     await until(() => byId("brainGeneration").textContent === "League update 68", "Brain missed the newer GPU trace");
+    check(!/Nexto|champion|undefined/i.test(byId("brainHelp").textContent + byId("brainRival").textContent),
+      "A legacy clip without a rival was assigned an opponent");
     check(byId("brainRewardLabel").textContent==="Team + individual reward"&&
       byId("brainRewardNote").textContent.includes("useful touch")&&byId("brainRewardNote").textContent.includes("boost on entry")&&
       !byId("brainHelp").textContent.includes("immediate team reward"),"Brain omitted individual touch or boost credit");
@@ -2212,6 +2216,7 @@ async function verify(firstVisit, skills) {
       [193,"Mid-step decision"],[196,"Car velocity change"],[197,"Match state"]])
       check(inspect(i).includes(text),"Wrong precision input label at "+i);
     training.leagueUpdate = 69;
+    training.rival = "Champion";
     training.generation = 192;
     training.frames = [
       {...frame,reward:.05256,credits:[0,.04,.01256,0]},
@@ -2227,6 +2232,8 @@ async function verify(firstVisit, skills) {
     ];
     byId("refresh").click();
     await until(()=>byId("brainGeneration").textContent==="League update 69","Missing reward breakdown trace");
+    check(byId("brainRival").textContent.includes("vs Champion") &&
+      byId("brainHelp").textContent.includes("league champion"), "Missing champion practice identity");
     const breakdown = index => {
       const scrub=byId("brainScrub");
       scrub.value=index;
@@ -2255,7 +2262,7 @@ async function verify(firstVisit, skills) {
     byId("brainLan").click();
     await until(() => visible("brainScene") && byId("brainRival").textContent.includes("on LAN"), "League blocked LAN traces");
     check(!visible("brainRewardBox") && !byId("brainRewardNote").textContent && !byId("brainGeneration").textContent.includes("League") &&
-      !byId("brainHelp").textContent.includes("learner"), "LAN inherited league or legacy learner details");
+      !/learner|champion/i.test(byId("brainHelp").textContent), "LAN inherited league or legacy learner details");
     delete training.leagueUpdate;
     byId("brainTraining").click();
     await until(() => byId("brainStatus").textContent.includes("Waiting for league"), "LAN trace survived source switch");

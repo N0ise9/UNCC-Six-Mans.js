@@ -69,6 +69,14 @@ Up to 128 short movement sequences can inform future decisions. The trainer chec
 
 ### Adaptive practice
 
+The Brain training replay follows a learner on a reserved champion field. This is exploratory practice. The independent promotion tests use frozen drivers, mirrored starts and fresh confirmation games. The LAN feed follows the active game.
+
+The raw controller explores jump timing more often near a reachable elevated ball or close race, during a rising jump and when a nearby flip could reach the ball. Both halves of each 15 Hz decision use their own observations. Training uses the same button probabilities for sampling and for the policy update. Evaluation and LAN play retain deterministic controls.
+
+The trainer stores up to 192 observations each for takeoffs, holds, releases, second presses and successful grounded approaches. These examples preserve half-step button changes that a 15 Hz movement cannot reproduce. A launch must leave the ground, reach an elevated ball within 1.2 seconds and produce a useful first touch in uninterrupted play. An immediate turnover or concession disqualifies it. The labels train the jump output alongside the regular match update. They never change the score, add reward for a jump or force the car to move. The checkpoint includes these examples. The training report records eligible takeoffs, contacts and useful outcomes under `jumpPractice` from `jumpPracticeSince`.
+
+Jump practice compares takeoff decisions with useful ground plays and compares held jumps and second presses with releases. Part of the training loss depends on ranking each pair correctly. Raising the probability of jumping everywhere cannot improve that part of the loss.
+
 During open play Norm compares some direct decisions with a reflection of the same situation. The reflection includes boost availability, earlier movement, predicted ball paths, spin and nearby cars. Steering, yaw and roll should switch sides. The penalty for inconsistent decisions is separate from the reward for the actual match. This exercise excludes kickoffs, where the left player takes a tied start. It never replays invented actions as match results.
 
 Some ground decisions start a wider steering and throttle trial for up to six decisions (0.4 seconds). Each new command can correct the initial choice, with immediate full-range overrides. Contact, jumping, leaving the ground, a saved move or a restart can interrupt it. Shots threatening Norm's goal and close approaches are excluded at the main decision. The optimizer uses the actual sampling distribution. Retained examples use the controls sent to physics. Frozen opponents, champion checks and LAN drivers run without training exploration.
@@ -87,7 +95,9 @@ The direct policy starts with a learning rate of 0.000010. After the initial 256
 
 Each practice opponent has its own baseline and scale for policy advantages. Scaling includes only eligible learner decisions and limits amplification of low-variance samples. This keeps repeated large losses against one opponent from setting the scale for close games against another. The value network still sees the original returns. Frozen evaluation scores stay outside the practice windows.
 
-Choose a mode under **Practice results** to see the current and target field shares, share of learner decisions, recent changes and performance against each opponent. Self-play contributes twice as many learner decisions per field because both teams learn.
+Choose a mode under **Practice results** to see the current and target field shares, share of learner decisions, recent changes and performance against each opponent. Self-play contributes twice as many learner decisions per field because both teams learn. When those decisions outnumber champion decisions, the policy update shifts some of their combined weight toward champion games until the two groups have equal total weight or a champion decision reaches twice its original weight. Raw decision counts, critic targets, history and Nexto weights stay unchanged.
+
+Before reallocating champion fields to self-play for aerials, each of three self-play windows needs at least five airborne contacts. Their rate per team minute must exceed the champion rate by over 15% overall and in at least two windows. Merely flying above the field cannot justify that transfer.
 
 | Practice partner | Starting fields | Allowed range |
 | --- | ---: | ---: |

@@ -209,6 +209,29 @@ class Checkpoints(TestCase):
         self.assertEqual(u.schedule.report()["1"]["sample"]["nexto"]["ticks"], 0)
         torch.testing.assert_close(u.model.model[0].weight, t.model.model[0].weight)
 
+    def test_legacy_driver_starts_jump_practice_without_losing_frozen_progress(self):
+        from neural_league_jumps_test import play
+        t = self.trainer
+        t.advance()
+        t.checkpoint()
+        old = league.load(t.path)
+        del old["jumps"], old["report"]["jumpPracticeSince"], old["report"]["jumpPractice"]
+        torch.save(old, t.path)
+        u = league.Training(self.home)
+        u.resume("cpu", ACADEMY)
+        self.assertEqual(u.report["jumpPracticeSince"], 1)
+        self.assertEqual(u.report["jumpPractice"]["takeoffs"], 0)
+        self.attach(u)
+        u.jumps.collect(play())
+        u.advance()
+        u.checkpoint()
+        v = league.Training(self.home)
+        v.resume("cpu", ACADEMY)
+        self.assertEqual(v.report["jumpPracticeSince"], 1)
+        self.assertEqual(v.report["jumpPractice"]["useful"], 1)
+        self.assertEqual(v.report["championUpdate"], t.report["championUpdate"])
+        torch.testing.assert_close(v.jumps.state(), u.jumps.state())
+
     def test_legacy_checkpoint_starts_new_reward_ledger_and_keeps_it_on_resume(self):
         t = self.trainer
         t.advance()

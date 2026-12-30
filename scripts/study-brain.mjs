@@ -38,9 +38,15 @@ function project(row, source) {
       !Array.isArray(row.frames) || !row.frames.length || row.frames.length > (lan ? 12 : 180)) return null;
   const { version, driver, generation, updated, rival, side, mode } = row;
   const league = row.leagueUpdate;
-  if (league !== undefined && (lan || rival !== "Nexto" || !count(league) || league > generation)) return null;
-  if (lan ? rival !== "LAN" || !["autonomous", "assisted"].includes(driver)
-          : driver !== "autonomous" || !["Nexto", "protected", "self", "standard"].includes(rival)) return null;
+  if (lan) {
+    if (league !== undefined || rival !== "LAN" || !["autonomous", "assisted"].includes(driver)) return null;
+  } else {
+    if (driver !== "autonomous") return null;
+    if (league !== undefined) {
+      // Older league clips can predate the opponent label or show Nexto.
+      if (!count(league) || league > generation || ![undefined, "Nexto", "Champion"].includes(rival)) return null;
+    } else if (!["Nexto", "protected", "self", "standard"].includes(rival)) return null;
+  }
   const frames = [];
   for (const raw of row.frames) {
     const sample = frame(raw, side, mode, lan);

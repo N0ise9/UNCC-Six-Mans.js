@@ -10,6 +10,22 @@ from match_moves import STATE, Strategy
 
 
 class LeagueAdvantages(unittest.TestCase):
+    def test_balance_both_self_teams_against_one_champion_opponent(self):
+        ids = torch.tensor([0]*8 + [1]*4 + [2]*2 + [3]*2)
+        signal = torch.tensor([-1., 1.]*8)
+        result, shares = _opponent_advantages(signal, ids, balance_champion=True)
+        torch.testing.assert_close(result, signal * torch.tensor([.75]*8 + [1.5]*4 + [1.]*4))
+        self.assertEqual(result[:8].abs().sum(), result[8:12].abs().sum())
+        self.assertAlmostEqual(float(shares[2]), 200./float(result.square().sum()), places=4)
+        self.assertEqual(result.abs().sum(), signal.abs().sum())
+        ids[:14] = 0
+        ids[14:] = 1
+        capped, _ = _opponent_advantages(signal, ids, balance_champion=True)
+        self.assertEqual(capped.abs().max(), 2.)
+        self.assertAlmostEqual(float(capped.abs().sum()), 16., places=5)
+        missing, _ = _opponent_advantages(signal, ids*0, balance_champion=True)
+        torch.testing.assert_close(missing, signal)
+
     def test_frequent_concessions_do_not_set_every_opponents_scale(self):
         # One quarter of decisions, but 75% of globally centered squared GAE.
         opponent = torch.tensor([[0, 0, 1, 1], [3, 3, 2, 2]])

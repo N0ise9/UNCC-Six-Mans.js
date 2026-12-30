@@ -81,6 +81,10 @@ SKILLS = (("aerialHits", "aerials", .30, "aerial contacts"),
           ("usefulBoostTicks", "boostTicks", .45, "boost efficiency"))
 
 
+def _more_aerial_contacts(own, champ):
+    return rate(own, "aerialHits", "ticks") > 1.15*rate(champ, "aerialHits", "ticks")
+
+
 def propose(mix, windows):
     """Use repeated evidence and opportunity rates, not the hardest opponent."""
     c = [w["champion"] for w in windows]
@@ -117,8 +121,18 @@ def propose(mix, windows):
         if (all(r[denominator] >= 30 and rate(r, numerator, denominator) < threshold for r in c)
                 and rate(own, denominator, "ticks") > 1.15*rate(champ, denominator, "ticks")):
             for donor in (("nexto", "champion") if starved else ("champion",)):
-                if allowed(mix, donor, "self"):
-                    return donor, "self", "Low "+label+" against the champion. Self-play offers more practice per minute."
+                if not allowed(mix, donor, "self"):
+                    continue
+                if donor == "champion" and numerator == "aerialHits":
+                    # A high flight can count even when the ball is across
+                    # the field. Require real contacts in every window and
+                    # a sustained gain per team minute before moving fields.
+                    if (any(r[numerator] < 5 for r in s) or not _more_aerial_contacts(own, champ)
+                            or sum(_more_aerial_contacts(a, b) for a, b in zip(s, c)) < 2):
+                        continue
+                    return donor, "self", ("Low aerial contacts against the champion. "
+                                           "Self-play produces more airborne touches per team minute.")
+                return donor, "self", "Low "+label+" against the champion. Self-play offers more practice per minute."
 
     close = .20 <= points(champ) < .46 and sum(points(r) < .46 for r in c) >= 2
     if close or (starved and .30 <= points(champ) <= .70):

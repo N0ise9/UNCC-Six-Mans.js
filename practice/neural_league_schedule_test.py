@@ -136,6 +136,8 @@ class EvidenceTests(TestCase):
                 for r in rows:
                     r["champion"][attempt] = 36
                     r["self"][attempt] = 96
+                    if success == "aerialHits":
+                        r["self"][success] = 24
                 self.assertIsNone(propose(DEFAULT, rows))
                 for r in rows:
                     r["self"][attempt] = 120
@@ -146,6 +148,44 @@ class EvidenceTests(TestCase):
                 self.assertIsNone(propose(DEFAULT, rows))
                 rows[0]["champion"].update({attempt:36, success:36})
                 self.assertIsNone(propose(DEFAULT, rows))
+
+    def test_extra_flights_must_yield_repeated_airborne_contacts_before_replacing_champion(self):
+        rows = [sample() for _ in range(3)]
+        for r in rows:
+            r["champion"].update(aerials=36, aerialHits=3)
+            r["self"]["aerials"] = 200
+
+        # At the default mix self has 96 learner teams to the champion's
+        # 36, so eight hits in self-play match three against the champion.
+        for hits in ((0, 0, 0), (4, 30, 30), (8, 8, 8), (9, 9, 9),
+                     (30, 5, 5), (10, 10, 5)):
+            with self.subTest(hits=hits):
+                for r, n in zip(rows, hits):
+                    r["self"]["aerialHits"] = n
+                self.assertIsNone(propose(DEFAULT, rows))
+
+        for r in rows:
+            r["self"]["aerialHits"] = 10
+        source, dest, reason = propose(DEFAULT, rows)
+        self.assertEqual((source, dest), ("champion", "self"))
+        self.assertIn("airborne touches", reason)
+
+    def test_rare_hits_cannot_displace_champion_even_when_champion_has_none(self):
+        rows = [sample() for _ in range(3)]
+        for r in rows:
+            r["champion"]["aerials"] = 40
+            r["self"].update(aerials=150, aerialHits=1)
+        self.assertIsNone(propose(DEFAULT, rows))
+        for r in rows:
+            r["self"]["aerialHits"] = 5
+        self.assertEqual(propose(DEFAULT, rows)[:2], ("champion", "self"))
+
+    def test_airborne_contact_check_only_applies_to_removing_champion_fields(self):
+        rows = [sample(touches=10) for _ in range(3)]
+        for r in rows:
+            r["champion"]["aerials"] = 40
+            r["self"]["aerials"] = 150
+        self.assertEqual(propose(DEFAULT, rows)[:2], ("nexto", "self"))
 
     def test_history_requires_decline_in_both_environments(self):
         rows = [sample() for _ in range(3)]

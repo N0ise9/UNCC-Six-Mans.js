@@ -47,6 +47,24 @@ test("league traces preserve zero and reject impossible or mislabeled driver ide
   assert.equal(read("lan").sample, null);
 });
 
+test("only league practice can label a champion, with no assumption for older clips", t => {
+  const { save, read } = home(t);
+  for (const rival of ["Champion", "Nexto", undefined]) {
+    save({ ...trace(), leagueUpdate: 12, rival });
+    const sample = read("training").sample;
+    assert.equal(sample.leagueUpdate, 12);
+    assert.equal(sample.rival, rival);
+  }
+  for (const rival of ["self", "LAN", "unknown", null]) {
+    save({ ...trace(), leagueUpdate: 12, rival });
+    assert.equal(read("training").sample, null);
+  }
+  for (const source of ["training", "lan"]) {
+    save({ ...trace(source), rival: "Champion" });
+    assert.equal(read(source).sample, null);
+  }
+});
+
 test("the precision input layout follows the selected training or LAN driver", t => {
   const { save, read } = home(t);
   for (const source of ["training", "lan"]) {

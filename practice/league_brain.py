@@ -49,7 +49,7 @@ class Trace:
         h1 = actor.model[:2](x)
         h2 = actor.model[2:4](h1)
         output = actor.model[4](h2)
-        axes, buttons = actor._distribution(output)
+        axes, buttons = actor._distribution(output, jump=actor._jump_temperature(x))
         policy = torch.cat((axes.loc.clamp(-1, 1), buttons.probs), -1)
         path, valid, _ = _flight(states[:, 2:11], _constants(x.device, size*2)[5])
         # Never splice the following game onto the end of this one.
@@ -90,7 +90,7 @@ class Trace:
                       int(y[27]), int(y[13]), round(float(y[26])*2)]))
         return dict(version=1, source="training", precision=True, contactCredit=True,
                     driver="autonomous", updated=round(time()*1000),
-                    generation=self.base+self.update, leagueUpdate=self.update, rival="Nexto",
+                    generation=self.base+self.update, leagueUpdate=self.update, rival="Champion",
                     side=side, mode=size, frames=frames)
 
     def publish(self, game, batch):

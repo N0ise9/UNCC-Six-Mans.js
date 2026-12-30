@@ -5289,9 +5289,11 @@ footer{margin:20px 3px;max-width:1030px}
         lan?(!sample||old?'Waiting for Norm in a balanced, bot-only LAN match.':
           'One Norm in a bot-only match. '+(sample.precision?'The feed shows up to 15 main decisions per second. Direct controls can update at 30 Hz.':
             'Up to 15 decisions per second. Pause to review recent inputs.')):
-        gpu?(league&&(!league.running||league.stopping)?'Start or resume the Autonomous League for new decisions against Nexto.':
-          !sample||old?'Waiting for a new sample from a GPU league game against Nexto.':
-          'Follow one car against Nexto. '+(sample.precision?'Norm makes 15 main decisions per second. Direct controls can update at 30 Hz. ':
+        gpu?(league&&(!league.running||league.stopping)?'Start or resume the Autonomous League for new training clips.':
+          !sample||old?'Waiting for a new clip from league training.':
+          (sample.rival==='Champion'?'Watch Norm practice against the league champion. ':
+            sample.rival==='Nexto'?'Follow one car against Nexto. ':'Follow one car in a league match. ')+
+          (sample.precision?'Norm makes 15 main decisions per second. Direct controls can update at 30 Hz. ':
             '')+'Each clip finishes before the newest available clip plays. Pause to inspect a decision and its immediate reward.'):
         !sample||old?'Waiting for the next Autonomous update. The first sample can take a full training cycle.':
           'One Autonomous car in a full simulation. Each new update brings the latest decisions and their rewards.');
@@ -5441,10 +5443,10 @@ footer{margin:20px 3px;max-width:1030px}
       if(!sample)return;
       const r=current(),s=sample,first=s.frames[0],last=s.frames.at(-1);
       const [fuel,velocity,eta,rival,danger,kickoff,role]=r.read;
-      const opponent=({Nexto:'Nexto',self:'Frozen self',protected:'Protected',standard:'Standard',LAN:'LAN'})[s.rival];
+      const opponent=({Champion:'Champion',Nexto:'Nexto',self:'Frozen self',protected:'Protected',standard:'Standard'})[s.rival];
       show('brainDriver',s.driver==='autonomous'?'Autonomous Norm':'Assisted Norm');
       show('brainGeneration',leagueTrace(s)?'League update '+fmt(s.leagueUpdate):'G'+fmt(s.generation));
-      show('brainRival',format(s.mode)+(s.rival==='LAN'?' on LAN':' vs '+opponent)+' · '+(s.side?'Orange':'Blue')+' attacks →');
+      show('brainRival',format(s.mode)+(s.rival==='LAN'?' on LAN':opponent?' vs '+opponent:'')+' · '+(s.side?'Orange':'Blue')+' attacks →');
       show('brainUs',r.score[s.side]);show('brainThem',r.score[1-s.side]);
       $('brainUs').className=$('brainTeam').className=s.side?'amber':'blue';
       $('brainThem').className=$('brainOpposition').className=s.side?'blue':'amber';
@@ -5524,7 +5526,7 @@ footer{margin:20px 3px;max-width:1030px}
       const ticks=last?(index?current().tick-frames[index-1].tick:1):frames[index+1].tick-current().tick;
       advance=setTimeout(()=>{
         if(!last){index++;render();play();return;}
-        if(queued)display(queued);
+        if(queued){display(queued);status();}
         else if(replay===true)display(sample);
         else finished=true;
       },1000*ticks/15/Number(speed.value));

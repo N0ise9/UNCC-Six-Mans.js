@@ -204,7 +204,8 @@ class Native(TestCase):
                 self.assertEqual((packet["mode"], packet["leagueUpdate"], packet["generation"]),
                                  (mode, wave, 1234+wave))
                 field, side, seat = game.viewer
-                self.assertTrue(game.categories[2, field])
+                self.assertTrue(game.categories[1, field])
+                self.assertEqual(packet["rival"], "Champion")
                 self.assertEqual(int(game.learners[seat]), 2*mode*field+side*mode)
                 self.assertEqual([f["tick"] for f in packet["frames"]], list(range(16)))
                 b = league.graphs[mode].batch
@@ -217,7 +218,7 @@ class Native(TestCase):
                 self.assertNotIn("turnExamples", result)
                 self.assertEqual(result["parentKL"], 0.)
                 self.assertAlmostEqual(result["nextoPolicyRowsPct"], 100.*10/56, places=4)
-                self.assertTrue((b.opponent[:, seat] == 2).all())
+                self.assertTrue((b.opponent[:, seat] == 1).all())
                 self.assertTrue(packet["precision"])
                 self.assertTrue(packet["contactCredit"])
                 self.assertGreater(result["fineDecisions"], 0)
