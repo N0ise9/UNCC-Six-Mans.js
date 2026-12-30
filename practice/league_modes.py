@@ -12,7 +12,10 @@ def _waves(report):
     waves = report["waves"]
     if type(waves) is not int or waves < 0:
         raise ValueError("Invalid practice wave count")
-    return waves
+    replay = report.get("replayWaves", 0)
+    if type(replay) is not int or not 0 <= replay <= waves:
+        raise ValueError("Invalid replay wave count")
+    return waves - replay
 
 
 def configure(report, *, focus=True):

@@ -1,0 +1,267 @@
+"""Local replay pretraining with whole-match validation and resumable mixed practice."""
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import subprocess
+
+import numpy as np
+import torch
+
+from league_imitation import Imitation, combine, lesson, mask_history, scores, SOURCE_WEIGHT
+from league_replay_source import stream
+
+READER = (Path(__file__).resolve().parents[1] / "release/neural-reader/"
+          "x86_64-pc-windows-msvc/release/examples/league_replay.exe")
+REPLAY_FILE = "replay-training.pt"
+ENABLED = "replay.enabled"
+WINDOW = 32
+MAX_ROWS = 110_000
+CHECKS = ("heldOut", "baseline", "noHistory", "noHistoryBaseline")
+
+
+def prepare_reader():
+    project = Path(__file__).resolve().parents[1]
+    rust = project / "companion/replay-reader"
+    if READER.is_file() and all(READER.stat().st_mtime >= p.stat().st_mtime for p in
+                               (rust/"examples/league_replay.rs", rust/"Cargo.lock", rust/"Cargo.toml")):
+        return
+    subprocess.run(["node", "--input-type=module", "-e",
+                    "import {buildLeagueReader} from './scripts/build-replay-reader.mjs';"
+                    "buildLeagueReader(process.cwd())"], cwd=project, timeout=600, check=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def decode(raw):
+    if not raw:
+        return None
+    try:
+        run = subprocess.run([str(READER)], input=raw, capture_output=True, timeout=45,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return None
+    if run.returncode or not run.stdout:
+        return None
+    flat = np.frombuffer(run.stdout, dtype="<f4")
+    if len(flat) < 16 or flat[1] not in (1., 2., 3.):
+        raise ValueError("Wrong league replay reader format")
+    frames = flat.reshape(-1, 16+42*int(flat[1]))
+    if (len(frames) < 2 or np.any(np.diff(frames[:, 0]) <= 0)
+            or np.any(np.diff(frames[:, 2]) < 0)):
+        return None
+    return frames.copy()
+
+
+def held_out(key):
+    return int(key[:8], 16) % 10 == 0
+
+
+def decoded(home, cursor, seen, workers):
+    """Bound the queue. Prefetched results never advance the saved cursor."""
+    pending = deque()
+    with closing(stream(home, cursor)) as rows, ThreadPoolExecutor(workers) as pool:
+        try:
+            for after, key, source, raw in rows:
+                task = pool.submit(decode, raw) if key not in seen else None
+                pending.append((after, key, source, task))
+                if len(pending) >= 2*workers:
+                    a, k, s, job = pending.popleft()
+                    yield a, k, s, job.result() if job else None
+            while pending:
+                a, k, s, job = pending.popleft()
+                yield a, k, s, job.result() if job else None
+        finally:
+            for *_, job in pending:
+                if job:
+                    job.cancel()
+
+
+def lessons(frames, source, device):
+    """Bound VRAM for long overtime games. Overlap context, never scored rows."""
+    stride = MAX_ROWS//(2*int(frames[0, 1]))
+    for i in range(0, len(frames), stride):
+        first, stop = max(i-960, 0), min(i+stride, len(frames))
+        part = lesson(frames[first:stop+150], source, device)
+        c = int(frames[0, 1])*2
+        yield type(part)(*(v[(i-first)*c:(stop-first)*c] for v in part))
+        del part
+
+
+def next_share(study, history):
+    """Require both imitation transfer and independent, mirrored field tests."""
+    pct = study["replayPct"]
+    recent = [r for r in history if r["candidateUpdate"] > study["stageSince"]][-3:]
+    if (pct == 10 or len(recent) < 3 or study["validation"] < WINDOW
+            or not all(study[k] for k in CHECKS)):
+        return pct
+    if (study["heldOut"]["score"] < study["baseline"]["score"]+3 or
+            study["noHistory"]["score"] < study["noHistoryBaseline"]["score"]+3):
+        return pct
+    rows = [r["headToHead"] for r in recent]
+    rate = sum(g["wins"]+.5*g["draws"] for g in rows)/sum(g["games"] for g in rows)
+    if pct == 100 and study["trained"] >= 1000 and rate >= .40:
+        return 75
+    if pct == 75 and study["trained"] >= 5000 and rate >= .50:
+        return 40
+    if pct == 40 and study["trained"] >= 20000 and rate >= .50 and any(
+            r["candidateUpdate"] > study["since"] and r["promote"] for r in history):
+        return 10
+    return pct
+
+
+def new_study(step):
+    return dict(since=step, stageSince=step, epoch=1, index=0, total=0, trained=0,
+                validation=0, skipped=0, duplicates=0, frames=0, examples=0, passes=0,
+                batches=0, replayPct=100, bySource=dict.fromkeys(SOURCE_WEIGHT, 0),
+                byMode=dict.fromkeys(("1", "2", "3"), 0), **dict.fromkeys(CHECKS))
+
+
+class ReplaySchool:
+    def __init__(self, training, saved=None):
+        if not READER.is_file():
+            raise FileNotFoundError("Build the league_replay reader before starting replay study")
+        self.home = training.home
+        self.workers = min(3, training.workers)
+        r = training.report
+        if bool(saved) != ("replayStudy" in r):
+            raise ValueError("Replay cursor and learner must come from the same save")
+        if not saved:
+            r["replayStudy"] = new_study(r["updates"])
+            r["replayWaves"] = 0
+            if training.test is None:
+                r["nextExam"] = r["updates"]+64
+            # Discard the old PPO momentum without invalidating the optimizer
+            # layout. Its first fresh rollout will use the post-imitation policy.
+            for state in training.model.optimizer.state.values():
+                for value in state.values():
+                    value.zero_()
+        self.study = r["replayStudy"]
+        self.reader = None
+        self.cursor = saved["cursor"] if saved else None
+        self.seen = set()
+        self.fingerprints = bytearray()
+        self.checks = deque(maxlen=WINDOW)
+        self.passes = 2
+        self.last_score = None
+        self.epoch_start = 0
+        if saved:
+            if (saved.get("version") != 1 or saved["waves"] != r["replayWaves"] or
+                    (self.cursor or {}).get("index", 0) != self.study["index"]):
+                raise ValueError("Invalid replay study checkpoint")
+            self.fingerprints.extend(saved["keys"].numpy().tobytes())
+            self.seen = {self.fingerprints[i:i+32].hex() for i in range(0, len(self.fingerprints), 32)}
+            self.checks.extend(saved["checks"])
+            self.passes = saved["passes"]
+            self.last_score = saved["lastScore"]
+            self.epoch_start = saved["epochStart"]
+        self.learner = Imitation(training.model, saved and saved["imitation"])
+
+    def state(self, waves):
+        return dict(version=1, waves=waves, cursor=self.cursor, epochStart=self.epoch_start,
+                    keys=torch.from_numpy(np.frombuffer(self.fingerprints, np.uint8).copy()),
+                    checks=list(self.checks), passes=self.passes, lastScore=self.last_score,
+                    imitation=self.learner.state())
+
+    def close(self):
+        if self.reader is not None:
+            self.reader.close()
+            self.reader = None
+
+    def due(self, r):
+        pct = next_share(self.study, r["strengthHistory"])
+        if pct != self.study["replayPct"]:
+            self.study.update(replayPct=pct, stageSince=r["updates"])
+        # Count physical waves, including rejected PPO updates, for scheduling.
+        i = r["waves"]
+        return (i+1)*pct//100 != i*pct//100
+
+    def validate(self, frames, source):
+        counts = []
+        for batch in lessons(frames, source, self.learner.device):
+            normal = self.learner.evaluate(batch)
+            mask_history(batch.x, 0.)
+            counts.append(normal+self.learner.evaluate(batch))
+            del batch
+        self.checks.append(np.sum(counts, axis=0).tolist())
+        s = self.study
+        s["validation"] += 1
+        for key, values in zip(CHECKS, zip(*self.checks), strict=True):
+            s[key] = scores(values)
+        if s["validation"] % WINDOW == 0 and all(s[k] for k in CHECKS):
+            value = (s["heldOut"]["score"]+s["noHistory"]["score"])*.5
+            if self.last_score is not None:
+                # A weak new block warrants less reuse of the same games.
+                # Favor a second pass only if fresh, disjoint data still improves.
+                self.passes = 2 if value > self.last_score+.15 else 1
+            self.last_score = value
+
+    def step(self, training):
+        s = self.study
+        if self.reader is None:
+            self.reader = decoded(self.home, self.cursor, self.seen, self.workers)
+        games = []
+        examples = 0
+        # Commit all seats of a game together. Limit consecutive skipped entries
+        # so pause, validation and error handling remain responsive.
+        for _ in range(16):
+            if training.stopped():
+                break
+            item = next(self.reader, None)
+            if item is None:
+                self.close()
+                if s["trained"] <= self.epoch_start:
+                    raise RuntimeError("No usable training games in replay sources")
+                self.epoch_start = s["trained"]
+                self.seen.clear()
+                self.fingerprints.clear()
+                self.cursor = None
+                s.update(epoch=s["epoch"]+1, index=0)
+                break
+            self.cursor, key, source, frames = item
+            s.update(index=self.cursor["index"], total=self.cursor["total"])
+            if key in self.seen:
+                s["duplicates"] += 1
+                continue
+            if frames is None:
+                s["skipped"] += 1
+                continue
+            self.seen.add(key)
+            self.fingerprints.extend(bytes.fromhex(key))
+            if held_out(key):
+                self.validate(frames, source)
+                continue
+            size = int(frames[0, 1])
+            count = len(frames)*size*2
+            games.append((frames, source))
+            s["bySource"][source] += 1
+            s["byMode"][str(size)] += 1
+            s["trained"] += 1
+            s["frames"] += len(frames)
+            s["examples"] += count
+            examples += count
+            if len(games) == 3 or examples >= MAX_ROWS:
+                break
+        if not games:
+            return
+        # One replay wave contains many Adam steps. Taper their rate once
+        # the initial imitation fit stabilizes. Keep the two optimizers
+        # independent when match updates rejoin the schedule.
+        scale = min(1., (400/s["trained"])**.5)
+        cap = {100: .00025, 75: .00004, 40: .000012, 10: .000004}
+        lr = min(cap[s["replayPct"]], max(.000004, .00025*scale))
+        for group in self.learner.optimizer.param_groups:
+            group["lr"] = lr
+        pending = []
+        for frames, source in games:
+            for batch in lessons(frames, source, self.learner.device):
+                if pending and sum(len(a.x) for a in pending)+len(batch.x) > MAX_ROWS:
+                    s["batches"] += self.learner.fit(combine(pending), self.passes)
+                    pending.clear()
+                pending.append(batch)
+        if pending:
+            s["batches"] += self.learner.fit(combine(pending), self.passes)
+        s["passes"] += len(games)*self.passes
+        self.learner.update_candidate()
+        training.model.steps += 1
+        for k in ("updates", "waves", "replayWaves"):
+            training.report[k] += 1

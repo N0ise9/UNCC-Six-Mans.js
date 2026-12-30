@@ -16,7 +16,21 @@ Run `npm run practice:setup-neural` once to install the neural trainer. The sepa
 2. Build the current CUDA simulator with `npm run practice:setup-gpu`. The league needs at least 5 GiB of free GPU memory at startup. Install the [verified Nexto files](TEACHER-PILOT.md) in `sparring/nexto` under the practice data folder.
 3. Pause the previous trainer and wait for it to save. Choose **Start league training** in **Autonomous League**. [Start Norm Practice.cmd](../Start%20Norm%20Practice.cmd) remembers the selected trainer. Training runs independently of Rocket League and never launches the game.
 
-### What Norm learns
+### Learning from the replay library
+
+For an existing league, pause at a saved checkpoint, create an empty `league/replay.enabled` file under the competitive data folder and start the league. The first run reads the existing learner and saves a separate `league/replay-training.pt`. This file becomes the resume point for the same dashboard and desktop controls. The original `league/training.pt` stays frozen. Only the normal independent promotion test can replace the champion that LAN uses.
+
+The reader builds locally with Cargo when needed. It streams files from Replay Training and the directories in its Sources.txt. Keep those drives connected. Norm saves anonymous rank labels, replay fingerprints, progress, optimizer state and weights locally. It does not extract the collection or upload recordings. If the library changes, the scan starts again and skips previously processed games in the current pass. A complete pass starts another epoch.
+
+The trainer uses each available seat at each usable timestamp in standard 1v1, 2v2 and 3v3 play. Replays are network recordings. Individual cars may repeat between updates. Nonplay, incomplete rosters and demolition gaps are excluded. Missing controls are masked. Pitch, yaw and roll are estimated only during clean airborne intervals. A training-only layer predicts motion over 0.25, 1 and 3 seconds, nearby players at one second, likely near-term touches and ball travel following contact. Future frames never enter the driving observations. Pro examples receive weight 1, confirmed all-SSL games 0.95 and other or uncertain examples 0.65.
+
+About 10% of game keys are reserved for evaluation. Every seat stays in the same split. Match GUIDs take priority over replay IDs and file hashes. Older files without shared IDs can leave different recordings of one match undetected. The dashboard compares the changing learner and frozen starting driver over the latest 32 held-out games. Its score averages normalized steering and throttle error scores with F1 for jump, boost and powerslide. Another comparison hides prior inputs. These are imitation metrics. Check the independent full-match results for evidence of stronger play.
+
+The candidate used for replay scores, exports and promotion checks averages the latest driver weights into the previous candidate at 2.5% per accepted learning wave. The optimizer keeps the full-rate weights separately. The checkpoint saves both together.
+
+The first phase devotes all learning waves to replay study. Match evaluation keeps running. Blending requires at least 32 held-out games, three fresh comparisons per stage and a gain of at least three points on both imitation measures. After 1,000 training games and at least 40% of available points against the champion, the replay share falls to 75%. After 5,000 and 50% it falls to 40%. After 20,000, 50% and a post-start promotion it falls to 10%. Draws count for half a point. These are shares of learner waves, independent of elapsed time or minibatch counts. Replay labels never enter the on-policy reward calculation.
+
+### What Norm learns in full matches
 
 One autonomous learner plays full 1v1, 2v2 and 3v3 matches. The GPU runs the physics, drivers and policy updates. Each mode starts with the same practice mix and can adjust it independently. Both sides learn in self-play. Frozen opponents stay fixed through each game.
 

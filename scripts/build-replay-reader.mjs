@@ -19,7 +19,7 @@ export function readReview(exe, args, input, timeout = 90000) {
 
 function compileReader(project, training, example) {
   const root = path.join(project, "companion", "replay-reader");
-  const stream = example === "library";
+  const stream = example === "library" || example === "league_replay";
   const target = path.join(project, "release", stream ? "neural-reader" : training ? "pro-reader" : "replay-reader");
   const windows = !training || process.platform === "win32";
   const triple = "x86_64-pc-windows-msvc";
@@ -57,6 +57,11 @@ export function buildReviewReader(project) {
 export function buildLibraryReader(project) {
   const { exe } = compileReader(project, true, "library");
   return path.join(path.dirname(exe), "examples", "library" + path.extname(exe));
+}
+
+export function buildLeagueReader(project) {
+  const { exe } = compileReader(project, true, "league_replay");
+  return path.join(path.dirname(exe), "examples", "league_replay" + path.extname(exe));
 }
 
 // The local importer and Windows bot use the same worker and decoder.

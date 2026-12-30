@@ -422,6 +422,10 @@ def _roles(cars, ball, d, ids, allies, count, point, own, opponent, gap, delta, 
     committed = carry | ((eta <= .6) & (toward > 200) & (toward > .66*speed)
                          & (_dot(vel, delta) > -80*gap)
                          & ((aim > .3) | (cars[..., 16] < .5) | (toward > .94*speed)))
+    # A replay batch contains consecutive times instead of independent fields.
+    # Resolve the previous role for each row before applying the live rules.
+    if hasattr(history, "previous_roles"):
+        history.previous_roles(cars, ball, d, eta, gap, toward, danger, carry, committed, active)
     if history is not None:
         previous = history.leader
         retained = previous & (_length(history.velocity-ball[:, 3:6])[:, None] <= 600)

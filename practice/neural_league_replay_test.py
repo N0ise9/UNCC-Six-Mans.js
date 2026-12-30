@@ -1,0 +1,184 @@
+import io
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+import league_imitation as imitation
+import league_modes
+import league_replay as replay
+from match_freedom import DirectLearner
+from neural_league_replay_features_test import game
+
+
+def training():
+    return SimpleNamespace(model=DirectLearner("cpu"), home=Path("."), workers=1,
+                           stopped=lambda: False, test=None,
+                           report=dict(updates=0, waves=0, nextExam=150, strengthHistory=[]))
+
+
+def archive(items):
+    for i, (key, frames) in enumerate(items, 1):
+        yield dict(index=i, total=len(items), signature="testing"), key, "ssl", frames
+
+
+class ReplayTests(unittest.TestCase):
+    def test_no_cross_play_or_future_inputs(self):
+        rows, cars = game(size=1, n=240)
+        cars[:, :, :2] = 1000
+        rows[:, 10:13] = 0
+        cars[44, 0, 14:19] = np.nan
+        cars[47:50, 1, 20] = 1.
+        cars[47:50, 1, 16] = 0.
+        a = imitation.lesson(rows, "pro", "cpu")
+        self.assertEqual(a.actions.shape, (480, 8))
+        self.assertTrue(a.actions[88].isnan().all())
+        self.assertEqual(a.actions[95:101:2, 5].tolist(), [1., 0., 0.])
+        self.assertEqual(a.future.shape, (480, imitation.FORECAST))
+        self.assertTrue(a.future[238:, :3][0].isnan().all())
+        self.assertTrue(a.future[0, :18].isfinite().all())
+        self.assertTrue(a.future[:, 21:33].isnan().all())
+        cars[16:, 0, 0] = 2000
+        cars[15:, 0, 14:19] = 1.
+        b = imitation.lesson(rows, "elite", "cpu")
+        self.assertTrue(torch.equal(a.x[:32], b.x[:32]))
+        self.assertFalse(torch.equal(a.future[30, :3], b.future[30, :3]))
+        self.assertTrue((b.weight == .65).all())
+
+    def test_contacts_and_displacements_for_both_teams(self):
+        rows, cars = game(size=1, n=120)
+        cars[:, :, :2] = 1000.
+        cars[15, 0, :2] = 0.
+        rows[:, 10:13] = 0.
+        rows[15:, 11] = 900.
+        rows[:, 8] = np.maximum(np.arange(120)-15, 0)*30.
+        data = imitation.lesson(rows, "ssl", "cpu")
+        self.assertEqual(data.future[:2, 33].tolist(), [1., 0.])
+        self.assertEqual(data.future[0, 34], .5)
+        self.assertGreater(data.future[0, 36], 0.)
+        self.assertAlmostEqual(data.future[0, 10].item(), -data.future[1, 10].item())
+        self.assertTrue(data.future[1, 34:].isnan().all())
+
+    def test_mask_removes_both_sources_of_last_action(self):
+        rows, _ = game()
+        x = imitation.lesson(rows, "pro", "cpu").x
+        before = x.clone()
+        imitation.mask_history(x, 0)
+        start = imitation.BASE_WIDTH+imitation.V3_WIDTH
+        self.assertFalse(x[:, start:start+12].any())
+        self.assertFalse(x[:, -17:-9].any())
+        self.assertTrue(torch.equal(before[:, :start], x[:, :start]))
+
+    def test_practice_can_recover_from_mismatched_controls_without_corrupting_physics(self):
+        rows, _ = game()
+        data = imitation.lesson(rows, "ssl", "cpu")
+        x, y = data.x.clone(), data.actions.clone()
+        imitation.perturb_history(x, probability=1.)
+        start = imitation.BASE_WIDTH+imitation.V3_WIDTH
+        self.assertFalse(torch.equal(x[:, start:start+12], data.x[:, start:start+12]))
+        self.assertFalse(torch.equal(x[:, -17:-9], data.x[:, -17:-9]))
+        self.assertTrue(torch.equal(x[:, :start], data.x[:, :start]))
+        self.assertTrue(torch.equal(x[:, start+12:-17], data.x[:, start+12:-17]))
+        self.assertTrue(torch.equal(x[:, -9:], data.x[:, -9:]))
+        torch.testing.assert_close(data.actions, y, equal_nan=True)
+
+    def test_missing_buttons_and_no_press_do_not_score(self):
+        driver = DirectLearner("cpu")
+        y = torch.ones(8, 8)
+        y[0, :] = torch.nan
+        y[1:4, 5] = 0.
+        raw = torch.zeros(8, 14)
+        counts = imitation._counts(raw, driver.bias, y).tolist()
+        self.assertEqual(counts[2:4], [7, 7])
+        self.assertEqual(counts[10:], [4., 7., 7.])
+        self.assertEqual(imitation.scores([counts])["jumpF1"], 0.)
+        self.assertIsNone(imitation.scores([[0.]*13]))
+
+    @patch.object(replay, "READER", Path(__file__))
+    def test_resume_atomic_with_duplicate_bad_game_and_no_holdout_gradient(self):
+        t = training()
+        clean, _ = game(size=3, n=160)
+        a, b, v = "1"*64, "2"*64, "0"*64
+        self.assertTrue(replay.held_out(v))
+        self.assertFalse(replay.held_out(a))
+        school = replay.ReplaySchool(t)
+        school.reader = archive([(v, clean)])
+        original = [x.detach().clone() for x in t.model.model.parameters()]
+        # Simulate pausing just after validation and before the next game.
+        pauses = iter([False, True])
+        t.stopped = lambda: next(pauses)
+        school.step(t)
+        self.assertEqual(t.report["replayWaves"], 0)
+        self.assertFalse(school.learner.optimizer.state)
+        self.assertTrue(all(torch.equal(p, p0) for p, p0 in zip(t.model.model.parameters(), original)))
+        t.stopped = lambda: False
+        school.reader = archive([(a, clean), (a, clean), ("3"*64, None), (b, clean), ("4"*64, clean)])
+        school.step(t)
+        self.assertEqual(t.model.steps, 1)
+        self.assertTrue(any(not torch.equal(p, p0) for p, p0 in zip(t.model.model.parameters(), original)))
+        for avg, p, p0 in zip(school.learner.candidate.parameters(), t.model.model.parameters(), original):
+            torch.testing.assert_close(avg, torch.lerp(p0, p, .025))
+        s = t.report["replayStudy"]
+        self.assertEqual((s["validation"], s["trained"], s["duplicates"], s["skipped"]), (1, 3, 1, 1))
+        self.assertEqual(s["examples"], 3*6*160)
+        self.assertEqual(s["byMode"]["3"], 3)
+        self.assertEqual(s["bySource"]["ssl"], 3)
+        self.assertEqual(s["passes"], 6)
+        f = io.BytesIO()
+        torch.save(school.state(1), f)
+        f.seek(0)
+        saved = torch.load(f, weights_only=True)
+        again = replay.ReplaySchool(t, saved)
+        self.assertEqual(again.seen, school.seen)
+        self.assertEqual(again.cursor, school.cursor)
+        self.assertEqual(again.checks, school.checks)
+        self.assertTrue(again.learner.optimizer.state)
+        for a, b in zip(again.learner.candidate.parameters(), school.learner.candidate.parameters()):
+            self.assertTrue(torch.equal(a, b))
+        self.assertTrue(all(torch.equal(p, p0) for p, p0 in
+                            zip(again.learner.original.parameters(), original)))
+        saved["waves"] = 2
+        with self.assertRaises(ValueError):
+            replay.ReplaySchool(t, saved)
+
+    def test_long_overtime_does_not_duplicate_examples(self):
+        rows, _ = game(size=2, n=96)
+        with patch.object(replay, "MAX_ROWS", 96):
+            parts = list(replay.lessons(rows, "ssl", "cpu"))
+        self.assertEqual(len(parts), 4)
+        result = imitation.combine(parts)
+        ref = imitation.lesson(rows, "ssl", "cpu")
+        for actual, wanted in zip(result, ref):
+            torch.testing.assert_close(actual, wanted, equal_nan=True)
+
+    @patch.object(replay, "READER", Path(__file__))
+    def test_mixing_needs_field_evidence_and_preserves_rotation(self):
+        t = training()
+        s = replay.ReplaySchool(t)
+        t.report["duelFocusSince"] = 0
+        study = s.study
+        study.update(trained=25000, validation=32, heldOut={"score": 90}, baseline={"score": 50},
+                     noHistory={"score": 55}, noHistoryBaseline={"score": 55})
+        results = [dict(candidateUpdate=i, headToHead=dict(games=24, wins=13, draws=0),
+                        promote=False) for i in range(1, 4)]
+        self.assertEqual(replay.next_share(study, results), 100)
+        study["noHistory"]["score"] = 65
+        self.assertEqual(replay.next_share(study, results[:2]), 100)
+        self.assertEqual(replay.next_share(study, results), 75)
+        study["replayPct"] = 75
+        self.assertEqual(replay.next_share(study, results), 40)
+        played = []
+        for i in range(16):
+            if s.due(t.report):
+                t.report["replayWaves"] += 1
+            else:
+                played.append(league_modes.next_mode(t.report))
+            t.report["waves"] += 1
+        self.assertEqual(played, [1, 2, 1, 3])
+        study["replayPct"] = 40
+        self.assertEqual(replay.next_share(study, results), 40)
+        results[-1]["promote"] = True
+        self.assertEqual(replay.next_share(study, results), 10)

@@ -114,6 +114,7 @@ class Training:
         self.root = home / "competitive"
         self.folder = self.root / "league"
         self.path = self.folder / "training.pt"
+        self.school = self.school_data = None
         self.workers = workers
         self.pool = self.gpu = self.examiner = self.test = None
         self.benchmarks = None
@@ -260,6 +261,7 @@ class Training:
                 or not 1 <= len(saved["history"]) <= 8):
             raise ValueError("Inconsistent autonomous league checkpoint")
         self.model = _restore(device, saved["learner"])
+        self.school_data = saved.get("school")
         self.schedule = Schedule(saved.get("schedule"))
         self.report, self.foundation = r, saved["foundation"]
         self.champion, self.history, self.test = saved["champion"], saved["history"], saved["test"]
@@ -290,6 +292,7 @@ class Training:
         from league_brain import watch
         from league_benchmarks import Benchmarks
         from league_exam import Examiner
+        from league_replay import ENABLED, REPLAY_FILE, ReplaySchool, prepare_reader
         from match_skills import Skills
         from match_train import _pool_capacity
         from neural_sparring import available
@@ -302,6 +305,12 @@ class Training:
                 not available(self.home / "sparring/nexto")):
             raise RuntimeError("The completed Academy and verified Nexto are required")
         academy = Skills.validate(self.home / "academy", export=self.home / "match/skills")
+        # First start forks the complete paused learner, including any partial
+        # promotion test. Never overwrite that original with replay updates.
+        replay_path = self.folder / REPLAY_FILE
+        replay_active = replay_path.is_file() or (self.folder / ENABLED).is_file()
+        if replay_path.is_file():
+            self.path = replay_path
         if self.path.is_file():
             self.resume("cuda", academy)
         else:
@@ -309,6 +318,13 @@ class Training:
                 raise RuntimeError("Missing resumable league checkpoint")
             self.initialise("cuda", academy)
         r = self.report
+        if replay_active:
+            prepare_reader()
+            if replay_path.is_file() and not self.school_data:
+                raise ValueError("Replay checkpoint is missing study data")
+            self.path = replay_path
+            self.school = ReplaySchool(self, self.school_data)
+            self.school_data = None
         league_modes.configure(r)
         r.setdefault("passSince", r["updates"])
         r.setdefault("optimizationPasses", 0)
@@ -354,11 +370,20 @@ class Training:
         if not path.exists():
             self.export(path, self.champion)
 
+    def freeze_candidate(self):
+        model = self.model
+        if self.school:
+            from copy import copy
+            model = copy(model)
+            model.model = self.school.learner.candidate
+        return freeze(model, self.report["updates"])
+
     def checkpoint(self):
         from academy_train import save
         from academy_workers import league_memory
         self.report["hostMemory"] = league_memory()
         save(self.path, dict(format=2, report=self.report, learner=_state(self.model),
+                             school=self.school.state(self.report["replayWaves"]) if self.school else None,
                              foundation=self.foundation, champion=self.champion, history=self.history,
                              index=self.index, test=self.test, schedule=self.schedule.rows,
                              sparring=self.sparring.state(), records=self.records.state(),
@@ -367,7 +392,7 @@ class Training:
                              transfer={mode: list(rows) for mode, rows in self.transfer.items()},
                              netIdleTicks=list(self.idle),
                              fuel={mode: list(rows) for mode, rows in self.fuel.items()}))
-        self.export(self.folder / "candidate.pt", freeze(self.model, self.report["updates"]))
+        self.export(self.folder / "candidate.pt", self.freeze_candidate())
 
     def finish_exam(self, result):
         import league_exam
@@ -436,7 +461,7 @@ class Training:
         r = self.report
         self.poll()
         if self.test is None and exam_due(r):
-            candidate = freeze(self.model, r["updates"])
+            candidate = self.freeze_candidate()
             self.test = league_exam.begin(candidate, self.champion, seed=randbits(62))
             r["comparisons"] = r.get("comparisons", 0)+1
             r["exam"] = league_exam.summary(self.test)
@@ -454,6 +479,9 @@ class Training:
                 self.benchmarks.start(r, checks, r["workers"])
         if self.test is not None:
             self.examiner.schedule(self.test, r["workers"])
+        if self.school and self.school.due(r):
+            self.school.step(self)
+            return
         mode = league_modes.next_mode(r)
         self.gpu.exploration = r["exploration"]
         self.gpu.actor.anchor_weight = r["anchorWeight"]
@@ -497,6 +525,8 @@ class Training:
         if result["updates"]:
             self.model.steps += 1
             self.model.optimizer = self.gpu.actor.optimizer
+            if self.school:
+                self.school.learner.update_candidate()
         self.roll.append((monotonic(), r["fieldSeconds"]))
         elapsed = self.roll[-1][0]-self.roll[0][0]
         if elapsed > 0:
@@ -522,6 +552,8 @@ class Training:
             self.publish("error", error=f"{type(exc).__name__}: {exc}"[:240])
             raise
         finally:
+            if self.school is not None:
+                self.school.close()
             if self.examiner is not None:
                 self.examiner.close()
             if self.pool is not None:
