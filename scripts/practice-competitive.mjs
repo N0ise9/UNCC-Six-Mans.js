@@ -317,6 +317,28 @@ function imitationScores(row) {
   return Object.fromEntries([...analog, ...percent].map(k => [k, row[k]]));
 }
 
+function playStudy(study, updates) {
+  const row = study.playStudy;
+  const keys = ["since", "examples", "distinct", "setups", "contacts", "outcomes"];
+  if (!record(row) || !keys.every(k => count(row[k])) || row.since < study.since || row.since > updates ||
+      row.examples > study.examples || row.distinct > row.examples || row.setups > row.examples ||
+      row.contacts > row.examples || row.outcomes > row.contacts) return;
+  const result = Object.fromEntries(keys.map(k => [k, row[k]]));
+  const run = row.execution;
+  if (!record(run) || !count(run.attempts) || !run.attempts || !count(run.baselineUpdate) ||
+      !count(run.candidateUpdate) || run.baselineUpdate > run.candidateUpdate || run.candidateUpdate > updates)
+    return result;
+  const execution = { attempts:run.attempts, baselineUpdate:run.baselineUpdate, candidateUpdate:run.candidateUpdate };
+  for (const driver of ["baseline", "candidate"]) {
+    const scores = run[driver];
+    if (!record(scores) || !count(scores.contacts) || scores.contacts > run.attempts ||
+        !count(scores.directions) || scores.directions > scores.contacts) return result;
+    execution[driver] = { contacts:scores.contacts, directions:scores.directions };
+  }
+  result.execution = execution;
+  return result;
+}
+
 function replayStudy(row, updates) {
   const fields = ["since", "epoch", "index", "total", "trained", "validation", "skipped",
     "duplicates", "frames", "examples", "passes", "batches", "replayPct"];
@@ -329,6 +351,8 @@ function replayStudy(row, updates) {
   }
   for (const key of ["baseline", "heldOut", "knownControlsBaseline", "knownControls", "noHistoryBaseline", "noHistory"])
     result[key] = imitationScores(row[key]);
+  const plays = playStudy(row, updates);
+  if (plays) result.playStudy = plays;
   if (points(row.filesPerSecond) && row.filesPerSecond > 0 && count(row.examplesPerSecond))
     Object.assign(result, { filesPerSecond:row.filesPerSecond, examplesPerSecond:row.examplesPerSecond });
   if (row.epoch === 1 && row.replayPct === 100 && [75,40,10].includes(row.resumeReplayPct))

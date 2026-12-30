@@ -108,6 +108,32 @@ test("replay study separates optimizer passes, hides replay identifiers and reta
   assert.equal(project().replayStudy,undefined);
 });
 
+test("replay play counts overlap and execution requires two complete, bounded results", () => {
+  const study = { since:57, epoch:1, index:9, total:20, trained:6, validation:3, skipped:0, duplicates:0,
+    frames:10000, examples:40000, passes:8, batches:12, replayPct:100,
+    bySource:{pro:1,ssl:4,elite:1}, byMode:{1:2,2:2,3:2} };
+  const row = { ...leagueReport(), replayStudy:study };
+  const read = () => competitiveSnapshot(row).metrics.replayStudy.playStudy;
+  assert.equal(read(),undefined);
+  const stats = { since:60, examples:30000, distinct:27000, setups:8000, contacts:320, outcomes:290 };
+  const play = study.playStudy = { ...stats, filename:"private" };
+  assert.deepEqual(read(),stats);
+  const trial = play.execution = { baselineUpdate:57, candidateUpdate:65, attempts:12, replay:"private",
+    baseline:{ contacts:0, directions:0 }, candidate:{ contacts:8, directions:5, player:"private" } };
+  assert.deepEqual(read(),{ ...stats, execution:{ baselineUpdate:57, candidateUpdate:65, attempts:12,
+    baseline:{ contacts:0, directions:0 }, candidate:{ contacts:8, directions:5 } } });
+  for (const bad of [{ candidate:null }, { attempts:0 }, { candidateUpdate:69 }, { baselineUpdate:66 },
+    { candidate:{ contacts:4, directions:5 } }, { baseline:{ contacts:13, directions:1 } }]) {
+    play.execution = { ...trial, ...bad };
+    assert.deepEqual(read(),stats);
+  }
+  for (const bad of [{ since:56 }, { since:69 }, { outcomes:321 }, { examples:40001 },
+    { contacts:-1 }, { distinct:30001 }, { setups:2.5 }]) {
+    study.playStudy = { ...stats, ...bad };
+    assert.equal(read(),undefined);
+  }
+});
+
 test("champion checks keep measured active time for current and finished tests only when valid", () => {
   const row = leagueReport(), project = () => competitiveSnapshot(row).metrics;
   assert.equal(project().exam.activeSeconds, undefined);

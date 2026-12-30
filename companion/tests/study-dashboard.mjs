@@ -1997,6 +1997,7 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     const library=byId("leagueReplay");
     await until(()=>visible("leagueReplay")&&library.textContent.includes("Waiting for enough"),"Missing replay study");
+    check(!library.textContent.includes("Reading the play"),"Invented play study data for an older trainer");
     check(!visible("leaguePracticeData")&&!visible("leagueLearning")&&visible("leagueStrength")&&visible("leagueCheck")&&
       byId("competitiveState").textContent.includes("Learning from replays")&&
       byId("leagueMeta").textContent.includes("158,000 player examples")&&
@@ -2009,11 +2010,18 @@ async function verify(firstVisit, skills) {
     study.heldOut={...study.baseline,jumpF1:25,score:52};
     study.noHistoryBaseline={...study.baseline,score:28.5};
     study.noHistory={...study.baseline,score:31.7};
+    study.playStudy={since:157,examples:90000,distinct:85000,setups:18200,contacts:819,outcomes:705};
     window.fastRevision++;
     byId("refresh").click();
     await until(()=>library.textContent.includes("Jump F10%25%"),"Missing held-out button comparison");
     check(library.textContent.includes("Previous controls hidden28.5%31.7%"),"Missing hidden-input test");
     check(!library.textContent.includes("Known air controls"),"Invented an unavailable air control score");
+    check(["90,000 player frames studied since update 157","Counts overlap","Fresh car states85,000",
+      "Within 1 s before a touch18,200","Clear player touches819","Uncontested outcomes705",
+      "Waiting for the starting driver and candidate"].every(text=>library.textContent.includes(text)),
+      "Missing play study counts or pending simulation status");
+    study.playStudy.execution={baselineUpdate:151,candidateUpdate:161,attempts:32,
+      baseline:{contacts:9,directions:0},candidate:{contacts:19,directions:13}};
     study.knownControlsBaseline={...study.baseline,score:39.5};
     study.knownControls={...study.baseline,score:44.8};
     window.fastRevision++;
@@ -2023,6 +2031,11 @@ async function verify(firstVisit, skills) {
       library.textContent.includes("missing prior pitch, yaw and roll as known neutral inputs")&&
       library.textContent.includes("See Champion checks for match results"),"Replay comparisons lost their context or order");
     check(byId("leagueMetrics").textContent.includes("+5 percentage points"),"Wrong change in imitation quality");
+    const execution=library.querySelector('table[aria-label="Replay execution in simulation"]');
+    check(execution&&[...execution.tBodies[0].rows].map(row=>[...row.cells].map(cell=>cell.textContent).join("/")).join("|")===
+      "Starting driver · 151/9/0|Candidate · 161/19/13"&&library.textContent.includes("same 32 situations")&&
+      library.textContent.includes("Only Champion checks decide promotion")&&!library.textContent.includes("Waiting for the starting driver"),
+      "Simulation results lost a driver, mixed up touches and directions or implied promotion");
     const training = byId("leagueTraining").getBoundingClientRect(), checks = byId("leagueExams").getBoundingClientRect();
     if (innerWidth >= 1440) check(training.width+checks.width > innerWidth*.9 && training.right < checks.left &&
       Math.abs(training.top-checks.top)<1,"Wide monitors should show study and champion checks side by side");

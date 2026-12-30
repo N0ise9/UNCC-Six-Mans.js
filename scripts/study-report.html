@@ -717,6 +717,10 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueReplay h3{font-size:16px}
 #leagueReplay p{margin:7px 0}
 #leagueReplay .replayMix{margin:17px 0 20px}
+#leagueReplay .playStudy{border:0;border-top:1px solid var(--line);border-radius:0;margin-top:14px;padding:12px 0 0}
+.playStudy dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 14px;margin:10px 0}
+.playStudy dt{text-transform:none;letter-spacing:0;font-size:13px;font-weight:500}
+.playStudy dd{font-size:17px;font-weight:650;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .replayMix dl{margin-top:8px;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:9px 16px;align-items:center}
 .replayMix dt{letter-spacing:0;text-transform:none;font-size:14px;font-weight:500;color:var(--text)}
 .replayMix dd{display:grid;grid-template-columns:minmax(0,1fr) 6em 4.3em;align-items:center;text-align:right;font-size:14px;font-weight:600}
@@ -6560,6 +6564,29 @@ header>.right{max-width:490px}
     section.append(el('div',title,'label'),items);
     return section;
   }
+  function replayPlayStudy(study,library,quality){
+    const learning=el('section',null,'playStudy'),counts=el('dl');
+    counts.append(desc('Fresh car states',fmt(study.distinct)),desc('Within 1 s before a touch',fmt(study.setups)),
+      desc('Clear player touches',fmt(study.contacts)),desc('Uncontested outcomes',fmt(study.outcomes)));
+    learning.append(el('h3','Reading the play'),
+      el('p',fmt(study.examples)+' player frames studied since update '+fmt(study.since)+'. Counts overlap.'),
+      counts,el('p','Norm studies the approach to anticipate contact. The ball’s path after a clear touch helps Norm infer what the player was aiming for.'));
+    library.append(learning);
+
+    const check=el('section',null,'playStudy'),run=study.execution;
+    check.append(el('h3','Ball touches in simulation'));
+    if(run){
+      const table=el('div',null,'leagueTable');
+      const result=(name,update,driver)=>[name+' · '+fmt(update),fmt(driver.contacts),fmt(driver.directions)];
+      table.append(leagueGrid('Replay execution in simulation',['Driver · update','Touches','Direction matches'],[
+        result('Starting driver',run.baselineUpdate,run.baseline),result('Candidate',run.candidateUpdate,run.candidate)]));
+      check.append(el('p','The candidate and the driver from before replay study each tried the same '+fmt(run.attempts)+
+        (run.attempts===1?' situation':' situations')+' from held-out replays. Both versions stayed fixed.'),table,
+        el('p','A touch counts near the recorded contact time. A direction match also requires a similar hit and ball path.'));
+    }else check.append(el('p','Waiting for the starting driver and candidate to try the same held-out plays.'));
+    check.append(el('p','Only Champion checks decide promotion.'));
+    quality.append(check);
+  }
   function leagueReplayStudy(c,panel,metrics,meta){
     const r=c.replayStudy,{heldOut,baseline,knownControls,knownControlsBaseline,noHistory,noHistoryBaseline}=r;
     const hasKnown=knownControls||knownControlsBaseline;
@@ -6616,6 +6643,7 @@ header>.right{max-width:490px}
       quality.append(el('p','Each control counts equally. Lower error is better. Higher F1 means fewer missed and unnecessary button presses.','sub'));
     }else quality.append(el('p','Waiting for enough recorded inputs to compare both drivers on the same unseen games.'));
     quality.append(el('p','These scores measure imitation on games withheld from training. See Champion checks for match results.','sub'));
+    if(r.playStudy)replayPlayStudy(r.playStudy,library,quality);
     panel.append(library,quality);
   }
   function showLeague(c){
