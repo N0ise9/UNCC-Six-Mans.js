@@ -9,7 +9,7 @@ import gpu_observations as obs
 from gpu_fields import Fields
 from gpu_match import Clock, HZ, SECONDS
 from league_brain import DesignTrace
-from league_design import motion
+import league_memory
 from league_design_sim import Practice, Step, distribution, starts
 from league_large_lessons import reinforce
 from league_precision import device_midpoint
@@ -141,9 +141,9 @@ class Regulation:
         self.previous.copy_(final)
         self.previous[..., 0].copy_(f.pedal)
         self.previous.masked_fill_(clear[..., None], 0.)
-        self.history[:, :-1].copy_(h[:, 1:])
-        self.history[:, -1].copy_(motion(x.flatten(0, 1)))
-        self.history.masked_fill_(clear.flatten()[:, None, None], 0.)
+        self.history.copy_(league_memory.advance(
+            h, x.flatten(0, 1), clear.flatten(),
+            done=done[:, None].expand_as(alive).flatten(), active=alive.flatten()))
         # The reward has already projected the post-reset fields at the
         # driver's exact sampling times, including the next kickoff on a goal.
         self.x.copy_(self.observe(self.reward.attack.forecast))
@@ -212,15 +212,16 @@ class LeaguePractice:
             finally:
                 self.stream.synchronize()
 
-    def run(self, student, frames, seed, scene, regulation, pending, viewer=None, *, planning=None):
+    def run(self, student, frames, seed, scene, regulation, pending, viewer=None, *, planning=None,
+            handover=None):
         began = monotonic()
         initial = info = adjustment = None
         if planning is not None:
             kind = block(planning["replay"], pending)
             planning["replay"] += 1
             if kind:
-                prepared = branches.prepare(frames, seed, student.bias.device,
-                                            targeted=kind == "targeted", focus=planning["focus"])
+                prepared = handover.prepared if handover is not None else branches.prepare(
+                    frames, seed, student.bias.device, targeted=kind == "targeted", focus=planning["focus"])
                 if prepared is None:
                     planning["unavailable"] += 1
                 else:
@@ -243,7 +244,8 @@ class LeaguePractice:
                 field = scene%len(initial[0])
                 car = info.actors[field//branches.COPIES] if info else (scene//HANDOVER)%2*mode
                 trace = DesignTrace(viewer, "large", field, car//mode, mode, car=car)
-            rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS, trace)
+            prior = handover.seats() if handover is not None else None
+            rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS, trace, prior=prior)
             if trace:
                 trace.publish(student, rows)
             bootstrap = ends["large"][1]
@@ -256,3 +258,28 @@ class LeaguePractice:
         samples, optimized, steps = reinforce(student, rows, bootstrap, adjustment=adjustment)
         torch.cuda.synchronize()
         return mode, dict(stats, decisions=samples, optimized=optimized, steps=steps), monotonic()-began, pending
+
+
+class Handover:
+    """Keep only selected pre-action windows as replay chunks pass through."""
+    def __init__(self, frames, seed, device, kind, focus):
+        self.prepared = branches.prepare(frames, seed, device, targeted=kind == "targeted", focus=focus)
+        self.context = {}
+
+    def collect(self, history, start):
+        if self.prepared is None:
+            return
+        _, info = self.prepared
+        width = 2*info.mode
+        # The replay decoder and GPU reset both order blue seats before orange.
+        for i in info.origins:
+            index = i*width-start
+            if 0 <= index < len(history):
+                self.context[i] = history[index:index+width].clone()
+
+    def seats(self):
+        _, info = self.prepared
+        # Each alternative gets the same observed past, never the recorded
+        # commands, outcomes, or history of a replay frame after its origin.
+        rows = torch.stack([self.context[i] for i in info.origins])
+        return rows.repeat_interleave(branches.COPIES, dim=0).flatten(0, 1)

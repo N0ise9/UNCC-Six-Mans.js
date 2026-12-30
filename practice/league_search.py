@@ -277,8 +277,8 @@ class Search:
                     metrics = student.validation.measure(student.model, batch, student.bias)
                     totals[name] = metrics if totals[name] is None else totals[name]+metrics
             else:
-                if s.get("planning") and count == 0:
-                    self.measure_training(students["large"], batch)
+                if s.get("planning"):
+                    self.observe_training(students["large"], frames, batch, count)
                 teach(students, batch, source, self.teacher, examples, seconds)
                 if self.learning is not None:
                     self.learning.retention.observe(batch, int(frames[0, 1]), source, s["trained"]+1)

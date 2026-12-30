@@ -25,13 +25,14 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
     direct = isinstance(weights, Direct)
     network = None
     if direct and getattr(weights.design, "name", None) == "large":
-        from league_brain_activity import encode, planning
+        from league_brain_activity import capture, planning
         history = weights.motion_history
         if history is None:
             history = np.zeros(weights.design.history_shape, np.float32)
         activity = {}
         h1, h2, out = weights.design.trace(x, history, activity=activity)
-        network, = encode(activity)
+        main, memory = capture(activity)
+        network, = main
     else:
         h1, h2, out = layers_for(weights, x)
     if direct and weights.design is not None:
@@ -75,6 +76,8 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
                       int(x[27]), int(x[13]), round(float(x[26])*2)])
     if network is not None:
         row["network"] = network
+        if memory is not None:
+            row["memory"] = memory[0]
         plan = planning(activity)
         if plan is not None:
             row["planning"] = plan[0]

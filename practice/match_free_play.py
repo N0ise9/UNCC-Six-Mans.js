@@ -9,6 +9,7 @@ import numpy as np
 from arena import Controls
 import match_creation
 import match_freedom
+import league_memory
 from match_exchange import Exercise, Exchange, values as _values
 from match_forecast import forecast
 from match_choices import choices
@@ -77,11 +78,13 @@ class Adapter:
         self.weights, self.rng = weights, rng
         self.direct = isinstance(weights, match_freedom.Direct)
         self.design = self.direct and weights.design is not None
-        self.pending_motion = None
+        self.pending_motion = self.pending_facts = None
+        self.extended = False
         if self.design:
             if not weights.precision or rng is not None:
                 raise ValueError("Expected a frozen precision design")
             shape = match_freedom.history_shape(weights.design)
+            self.extended = shape == league_memory.SHAPE
             self.weights = replace(weights, motion_history=np.zeros(shape, np.float32))
         self.context = Context()
         self.senses = self.fast_obs = None
@@ -97,20 +100,42 @@ class Adapter:
         self.held = self.previous = Controls()
         self.last = self.key = self.opening = self.delta = None
 
+    def match_summary(self):
+        """Carry the completed main tick through a same-seat restart only."""
+        if not self.extended:
+            return None
+        memory = self.weights.motion_history[league_memory.SHORT:]
+        if self.pending_facts is not None:
+            memory = league_memory.update_memory(memory, self.pending_facts)
+        return memory[-1].copy()
+
+    def resume_match(self, previous):
+        if self.extended and previous is not None and previous.extended:
+            self.weights.motion_history[-1] = previous.match_summary()
+
     def prepare(self, frame, assignment, proposal):
         if self.design:
             from league_design_cpu import motion
             last, window = self.last, self.weights.motion_history
-            if last and (last.me.id != frame.me.id or last.me.team != frame.me.team
-                         or last.me.demolished != frame.me.demolished
-                         or frame.scores != last.scores or (frame.kickoff and not last.kickoff)
-                         or frame.time < last.time or frame.time-last.time > .15):
+            if last:
+                changed = last.me.id != frame.me.id or last.me.team != frame.me.team or frame.time < last.time
+                restart = (last.me.demolished != frame.me.demolished or frame.scores != last.scores
+                           or (frame.kickoff and not last.kickoff))
+            if last and (changed or restart or frame.time-last.time > .15):
                 from league_senses import Senses
+                carried = self.match_summary() if restart and not changed else None
                 self.context, self.senses = Context(), Senses()
                 self.sequence = self.move = self.opening = self.last = self.pending_motion = None
+                self.pending_facts = None
                 self.previous = Controls()
                 window.fill(0.)
+                if carried is not None:
+                    window[-1] = carried
             elif self.pending_motion is not None:
+                if self.extended:
+                    prior = window[league_memory.SHORT:]
+                    prior[:] = league_memory.update_memory(prior, self.pending_facts)
+                    window = window[:league_memory.SHORT]
                 window[:-1] = window[1:]
                 window[-1] = self.pending_motion
         # The rank describes spawn geometry only. Keep it fixed through
@@ -127,6 +152,8 @@ class Adapter:
             # Commit this sample at the next main observation. Both halves
             # of this decision use exactly the same prior main ticks.
             self.pending_motion = None if frame.me.demolished else motion(x)
+            if self.extended:
+                self.pending_facts = None if frame.me.demolished else league_memory.features(x)
         return x
 
     def step(self, frame, assignment, proposal, *, key=None, prepared=None):
@@ -408,6 +435,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             counts["preparedReceives"] += 1
 
     fresh = True
+    drivers, rivals = [], []
     for tick in range(MAX_SECONDS*MOTOR_HZ if clock else ticks):
         if exam_interval and tick and tick % exam_interval == 0:
             # Keep the arena, controllers and clock alive while training advances.
@@ -427,13 +455,18 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             last_touch = tick-43
             last_contact, shot_in_flight = None, False
             rotation.clear()
+            last_drivers, last_rivals = drivers, rivals
             drivers = [Adapter(weights, rng, home=home, foundation=foundation) for _ in slots]
+            for current, old_driver in zip(drivers, last_drivers):
+                current.resume_match(old_driver)
             if mentor:
                 observers = [Adapter(None, None) for _ in slots]
                 mentor_checks, mentor_counts, mentor_roles = Outcomes(1-side), Counter(), Rotation()
             if self_play:
                 rival_rotation.clear()
                 rivals = [Adapter(exercise.weights, None, home=home, foundation=foundation) for _ in slots]
+                for current, old_driver in zip(rivals, last_rivals):
+                    current.resume_match(old_driver)
 
         remaining = clock.remaining if clock else max(0., window_clock-(tick-paused_ticks)/MOTOR_HZ)
         scoreboard = (prior[0]+score[0], prior[1]+score[1])

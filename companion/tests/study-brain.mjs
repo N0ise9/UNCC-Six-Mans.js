@@ -75,6 +75,23 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
     row.frames.forEach(v => { v.planning=plan.toString("base64"); });
     save(row);
     assert.deepEqual(read(source).sample, row);
+    const memory = Buffer.alloc(1296);
+    memory.fill(255, 8, 12);
+    memory[16] = 64;
+    row.frames.forEach(v => { v.memory=memory.toString("base64"); });
+    save(row);
+    assert.deepEqual(read(source).sample, row);
+    for (const broken of [undefined, Buffer.alloc(1295).toString("base64"),
+      Buffer.alloc(1296, 128).toString("base64"), Buffer.alloc(1296, 1).toString("base64")]) {
+      row.frames[1].memory=broken;
+      save(row);
+      assert.equal(read(source).sample,null);
+    }
+    row.frames[1].memory=memory.toString("base64");
+    row.frames.forEach(v => { delete v.planning; });
+    save(row);
+    assert.equal(read(source).sample,null);
+    row.frames.forEach(v => { delete v.memory; v.planning=plan.toString("base64"); });
     plan[48]=128;
     row.frames[1].planning=plan.toString("base64");
     save(row);

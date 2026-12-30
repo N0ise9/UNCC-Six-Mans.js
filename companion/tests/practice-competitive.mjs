@@ -118,6 +118,13 @@ test("large network keeps mirrored games apart from confirmation while GPU pract
   assert.equal(project().regulationSeats, undefined);
   assert.equal(report.parallel, true);
   assert.equal(report.history, 32);
+  assert.equal(report.matchMemory, undefined);
+  Object.assign(architecture, { memoryTimes:[2,8,25], matchMemory:true });
+  assert.deepEqual(project().memoryTimes, [2,8,25]);
+  assert.equal(project().matchMemory, true);
+  architecture.memoryTimes = [2,8,25,"private"];
+  assert.equal(project().matchMemory, undefined);
+  assert.equal(project().memoryTimes, undefined);
   assert.equal(report.candidate, 106);
   assert.equal(report.learner, 108);
   assert.equal(report.actorParams, 4669045);

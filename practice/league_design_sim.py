@@ -10,8 +10,8 @@ import torch.nn.functional as F
 
 import gpu_observations as obs
 from gpu_fields import Fields
-from league_design import motion
 from league_design_lessons import joint_raw
+import league_memory
 from league_precision import device_midpoint
 from league_rewards import Reward
 from league_senses import DeviceSenses
@@ -371,19 +371,19 @@ class Practice:
         return batch
 
     @torch.no_grad()
-    def play(self, students, size, initial, seed, ticks, trace=None):
+    def play(self, students, size, initial, seed, ticks, trace=None, *, prior=None):
         caller = torch.cuda.current_stream()
         if self.stream is None:
             self.stream = torch.cuda.Stream(device=caller.device)
         self.stream.wait_stream(caller)
         with torch.cuda.stream(self.stream):
             try:
-                return self._play(students, size, initial, seed, ticks, trace)
+                return self._play(students, size, initial, seed, ticks, trace, prior)
             finally:
                 # All model updates and the reader run on the caller's stream.
                 self.stream.synchronize()
 
-    def _play(self, students, size, initial, seed, ticks, trace):
+    def _play(self, students, size, initial, seed, ticks, trace, prior=None):
         state, clock = initial
         seats = len(state)*size*2
         groups = {name: slice(i*seats, (i+1)*seats) for i, name in enumerate(students)}
@@ -391,7 +391,10 @@ class Practice:
         batch = self._batch(size, n, len(groups), seed)
         batch.load(state.repeat(len(groups), 1), clock.repeat(len(groups), 1), seed)
         shape, = {getattr(s.model, "history_shape", (6, 32)) for s in students.values()}
-        history = state.new_zeros((n*size*2, *shape))
+        if prior is not None and (prior.shape != (n*size*2, *shape) or prior.dtype != state.dtype
+                                  or prior.device != state.device):
+            raise ValueError("Wrong replay history for simulation seats")
+        history = state.new_zeros((n*size*2, *shape)) if prior is None else prior
         sampler = batch.sampler(students, history, self.tails)
 
         def act(x):
@@ -407,8 +410,9 @@ class Practice:
         for t in range(ticks):
             row = batch.advance(act, history, n, t, trace)
             rollout.append(row)
-            history = torch.cat((history[:, 1:], motion(row.x)[:, None]), 1)
-            history.masked_fill_((row.terminal | ~row.active)[:, None, None], 0.)
+            history = league_memory.advance(
+                history, row.x, row.terminal | ~row.active, active=row.active,
+                done=(~batch.live[:n])[:, None].expand(n, 2*size).flatten())
         x = batch.x[:n].flatten(0, 1)
         return rollout, {name: (g, students[name].model(x[g], history[g])[0][:, -1])
                          for name, g in groups.items()}

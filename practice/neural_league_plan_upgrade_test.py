@@ -17,6 +17,10 @@ from neural_league_intent_test import timeline
 ADDED = ("plan.weight", "plan.bias", "feedback.weight")
 
 
+def added(name):
+    return name in ADDED or name.startswith("memory")
+
+
 def observations():
     x = torch.randn(5, INPUTS)*.25
     x[:, -8:] = 0.
@@ -30,7 +34,7 @@ def observations():
 def legacy(x, h):
     """Produce a real AdamW and PPO step in the exact pre-planner layout."""
     old = LargeStudent("cpu")
-    model = {k: v for k, v in old.model.named_parameters() if k not in ADDED}
+    model = {k: v for k, v in old.model.named_parameters() if not added(k)}
     optimizers = {
         "optimizer": torch.optim.AdamW([*model.values(), *old.aux.parameters()], lr=.00008),
         "ppo": torch.optim.Adam(model.values(), lr=.000003),
@@ -45,7 +49,7 @@ def legacy(x, h):
         old.model.feedback.weight.zero_()
         expected = old.model(x, h)
     state = old.state()
-    state["model"] = {k: v for k, v in state["model"].items() if k not in ADDED}
+    state["model"] = {k: v for k, v in state["model"].items() if not added(k)}
     state["metrics"] = [[1.]*21, [1.]*LargeAccuracy.legacy]
     state.update({key: opt.state_dict() for key, opt in optimizers.items()})
     return state, expected
@@ -76,7 +80,7 @@ class PlanUpgrade(TestCase):
                 params += list(student.aux.named_parameters())
             index = 0
             for name, p in params:
-                if name in ADDED:
+                if added(name):
                     self.assertNotIn(p, optimizer.state)
                     continue
                 for value, tensor in original["state"][index].items():
@@ -101,7 +105,7 @@ class PlanUpgrade(TestCase):
                                        student.model(x, h, planning=True), rtol=0., atol=0.)
 
     def test_versioned_export_keeps_both_controller_formats_strict(self):
-        model, (x, h) = Policy(), observations()
+        model, (x, h) = Policy(memory=False), observations()
         packet = model.export()
         self.assertEqual(packet["version"], 2)
         original = dict(packet, version=1, weights={k: v for k, v in packet["weights"].items()

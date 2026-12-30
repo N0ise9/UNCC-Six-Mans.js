@@ -1,11 +1,12 @@
-"""Deep driving policy using the current scene and a causal 32-tick window."""
+"""Driving policy with fine motion history and multi-timescale attention."""
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from league_design_cpu import BITS, DEMO, ENTITIES, MOTION, PRESENT, ROLES
-from league_large_cpu import (CONTEXT, DEPTH, EXPAND, HEADS, HISTORY, KEY, LAGS,
-                              LATENT, NAME, PAD_COUNT, PAD_START, PAD_STOP, SCALE, WIDTH)
+from league_large_cpu import (CONTEXT, DEPTH, EXPAND, EXTENDED_HISTORY, HEADS, HISTORY,
+                              KEY, LAGS, LATENT, MEMORY_ROWS, NAME, PAD_COUNT, PAD_START,
+                              PAD_STOP, SCALE, WIDTH)
 from match_freedom import INPUTS, PRESSES
 
 
@@ -14,9 +15,9 @@ class Policy(nn.Module):
 
     name = NAME
     width = WIDTH
-    history_shape = HISTORY
+    history_shape = EXTENDED_HISTORY
 
-    def __init__(self):
+    def __init__(self, *, memory=True):
         super().__init__()
         self.input = nn.Linear(len(CONTEXT), WIDTH)
         self.query = nn.Linear(WIDTH, 3*LATENT)
@@ -34,6 +35,21 @@ class Policy(nn.Module):
         # Append to keep both optimizers' original parameter order on upgrade.
         self.plan = nn.Linear(WIDTH, 48)
         self.feedback = nn.Linear(48, WIDTH, bias=False)
+        self.memory_enabled = memory
+        if memory:
+            # Append modules after the v2 weights. A standalone parameter
+            # would be enumerated ahead of them by both optimizers.
+            with torch.random.fork_rng(devices=[]):
+                self.memory_query = nn.Linear(WIDTH, LATENT)
+                self.memory = nn.Linear(HISTORY[1], 2*LATENT)
+                self.memory_position = nn.Embedding(MEMORY_ROWS, 2*LATENT)
+                nn.init.normal_(self.memory_position.weight, std=.1)
+                self.memory_pool = nn.Linear(LATENT, WIDTH, bias=False)
+                # The first update can teach the residual projection while
+                # preserving every initial action and value estimate.
+                nn.init.zeros_(self.memory_pool.weight)
+        else:
+            self.history_shape = HISTORY
         with torch.no_grad():
             self.actor.weight.mul_(.1)
             self.actor.bias.zero_()
@@ -97,17 +113,32 @@ class Policy(nn.Module):
 
     def forward(self, x, history, *, inspect=False, activity=None, planning=False):
         if (x.ndim != 2 or x.shape[1] != INPUTS or not len(x)
-                or history.shape != (len(x), *HISTORY)):
-            raise ValueError("Expected a batch of observations and 32 motion samples per car")
+                or history.shape not in ((len(x), *HISTORY), (len(x), *EXTENDED_HISTORY))):
+            raise ValueError("Expected a batch of observations with a compatible history per car")
+        short = history[:, :HISTORY[0]]
         h = self.input(x.index_select(1, self.indices))
-        queries = self.query(F.layer_norm(h, (WIDTH,))).view(len(x), 3, HEADS, KEY)
+        projection = F.layer_norm(h, (WIDTH,))
+        queries = self.query(projection).view(len(x), 3, HEADS, KEY)
         record = [] if activity is not None else None
         context = torch.cat((self._attention(queries[:, 0], *self._entities(x), record),
                              self._attention(queries[:, 1], *self._pads(x), record),
-                             self._attention(queries[:, 2], *self._timeline(x, history), record)), 1)
+                             self._attention(queries[:, 2], *self._timeline(x, short), record)), 1)
         if activity is not None:
-            activity.update(pools=record, history=history, projection=h, queries=queries, context=context)
+            activity.update(pools=record, history=short, projection=h, queries=queries, context=context)
         h = h+self.pool(context)
+        # Legacy examples have no summaries. Omitting this bias-free branch
+        # has the same output as a window with four invalid summary rows.
+        if self.memory_enabled and history.shape[1] == EXTENDED_HISTORY[0]:
+            memory = history[:, HISTORY[0]:]
+            valid = memory[..., -1] > 0.
+            memory = memory.masked_fill(~valid[..., None], 0.)
+            request = self.memory_query(projection).view(len(x), HEADS, KEY)
+            content = self.memory(memory)+self.memory_position.weight
+            pooled = self._attention(request, content, valid, record)
+            delta = self.memory_pool(pooled)
+            h = h+delta
+            if activity is not None:
+                activity.update(memory=memory, memoryQuery=request, memoryContext=pooled, memoryDelta=delta)
         first = hidden = F.layer_norm(h, (WIDTH,))
         for i, block in enumerate(self.blocks):
             if activity is None:
@@ -145,4 +176,4 @@ class Policy(nn.Module):
     def export(self):
         weights = {key: value.detach().float().cpu().numpy().copy()
                    for key, value in self.state_dict().items()}
-        return dict(version=2, name=self.name, weights=weights)
+        return dict(version=3 if self.memory_enabled else 2, name=self.name, weights=weights)

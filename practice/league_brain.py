@@ -157,9 +157,13 @@ class DesignTrace(Trace):
                   sample("earned"), actions.clamp(-1, 1), torch.stack(self.credits), torch.stack(self.boost))
         packet = self._render(self.side, self.size, *(v[:length].cpu().numpy() for v in values))
         if activity is not None:
-            from league_brain_activity import encode, planning
-            for frame, data in zip(packet["frames"], encode(activity, length), strict=True):
+            from league_brain_activity import capture, planning
+            network, memory = capture(activity, length)
+            for frame, data in zip(packet["frames"], network, strict=True):
                 frame["network"] = data
+            if memory is not None:
+                for frame, data in zip(packet["frames"], memory, strict=True):
+                    frame["memory"] = data
             supervised = student.aux(second) if hasattr(student, "aux") else None
             plans = planning(activity, supervised)
             if plans is not None:

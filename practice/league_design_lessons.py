@@ -29,7 +29,7 @@ class Examples(NamedTuple):
     play: torch.Tensor
 
 
-def window(x, reset, main, owner=None, length=6):
+def window(x, reset, main, owner=None, length=6, *, memory=None):
     # A midpoint uses the same completed motor intervals as its owner.
     # Construct histories in time and seat order *before* shuffling decisions.
     main = torch.as_tensor(main, device=x.device)
@@ -41,7 +41,8 @@ def window(x, reset, main, owner=None, length=6):
     index = main[prior.clamp_min(0)]
     valid = prior >= first[owner, None]
     time = design.motion(x)
-    return (time[index]*valid[:, :, None, None]).transpose(1, 2).contiguous()
+    samples = (time[index]*valid[:, :, None, None]).transpose(1, 2)
+    return samples.contiguous() if memory is None else torch.cat((samples, memory), 2)
 
 
 def boost_history(x, rows, owner_ticks):
@@ -69,6 +70,7 @@ def spans(frames, stride):
 @torch.no_grad()
 def batches(frames, device, inverse=None, *, large=False, validation=False):
     count = 2*int(frames[0, 1])
+    carry = None
     # Context overlaps. Each seat at each scored timestamp occurs exactly once.
     for first, i, stop in spans(frames, 54_000//count):
         # Cover the five-second intent target through 60 Hz, with room
@@ -79,9 +81,15 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
         # Share the GPU's tick assignments between both history encodings.
         owner = torch.searchsorted(main, torch.arange(len(x), device=x.device), right=True)-1
         boost_history(x, rows, main[owner])
-        history = window(x, reset, main, owner, length=32 if large else 6)
-        actions, future, decisions = design_targets(rows, inverse)
         s = slice(i-first, stop-first)
+        memory = None
+        if large:
+            from league_memory import SHORT
+            from league_memory_replay import summaries
+            memory, carry = summaries(x, rows, reset, main, owner, s, carry)
+        history = window(x, reset, main, owner, length=SHORT if large else 6, memory=memory)
+        del memory
+        actions, future, decisions = design_targets(rows, inverse)
         if large:
             from league_large_targets import targets
             from league_large_accuracy import previous_actions

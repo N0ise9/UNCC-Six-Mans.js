@@ -6,7 +6,7 @@ import torch
 
 from league_design_lessons import Examples
 from league_imitation import FORECAST, SOURCE_WEIGHT
-from league_large_cpu import HISTORY, INPUTS
+from league_large_cpu import HISTORY, EXTENDED_HISTORY, INPUTS
 import league_intent as intent
 import league_large_targets as sequence
 import league_play_targets as play
@@ -16,7 +16,8 @@ _KEYS = tuple((source, size) for source in SOURCE_WEIGHT for size in (1, 2, 3))
 _RECENT, _ARCHIVE, _PER_GAME = 14, 28, 16
 _MINIMUM, _SAMPLE = 128, 256
 _CREDIT = 8
-_FEATURES = INPUTS + prod(HISTORY)
+_OLD_FEATURES = INPUTS + prod(HISTORY)
+_FEATURES = INPUTS + prod(EXTENDED_HISTORY)
 _LABELS = (8, FORECAST, play.LABELS + play.WIDTH + sequence.WIDTH + intent.WIDTH + 3)
 
 
@@ -43,6 +44,8 @@ def _picks(batch, rng):
     # Only normalized observations and history are compressed. Preserve all
     # targets, including missing controls, unknown outcomes and prior buttons.
     features = torch.cat((x, h.flatten(1)), 1).half().cpu()
+    if h.shape[1:] == HISTORY:
+        features = torch.nn.functional.pad(features, (0, _FEATURES-_OLD_FEATURES))
     targets = torch.cat(labels, 1).cpu()
     return torch.from_numpy(clocks[take]), features, targets
 
@@ -71,7 +74,7 @@ class Retention:
         self.cursor = self.reviewed = self.rehearsals = 0
         self.banks = {k: dict(recent=[], archive=[], older=0, credit=0) for k in _KEYS}
         if saved is not None:
-            if saved.get("version") != 1 or set(saved["banks"]) != set(_KEYS):
+            if saved.get("version") not in (1, 2) or set(saved["banks"]) != set(_KEYS):
                 raise ValueError("Unknown retention checkpoint")
             self.rng.bit_generator.state = saved["rng"]
             self.cursor, self.reviewed, self.rehearsals = (saved[k] for k in ("cursor", "reviewed", "rehearsals"))
@@ -83,20 +86,27 @@ class Retention:
                 if (len(recent) > _RECENT or len(archive) != min(older, _ARCHIVE)
                         or not 0 <= bank["credit"] <= 2*_SAMPLE):
                     raise ValueError("Unbounded retention bank")
+                checked = []
                 for trained, (clocks, x, labels) in recent + archive:
                     n = len(clocks)
+                    if saved["version"] == 1 and x.shape == (n, _OLD_FEATURES):
+                        # Unknown past observations stay masked. No replay of
+                        # the current game can reconstruct the old context.
+                        x = torch.nn.functional.pad(x, (0, _FEATURES-_OLD_FEATURES))
                     if (not 0 < n <= _PER_GAME or clocks.shape != (n,) or trained < 0
                             or x.shape != (n, _FEATURES) or labels.shape != (n, sum(_LABELS))
                             or x.dtype != torch.float16 or labels.dtype != torch.float32
                             or not clocks.isfinite().all() or not x.isfinite().all() or labels.isinf().any()
                             or not labels[:, -_LABELS[2]:][..., :play.LABELS].isfinite().all()):
                         raise ValueError("Invalid retained examples")
-                self.banks[key] = dict(recent=list(recent), archive=list(archive), older=older, credit=bank["credit"])
+                    checked.append((trained, (clocks, x, labels)))
+                self.banks[key] = dict(recent=checked[:len(recent)], archive=checked[len(recent):],
+                                       older=older, credit=bank["credit"])
 
     @torch.no_grad()
     def observe(self, batch, mode, source, trained):
         if (not isinstance(batch, Examples) or (source, mode) not in self.banks
-                or batch.x.shape[1:] != (INPUTS,) or batch.history.shape[1:] != HISTORY
+                or batch.x.shape[1:] != (INPUTS,) or batch.history.shape[1:] not in (HISTORY, EXTENDED_HISTORY)
                 or tuple(v.shape[1] for v in batch[2:]) != _LABELS):
             raise ValueError("Expected labeled large-driver training data")
         chunk = _picks(batch, self.rng)
@@ -151,16 +161,16 @@ class Retention:
                 continue
             ids = torch.tensor(chosen, dtype=torch.long)
             x, history = x.index_select(0, ids).to(device=device, dtype=torch.float32).split(
-                (INPUTS, prod(HISTORY)), 1)
+                (INPUTS, prod(EXTENDED_HISTORY)), 1)
             targets = labels.index_select(0, ids).to(device).split(_LABELS, 1)
             self.rehearsals += 1
             self.reviewed += len(ids)
             bank["credit"] -= len(ids)
-            return Examples(x, history.reshape(-1, *HISTORY), *targets), *key
+            return Examples(x, history.reshape(-1, *EXTENDED_HISTORY), *targets), *key
         return None
 
     def state(self):
-        return dict(version=1, rng=self.rng.bit_generator.state, cursor=self.cursor,
+        return dict(version=2, rng=self.rng.bit_generator.state, cursor=self.cursor,
                     rehearsals=self.rehearsals, reviewed=self.reviewed, banks=self.banks)
 
     def report(self):

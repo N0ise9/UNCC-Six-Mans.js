@@ -73,7 +73,7 @@ class Learning:
                 raise ValueError("Contender generation changed during rehearsal")
             # Creating a teacher must not change the learner's random draws.
             with torch.random.fork_rng(devices=[]):
-                teacher = Policy().requires_grad_(False).eval()
+                teacher = Policy(memory=packet["design"]["version"] == 3).requires_grad_(False).eval()
             teacher.load_state_dict(packet["design"]["weights"], strict=True)
             self.teachers[update] = teacher.to(data.x.device)
         teacher = self.teachers[update]

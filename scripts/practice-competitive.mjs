@@ -553,6 +553,11 @@ function architectureSearch(row) {
     const learning = replayLearning(row.learning, row.trained, output.learner);
     if (learning && count(output.learner)) output.learning = learning;
     if (count(row.history) && row.history > 0) output.history = row.history;
+    if (row.history === 32 && row.matchMemory === true && Array.isArray(row.memoryTimes) &&
+        row.memoryTimes.length === 3 && [2, 8, 25].every((v, i) => row.memoryTimes[i] === v)) {
+      output.memoryTimes = [2, 8, 25];
+      output.matchMemory = true;
+    }
     if (count(row.regulationSeats) && row.regulationSeats && row.regulationSeats % 192 === 0 &&
         count(row.pendingRegulation) && row.pendingRegulation < row.regulationSeats / 192) {
       output.regulationSeats = row.regulationSeats;

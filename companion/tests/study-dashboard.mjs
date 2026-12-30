@@ -2962,6 +2962,40 @@ async function verify(firstVisit, skills) {
     byId("brainMaps").click();
     check(!visible("brainLinked")&&visible("brainNetwork")&&when===byId("brainScrub").value&&
           !graph.querySelector("[inactive]"),"Display toggle changed the playback or left a stale highlight");
+    const context = new Uint8Array(1296);
+    context.fill(255,8,12);
+    context[16]=64;
+    context[784]=64;
+    const v2 = training.frames[0];
+    training.frames=[{...v2,memory:btoa(String.fromCharCode(...context))}];
+    training.leagueUpdate++;
+    training.updated=Date.now()+1;
+    byId("refresh").click();
+    await until(()=>visible("brainContext"),"Missing play memory");
+    check(byId("brainParameterCount").textContent==="4,854,374" &&
+      byId("brainContextAttention").textContent.includes("25 s · 100%") &&
+      byId("brainContextFlow").querySelectorAll("canvas").length===4 &&
+      byId("brainPools").querySelectorAll("article").length===4, "Incomplete memory attention maps");
+    const memoryMaps=byId("brainContextFlow").querySelectorAll("canvas");
+    for (const [index,title] of [[0,"2 s · X"],[3,"Memory adjustment"]]) {
+      const map=memoryMaps[index],box=map.getBoundingClientRect();
+      map.onpointermove({clientX:box.left+1,clientY:box.top+1});
+      check(byId("brainNetworkRead").textContent.includes(title) &&
+        byId("brainNetworkRead").textContent.includes("+1.016"),"Misaligned memory activity on "+title);
+    }
+    layout();
+    byId("brainConnections").click();
+    check(graph.textContent.includes("Memory 25 s") && graph.textContent.includes("Memory Match") &&
+      graph.textContent.includes("Attention") && byId("brainLinkScope").textContent.includes("4,854,374"),
+      "Missing play memory in the connected network");
+    byId("brainMaps").click();
+    training.frames=[v2];
+    training.leagueUpdate++;
+    training.updated=Date.now()+1;
+    byId("refresh").click();
+    await until(()=>!visible("brainContext"),"Prior driver inherited play memory");
+    check(!visible("brainContextChannels")&&!visible("brainContextAttention")&&
+      byId("brainParameterCount").textContent==="4,784,038","Legacy driver retained v3 memory");
     byId("brainFirst").click();
     training.frames=[frame];
     Object.assign(training,{architecture:"motion",hiddenWidth:128,leagueUpdate:71});

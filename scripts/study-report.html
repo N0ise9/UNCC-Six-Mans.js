@@ -1178,6 +1178,14 @@ footer{margin:20px 3px;max-width:1030px}
 .brainSignal.full #brainHistory{aspect-ratio:32/22.4}
 .brainSignal.full .brainLayers figcaption b{display:inline}
 #brainAttention{display:grid;grid-template-columns:1fr 1.15fr 1.15fr;gap:14px;margin-top:14px}
+@media(min-width:611px){#brainAttention.extended{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:1100px){#brainPools.extended{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(min-width:841px) and (max-width:1099px){#brainPools.extended{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#brainPools.extended .neuralPool:first-child:not(.expanded){grid-column:auto}
+#brainContextFlow{grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr))}
+#brainContextFlow canvas{height:68px}
+#brainContextFlow .neuralFigure figcaption{flex-wrap:wrap}
+#brainContextFlow article:last-child canvas{height:clamp(140px,8vw,180px)}
 #brainNetwork{margin-top:14px}
 #brainNetwork h3{font-size:14px;margin:0 0 6px}
 #brainNetwork p{margin:6px 0}
@@ -1958,6 +1966,10 @@ header>.right{max-width:490px}
           </div>
           <p class="sub">The network uses <span id="brainParameterCount">4,734,838</span> parameters to turn field observations and motion history into controls and a value estimate. Gold outlines the five axis adjustments for the selected button combination.</p>
           <p id="brainNetworkRead" class="sub"></p>
+          <div id="brainContext" hidden>
+            <div class="row"><h2>Play memory</h2><span class="sub">2 s · 8 s · 25 s · Match</span></div>
+            <div class="neuralFlow" id="brainContextFlow"></div>
+          </div>
           <div class="neuralFlow" id="brainFlow"></div>
           <div id="brainPlan" hidden>
             <div class="row"><h2>Planning the next play</h2><span class="tag mint">48 predictions</span></div>
@@ -1972,6 +1984,7 @@ header>.right{max-width:490px}
         <details id="brainNotes">
           <summary>How to read the brain</summary>
           <p>Mint marks positive activity and purple marks negative activity. Brightness saturates at ±1. Inputs are rounded to hundredths. Full network cells use a compressed scale and show approximate values on inspection. Each row of an attention map is a separate head. Brighter blue means a higher share. Ranks for teammates and rivals follow predicted arrival time. Attention describes how signals are mixed and cannot explain intent.</p>
+          <p id="brainContextHelp" hidden>Play memory summarizes movement, boost, touches and pressure. Each row covers a different time scale. Memory adjustment shows the signal added before the first hidden block. A head can give a row a large share while the adjustment stays small.</p>
           <p id="brainReturnHelp">The model predicts a discounted total of future rewards. This estimate can be negative and does not give a win probability. <span id="brainRewardNote"></span></p>
           <p>The model makes 15 main decisions per second. <span id="brainPrecisionNote" hidden>Between main decisions, the driver can adjust direct controls once. The buttons show the initial request. When available, the boost readout includes the second request and actual use across the entire decision. </span>White marks show the model's center for each axis before exploration. Self-play samples button presses using the displayed probabilities. The large LAN driver presses at 50% or higher. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
           <p>Norm attacks to the right. The dashed path projects up to three seconds without another touch. The time estimates assume the ball stays on this path. A new hit changes the forecast.</p>
@@ -5947,10 +5960,16 @@ header>.right{max-width:490px}
     });
     // Byte layout shared with league_brain_activity.encode. Keep the main
     // observation, model activations, controls and pitch on one frame clock.
-    const neuralMaps=[];
+    const neuralMaps=[],memoryStart=19018;
+    const memoryTimes=['2 s','8 s','25 s','Match'];
+    const memoryFields=['X','Upfield','Height','Speed X','Upfield speed','Vertical speed','Boost','Grounded',
+      'Ball X','Ball upfield','Ball height','Ball speed X','Ball upfield speed','Ball vertical speed','Touch',
+      ...['Teammates','Opponents'].flatMap(team=>['Available','Upfield','Upfield speed','Speed','Boost','Airborne','Ball pressure','Possible control'].map(field=>team+' · '+field)),
+      'Evidence weight'];
+    const parameterCount=frame=>frame.memory?'4,854,374':frame.planning?'4,784,038':'4,734,838';
     const token=(group,i)=>group===0?['Ball','Teammate 1','Teammate 2','Rival 1','Rival 2','Rival 3'][i]:
-      group===1?'Pad '+(i+1):((32-i)/15).toFixed(2)+'s ago';
-    const groups=['Ball and cars','Boost pads','Motion'];
+      group===1?'Pad '+(i+1):group===3?memoryTimes[i]:((32-i)/15).toFixed(2)+'s ago';
+    const groups=['Ball and cars','Boost pads','Motion','Play memory'];
     const groupSizes=[6,34,32],controls=['Throttle','Steer','Pitch','Yaw','Roll'];
     const offsets=['None','Jump','Boost','Jump + boost','Slide','Jump + slide','Boost + slide','All three'];
     const actorNames=[...controls,...controls.map(k=>k+' spread'),'Jump','Boost','Powerslide'];
@@ -5973,7 +5992,7 @@ header>.right{max-width:490px}
       return table;
     }
     const signedRamp=ramp(false),probabilityRamp=ramp(true);
-    let bytes=null,byteFrame=null,lastFull=false,addPlanning=null;
+    let bytes=null,byteFrame=null,lastFull=false,addPlanning=null,addMemory=null;
     function createCircuit(){
       let cursor=0;
       function part(parent,name,cols,rows,{label,order,attention=false,canvas,caption,scope}={}){
@@ -6037,7 +6056,7 @@ header>.right{max-width:490px}
         return layer;
       }
       const stack=(id,title,cls)=>{const a=el('article',null,cls);a.append(el('h3',title));$(id).append(a);return a;};
-      groupSizes.forEach((n,g)=>{
+      function attentionMap(n,g){
         const layer=part($('brainAttention'),groups[g],n,4,{attention:true,caption:'4 heads',
           label:i=>'Head '+(1+Math.floor(i/n))+' · '+token(g,i%n),order:i=>4*(i%n)+Math.floor(i/n)});
         const peak=el('small');layer.canvas.after(peak);
@@ -6048,13 +6067,15 @@ header>.right{max-width:490px}
           peak.title='Largest share in a single head · Head '+(1+Math.floor(at/n));
           if(peak.textContent!==text)peak.textContent=text;
         };
-      });
+        return layer.canvas.parentElement;
+      }
+      groupSizes.forEach(attentionMap);
       part(null,'History',32,32,{canvas:$('brainHistory'),label:i=>token(2,Math.floor(i/32))+' · '+motionNames[i%32]});
       const first=stack('brainFlow','Input & attention');
       part(first,'Field projection',32,16);
       const channel=i=>groups[Math.floor(i/64)]+' · Head '+(1+Math.floor(i/16)%4)+' · Channel '+(1+i%16);
       part(first,'Queries',32,6,{label:channel});
-      groupSizes.forEach((n,g)=>{
+      function channels(n,g){
         const a=stack('brainPools',groups[g],'neuralPool');
         const expand=el('button','Expand'),title=el('div',null,'row');
         expand.type='button';expand.setAttribute('aria-expanded','false');
@@ -6070,7 +6091,9 @@ header>.right{max-width:490px}
         part(a,'Keys  |  Values',128,n,{scope:groups[g],caption:n+' × 128',
           label:i=>token(g,Math.floor(i/128))+' · '+(i%128<64?'Key':'Value')+' · Head '+(1+Math.floor(i/16)%4)+' · Channel '+(1+i%16),
           order:i=>Math.floor(i/128)*64+i%64+(i%128>=64?n*64:0)});
-      });
+        return a;
+      }
+      groupSizes.forEach(channels);
       part(first,'Mixed values',32,6,{label:channel});
       part(first,'Combined state',32,16);
       for(let i=1;i<=4;i++){
@@ -6107,8 +6130,23 @@ header>.right{max-width:490px}
         part(aux,'Play outcomes',15,2);
         part(aux,'Controls and field',32,4);
         aux.append(el('small','These raw training outputs help Norm learn. They are omitted from LAN play.'));
-        if(cursor!==19018)throw Error('Mismatched plan map layout');
+        if(cursor!==memoryStart)throw Error('Mismatched plan map layout');
         addPlanning=null;
+      };
+      addMemory=()=>{
+        attentionMap(4,3).id='brainContextAttention';
+        const summaries=stack('brainContextFlow','Recent play');
+        part(summaries,'Rolling summaries',32,4,{caption:'4 × 32',
+          label:i=>memoryTimes[Math.floor(i/32)]+' · '+memoryFields[i%32]});
+        const attention=stack('brainContextFlow','Memory attention');
+        const label=i=>channel(192+i);
+        part(attention,'Memory queries',16,4,{label});
+        channels(4,3).id='brainContextChannels';
+        part(attention,'Memory mix',16,4,{label});
+        const projection=stack('brainContextFlow','Input to block 1');
+        part(projection,'Memory adjustment',32,16);
+        if(cursor!==memoryStart+1296)throw Error('Mismatched memory map layout');
+        addMemory=null;
       };
     }
     // A grouped topology diagram. Edges encode data flow, never estimates
@@ -6164,7 +6202,7 @@ header>.right{max-width:490px}
         show('brainLinkInspect',n?(selected?'Pinned · ':'')+n.title+' · '+(n.detail||''):
           'Point to a circle to trace its incoming and outgoing links. Click or press Enter to pin it.');
       }
-      function build(full,plan,aux){
+      function build(frame,full,plan,aux,memory){
         nodes=[];edges=[];selected=hover=null;svg.replaceChildren();
         const defs=add(svg,'defs',{});
         for(const [id,color] of [['brainArrow','#9cc6e2'],['brainArrowOn','#eff7ff']]){
@@ -6218,6 +6256,7 @@ header>.right{max-width:490px}
         const inData=[['Car',0,15],['Ball & race',15,17],['Other cars',32,65],['Context',97,469],
           ['Boost pads',566,136],['Field & inputs',702,180]].map(([title,from,n])=>[title,inputs('inputs',from,n),n]);
         if(full)inData.push(['History',signals(288,1024),1024]);
+        if(memory)memoryTimes.forEach((time,i)=>inData.push(['Memory '+time,signals(memoryStart+16+32*i,32),32]));
         let layer=column('Input',0,inData);
         function groups(name,start,n,divisions){
           const m=n/divisions;
@@ -6231,6 +6270,19 @@ header>.right{max-width:490px}
           // After the attention matrices, history, projection, queries,
           // keys and values and 192 mixed values comes the 512-wide state.
           const state=11424;
+          if(memory){
+            const attention=column('Attention',1,[
+              ['Field projection',signals(1312,512),512],
+              ...['Ball and cars','Boost pads','Motion'].map((name,i)=>[name,signals(state-192+64*i,64),64]),
+              ['Memory adjustment',signals(memoryStart+784,512),512]
+            ]);
+            // The field supplies the queries. Short history feeds only the
+            // motion group, and the four longer summaries share one pool.
+            wire(layer.slice(0,6),attention);
+            wire(layer.slice(6,7),attention.slice(3,4));
+            wire(layer.slice(7),attention.slice(4));
+            layer=attention;
+          }
           step('Merge',1,groups('Combined state',state,512,4));
           for(let i=0;i<4;i++){
             const start=state+512+1536*i;
@@ -6262,14 +6314,14 @@ header>.right{max-width:490px}
         svg.style.minWidth=Math.round(width*.8)+'px';
         svg.style.maxWidth=Math.round(width*1.32)+'px';
         $('brainPlanKey').hidden=!plan;
-        show('brainLinkScope',full?(plan?'4,784,038':'4,734,838')+' driving parameters grouped by layer':
+        show('brainLinkScope',full?parameterCount(frame)+' network parameters grouped by layer':
           'Sampled view · 96 signals from each displayed hidden layer');
         highlight();
       }
       function draw(frame){
         const full=!!frame.network,plan=!!frame.planning,aux=plan&&frame.planning.length===1008;
-        const key=[full,plan,aux].join('/');
-        if(shape!==key){build(full,plan,aux);shape=key;}
+        const memory=!!frame.memory,key=[full,plan,aux,memory].join('/');
+        if(shape!==key){build(frame,full,plan,aux,memory);shape=key;}
         for(const n of nodes){
           const val=n.read(frame);
           const level=Math.min(1,Math.abs(val));
@@ -6319,6 +6371,7 @@ header>.right{max-width:490px}
         $('brainInputs').closest('.brainSignal').classList.toggle('full',full);
       }
       if(!full){
+        $('brainContextHelp').hidden=true;
         bytes=byteFrame=null;
         if(links.active())links.draw(frame);
         return;
@@ -6326,12 +6379,21 @@ header>.right{max-width:490px}
       if(byteFrame!==frame){
         const plan=frame.planning?atob(frame.planning):'';
         if(plan&&addPlanning)addPlanning();
-        const next=Uint8Array.from(atob(frame.network)+plan,c=>c.charCodeAt(0));
+        const memory=frame.memory?atob(frame.memory):'';
+        if(memory&&addMemory)addMemory();
+        // Reserve the training-only decoder slots in LAN packets so that
+        // memory maps and links use the same byte positions in both feeds.
+        const payload=atob(frame.network)+plan;
+        const next=Uint8Array.from(memory?payload.padEnd(memoryStart,'\0')+memory:payload,c=>c.charCodeAt(0));
         if(bytes?.length!==next.length)pin=focus=null;
         bytes=next;byteFrame=frame;
         $('brainPlan').hidden=!plan;
         if($('brainPlanAux'))$('brainPlanAux').hidden=plan.length!==756;
-        show('brainParameterCount',plan?'4,784,038':'4,734,838');
+        $('brainContext').hidden=$('brainContextHelp').hidden=!memory;
+        if($('brainContextAttention'))$('brainContextAttention').hidden=$('brainContextChannels').hidden=!memory;
+        $('brainAttention').classList.toggle('extended',!!memory);
+        $('brainPools').classList.toggle('extended',!!memory);
+        show('brainParameterCount',parameterCount(frame));
       }
       if(links.active()){links.draw(frame);return;}
       show('brainNetworkTime','Main decision '+fmt(frame.tick)+' · '+fmt(sample.leagueUpdate??sample.generation));
@@ -7802,6 +7864,7 @@ header>.right{max-width:490px}
       fmt(s.pendingRegulation)+' of '+fmt(s.regulationSeats/192)+' replays collected for the next regulation batch.':
       'Each training replay adds one simulation batch. Three in four batches aim to advance five-minute matches by 6.4 seconds. The others start from replay positions when available.';
     $('leagueLargeModel').textContent='Norm uses '+fmt(s.history)+' previous motion samples and the current field. '+
+      (s.matchMemory&&s.memoryTimes?.length?'Play memory adds summaries over '+s.memoryTimes.map(t=>fmt(t)+' s').join(', ')+' and the match. ':'')+
       (s.planning?'In replays he predicts button changes up to 3 seconds ahead and events like carries and challenges over 2 and 5 seconds.':
         'During replay training he predicts controls 0.1, 0.25, 0.5 and 1 second ahead, plus the movement of the ball and other cars at 0.5 and 1 second.');
     $('leagueLargeBatches').replaceChildren(leagueGrid('Simulation batches by mode and starting point',

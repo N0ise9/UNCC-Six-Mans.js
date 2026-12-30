@@ -10,6 +10,7 @@ import torch
 
 import league_design_check as check
 import league_live
+import league_memory
 import match_brain
 import neural_league_design_live_test as fixtures
 from competitive_checks import driver
@@ -89,7 +90,7 @@ class LargeLive(TestCase):
         first = sim.neural_frame(0)
         adapter, other = Adapter(actor, None), Adapter(actor, None)
         samples, windows = [], []
-        expected = np.zeros((32, 32), np.float32)
+        expected = np.zeros(league_memory.SHAPE, np.float32)
         for tick in range(36):
             f = replace(first, time=tick/15, me=replace(first.me, boost=20+tick))
             x = adapter.prepare(f, None, None)
@@ -100,7 +101,8 @@ class LargeLive(TestCase):
             self.assertEqual(action, fixtures.command(actor.design, x, expected))
             mid = midpoint(x, f, action)
             self.assertEqual(adapter.midpoint(f), fixtures.command(actor.design, mid, expected))
-            expected = np.vstack((expected[1:], motion(x)))
+            expected[:32] = np.vstack((expected[1:32], motion(x)))
+            expected[32:] = league_memory.update_memory(expected[32:], league_memory.features(x))
         self.assertFalse(other.weights.motion_history.any())
         np.testing.assert_array_equal(output_for(actor, x), actor.design(x, windows[0]))
         probe = np.stack(samples), np.stack(windows)
@@ -109,6 +111,9 @@ class LargeLive(TestCase):
         with self.assertRaises(ValueError):
             check.parity(self.model, actor.design, (probe[0], probe[1][:, -6:]))
         adapter.step(replace(f, scores=(1, 0)), None, None)
+        self.assertFalse(adapter.weights.motion_history[:-1].any())
+        np.testing.assert_array_equal(adapter.weights.motion_history[-1], expected[-1])
+        adapter.step(replace(f, time=0.), None, None)
         self.assertFalse(adapter.weights.motion_history.any())
 
     def test_lan_brain_samples_the_executed_large_network(self):
@@ -123,7 +128,7 @@ class LargeLive(TestCase):
             seat.step(replace(frame, time=i/15), bots_only=True)
         _, actor, generation, f, obs, ctrl, move = session.brain.offer.call_args.args
         window = actor.motion_history.copy()
-        self.assertEqual(window.shape, (32, 32))
+        self.assertEqual(window.shape, league_memory.SHAPE)
         self.assertGreater(window[:, -1].sum(), 6)
         seat.step(replace(frame, time=10/15), bots_only=True)
         np.testing.assert_array_equal(actor.motion_history, window)
@@ -134,6 +139,13 @@ class LargeLive(TestCase):
             self.assertEqual(row[name], match_brain._activity(values[:96]))
         preview = match_brain.snapshot("lan", actor, generation, "LAN", 0, 1, [row])
         self.assertEqual((preview["hiddenWidth"], preview["architecture"]), (512, "large"))
+        match = seat.direct.match_summary()
+        self.assertGreater(match[-1], 0.)
+        seat.reset(same_game=True)
+        np.testing.assert_array_equal(seat.direct.match_summary(), match)
+        self.assertFalse(seat.direct.weights.motion_history[:-1].any())
+        seat.reset()
+        self.assertFalse(seat.direct.match_summary().any())
 
     @torch.no_grad()
     def test_training_brain_samples_conditioned_axes_up_to_terminal_tick(self):
@@ -144,7 +156,7 @@ class LargeLive(TestCase):
         score = SimpleNamespace(credits=torch.zeros(1, 2, 8))
         rows = []
         for i in range(3):
-            row = SimpleNamespace(x=torch.zeros(2, INPUTS), past=torch.zeros(2, 32, 32),
+            row = SimpleNamespace(x=torch.zeros(2, INPUTS), past=torch.zeros(2, *league_memory.SHAPE),
                                   a=torch.zeros(2, 8), earned=torch.zeros(2), value=torch.zeros(2),
                                   terminal=torch.tensor([False, i == 1]))
             row.a[1, 5:] = 1.
@@ -165,7 +177,7 @@ class LargeLive(TestCase):
     def test_layer_capture_matches_cpu_and_preserves_control_and_rng(self):
         cpu = driver(self.winner).design
         x = torch.randn(5, INPUTS)*.3
-        h = torch.randn(5, 32, 32)
+        h = torch.randn(5, *league_memory.SHAPE)
         h[..., -1] = 1.
         h[0] = 0.
         state = torch.get_rng_state()

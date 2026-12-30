@@ -10,10 +10,11 @@ from league_brain import watch
 from league_design import NAMES
 import league_design_check as check
 import league_exam
+import league_memory
 from neural_sparring import available
 from league_inverse import Inverse
 from league_large_lessons import LargeStudent, Reference
-from league_large_play import LeaguePractice, GROUP, SEATS
+from league_large_play import LeaguePractice, Handover, GROUP, SEATS, block
 from league_search import CHECKPOINT, Corpus, Search, initial, restore
 from match_freedom import _parameters
 from league_large_accuracy import BUTTONS
@@ -57,6 +58,7 @@ class LargeTraining(Search):
         super().__init__(home, workers)
         self.file = self.folder/FILE
         self.sim = LeaguePractice()
+        self.handover = None
         self.progress = None
 
     def run(self, watch=True):
@@ -108,7 +110,8 @@ class LargeTraining(Search):
                 (s["stage"] != "practice") != bool(s.get("parallel"))):
             raise ValueError("Inconsistent large-driver checkpoint")
         self.restore_review()
-        s["regulationSeats"] = GROUP*SEATS
+        s.update(regulationSeats=GROUP*SEATS, history=league_memory.SHORT,
+                 memoryTimes=list(league_memory.TIMES), matchMemory=True)
         self.rows["large"]["params"] = sum(p.numel() for p in student.model.parameters())
         s["actorParams"] = self.rows["large"]["params"]-sum(p.numel() for p in student.model.critic.parameters())
         s.setdefault("planning", planning_state())
@@ -157,6 +160,18 @@ class LargeTraining(Search):
         super().remember(item)
 
     @torch.no_grad()
+    def observe_training(self, student, frames, batch, count):
+        if not count:
+            self.measure_training(student, batch)
+            plan = self.s["planning"]
+            plan["focus"] = rehearsal_focus(plan["targeted"], self.s["practiceTiming"])
+            kind = block(plan["replay"], self.s["pendingRegulation"])
+            self.handover = Handover(frames, 104322+self.s["trained"], student.bias.device,
+                                     kind, plan["focus"]) if kind else None
+        if self.handover is not None:
+            self.handover.collect(batch.history, count)
+
+    @torch.no_grad()
     def measure_training(self, student, batch):
         # A systematic sample of the current replay, before augmentation
         # or fitting. Avoid striding by a multiple of the roster size.
@@ -179,10 +194,10 @@ class LargeTraining(Search):
         viewer = watch(self.home, self.report["parentGeneration"], s["offset"]+s["trained"])
         stats = s["simStats"]
         plan = s["planning"]
-        plan["focus"] = rehearsal_focus(plan["targeted"], s["practiceTiming"])
         mode, report, seconds, s["pendingRegulation"] = self.sim.run(
             students["large"], frames, 104321+s["trained"], s["trained"]-1,
-            stats["regulation"], s["pendingRegulation"], viewer, planning=plan)
+            stats["regulation"], s["pendingRegulation"], viewer, planning=plan, handover=self.handover)
+        self.handover = None
         if mode is None:
             s["message"] = "Learning from replays and preparing the next GPU match batch"
             return

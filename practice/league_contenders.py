@@ -56,7 +56,7 @@ def _validate(packet, result):
             or not 0 <= result["championUpdate"] < update or type(packet["update"]) is not int
             or packet["update"] != update
             or packet["precision"] is not True or packet["design"]["name"] != "large"
-            or packet["design"]["version"] != 2):
+            or packet["design"]["version"] not in (2, 3)):
         raise ValueError("Incompatible frozen contender")
     # Reuse the inference validators without initializing a trainable model
     # or consuming random draws owned by the learner.

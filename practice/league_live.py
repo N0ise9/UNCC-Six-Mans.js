@@ -164,7 +164,8 @@ def load(home, generation):
                 name = archive["architecture"].item()
                 if (name == "large") != large:
                     raise ValueError("Architecture does not match the selected champion family")
-                version = 2 if large and "plan.weight" in weights else 1
+                version = (3 if large and "memory_pool.weight" in weights else
+                           2 if large and "plan.weight" in weights else 1)
                 policy = _design(dict(name=name, version=version, weights=weights))
                 extra = 1+len(weights)
             if (header.dtype != np.int64 or not valid_header

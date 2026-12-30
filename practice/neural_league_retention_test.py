@@ -7,7 +7,7 @@ import torch
 from league_design_lessons import Examples
 from league_large_accuracy import Validation
 from league_retention import Retention, _LABELS, _PER_GAME, _KEYS
-from league_large_cpu import HISTORY, INPUTS
+from league_large_cpu import HISTORY, EXTENDED_HISTORY, INPUTS
 from league_play_targets import PRIORITY
 
 
@@ -28,6 +28,23 @@ def game(index, size=16, offset=0):
 
 
 class RetentionTests(TestCase):
+    def test_old_examples_keep_short_history_and_new_context_round_trips(self):
+        r = Retention()
+        r.observe(game(1), 2, "pro", 1)
+        old = r.state()
+        old["version"] = 1
+        rows = old["banks"]["pro", 2]["recent"]
+        trained, (clock, x, labels) = rows[0]
+        rows[0] = (trained, (clock, x[:, :-128].clone(), labels))
+        restored = Retention(old)
+        fresh = game(2)
+        h = torch.ones(len(fresh.x), *EXTENDED_HISTORY)
+        restored.observe(fresh._replace(history=h), 2, "pro", 2)
+        bank = Retention(restored.state()).state()["banks"]["pro", 2]["recent"]
+        self.assertTrue(torch.equal(bank[0][1][1][:, :-128], x[:, :-128]))
+        self.assertFalse(bank[0][1][1][:, -128:].any())
+        self.assertTrue(bank[1][1][1][:, -128:].eq(1).all())
+
     def test_warmup_only_past_distinct_data_and_preserves_observations_and_missing_labels(self):
         r = Retention()
         for i in range(1, 9):

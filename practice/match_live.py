@@ -208,6 +208,7 @@ class Driver:
         return self.weights is not self.session.weights or self.actor is not getattr(self.session, "actor", None)
 
     def reset(self, same_game=False):
+        prior = getattr(self, "direct", None) if same_game and not self.changed else None
         self.weights = self.session.weights
         self.actor = getattr(self.session, "actor", None)
         self.autonomous = isinstance(self.actor, Direct)
@@ -234,6 +235,7 @@ class Driver:
             self.direct = Adapter(self.actor, None, home=getattr(self.session, "home", None),
                                   foundation=None if getattr(self.session, "control_mode", None) == "champion"
                                   else self.weights)
+            self.direct.resume_match(prior)
 
     def step(self, f, roster=(), *, bots_only=False):
         if getattr(self.session, "unavailable", False):
@@ -248,7 +250,7 @@ class Driver:
             seat = me.id, me.team, me.demolished, f.scores
             if self.design_seat is not None and (seat != self.design_seat
                     or f.kickoff and self.was_kickoff is False):
-                self.reset(same_game=True)
+                self.reset(same_game=seat[:2] == self.design_seat[:2])
             self.design_seat = seat
         tick = round(120*f.time)
         self.touch |= f.touched

@@ -46,6 +46,18 @@ class MatchPlayer(TestCase):
         client.initialize()
         return client
 
+    def test_game_end_while_already_idle_also_discards_match_context(self):
+        client = self.create()
+        client.previous = object()
+        with patch.object(client.driver, "reset") as reset:
+            client.get_output(packet(1., Phase.Paused))
+            client.get_output(packet(2., Phase.Paused))
+            reset.assert_called_once_with(True)
+            reset.reset_mock()
+            client.get_output(packet(3., Phase.Ended, ball=False))
+            client.get_output(packet(4., Phase.Ended, ball=False))
+            reset.assert_called_once_with(False)
+
     def test_atomic_latest_generation_and_mismatched_academy(self):
         self.assertEqual(available(self.home), 8123)
         self.assertFalse(load(self.home)[1][0].flags.writeable)

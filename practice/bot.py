@@ -126,10 +126,12 @@ class MatchBot(Bot):
         with self.session.lock:
             self.driver = Driver(self.session)
             self.previous = self.roster = self.stamp = None
+            self.carrying_match = False
 
     def _idle(self, same_game=False):
-        if self.previous is not None:
+        if self.previous is not None or (not same_game and getattr(self, "carrying_match", False)):
             self.driver.reset(same_game)
+            self.carrying_match = same_game
         self.previous = self.roster = self.stamp = None
         return flat.ControllerState()
 

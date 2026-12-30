@@ -14,14 +14,16 @@ const unit = n => Number.isInteger(n) && Math.abs(n) <= 100;
 const game = n => within(n, 20_000);
 const car = row => vector(row, 6, game) && bit(row[0]) && within(row[4], 10) && bit(row[5]);
 
-// The first 288 bytes are three token-by-head matrices. A head sums
-// to one (within nearest-byte rounding) or zero for a masked pool.
-function validNetwork(text) {
-  if (typeof text !== "string" || text.length !== 24352 || !/^[A-Za-z0-9+/]{24350}==$/.test(text)) return false;
+// Attention comes first in both packets. Each head sums to one within
+// nearest-byte rounding, or zero when there is no history to read.
+function validNetwork(text, memory = false) {
+  const packetLength = memory ? 1296 : 18262;
+  if (typeof text !== "string" || text.length !== 4*Math.ceil(packetLength/3)) return false;
   const bytes = Buffer.from(text, "base64");
-  if (bytes.length !== 18262 || bytes.includes(128, 288)) return false;
+  if (bytes.length !== packetLength || bytes.includes(128, memory ? 16 : 288) ||
+      bytes.toString("base64") !== text) return false;
   let offset = 0;
-  for (const length of [6, 34, 32]) {
+  for (const length of memory ? [4] : [6, 34, 32]) {
     for (let head = 0; head < 4; head++) {
       let sum = 0;
       for (let i = 0; i < length; i++) sum += bytes[offset + 4*i + head];
@@ -91,6 +93,10 @@ function project(row, source) {
       if (raw.planning !== undefined || row.frames[0].planning !== undefined) {
         if (!validPlan(raw.planning, lan) || raw.planning.length !== row.frames[0].planning?.length) return null;
         sample.planning = raw.planning;
+      }
+      if (raw.memory !== undefined || row.frames[0].memory !== undefined) {
+        if (!sample.planning || !validNetwork(raw.memory, true) || row.frames[0].memory === undefined) return null;
+        sample.memory = raw.memory;
       }
     }
     if (league !== undefined && raw.boost) {

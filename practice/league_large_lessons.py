@@ -45,23 +45,30 @@ class LargeStudent(Student):
 
     def _restore(self, saved):
         weights = saved["model"]
-        upgrade = "plan.weight" not in weights
-        if upgrade:
-            # A legacy network starts with exactly its old policy and critic.
-            # Grow the optimizer groups immediately before the auxiliary head.
-            additions = ("plan.weight", "plan.bias", "feedback.weight")
-            if any(k in weights for k in additions):
-                raise ValueError("Incomplete planning weights")
-            old = len(list(self.model.parameters()))-len(additions)
-            with torch.no_grad():
-                self.model.feedback.weight.zero_()
+        # Only accept complete generations. Missing individual memory tensors
+        # in a v3 checkpoint must never silently reset a learned branch.
+        names = tuple(name for name, _ in self.model.named_parameters())
+        planner = ("plan.weight", "plan.bias", "feedback.weight")
+        memory = tuple(k for k in names if k.startswith("memory"))
+        additions = ()
+        for keys, label in ((planner, "planning"), (memory, "memory")):
+            if all(k not in weights for k in keys):
+                additions += keys
+            elif additions or any(k not in weights for k in keys):
+                raise ValueError(f"Incomplete {label} weights")
+        if additions:
+            old = len(names)-len(additions)
+            if names[old:] != additions:
+                raise ValueError("Unexpected controller parameter order")
+            if planner[0] in additions:
+                nn.init.zeros_(self.model.feedback.weight)
             current = self.model.state_dict()
             weights = dict(weights, **{k: current[k] for k in additions})
         self.model.load_state_dict(weights)
         self.aux.load_state_dict(saved["aux"])
         for key, optimizer in (("optimizer", self.optimizer), ("ppo", self.ppo)):
             state = saved[key]
-            if upgrade:
+            if additions:
                 group, = state["param_groups"]
                 ids = group["params"]
                 if ids != list(range(old+(2 if key == "optimizer" else 0))):

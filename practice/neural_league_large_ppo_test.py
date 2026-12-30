@@ -32,10 +32,11 @@ def rollout(student, size, ticks=2):
 
 class Eager(unittest.TestCase):
     def test_active_samples_and_early_termination(self):
-        # Fix the random four-seat case so this tests the two-pass path.
-        # A high-divergence sample can validly stop after one pass.
+        # Exercise both passes on four active seats. Keep this synthetic
+        # update below the divergence cutoff independent of history width.
         torch.manual_seed(1)
         student = LargeStudent("cpu")
+        student.ppo.param_groups[0]["lr"] = 1e-7
         turns, bootstrap = rollout(student, 7)
         for step in turns:
             step.active.zero_()
@@ -59,7 +60,7 @@ class Captured(unittest.TestCase):
         eager.capture = False
         for n in (128, 149, 128):
             training = sample(128, "cuda")
-            training = training._replace(history=torch.randn(128, 32, 32, device="cuda"),
+            training = training._replace(history=torch.randn(128, *fast.model.history_shape, device="cuda"),
                 play=torch.cat((training.play, torch.rand(128, sequence.WIDTH, device="cuda")), 1))
             for student in (eager, fast):
                 student.fit(training, None, TRANSFER_END, "ssl", defer=True)

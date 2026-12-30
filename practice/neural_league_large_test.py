@@ -60,6 +60,9 @@ class LargeDriverTest(unittest.TestCase):
         np.testing.assert_allclose(actual, reference[0].detach().numpy(), atol=2e-6)
 
     def test_motion_order_every_tick_and_driving_gradients(self):
+        # Exercise all legacy paths in isolation. A fresh memory branch has
+        # a deliberately zero output until its first optimization step.
+        self.model = large.Policy(memory=False)
         past = self.past.requires_grad_()
         raw, hidden = self.model(self.x, past)
         self.assertEqual(tuple(hidden.shape), (6, 512))

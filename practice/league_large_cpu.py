@@ -12,6 +12,8 @@ WIDTH, EXPAND, DEPTH = 512, 1024, 4
 HEADS, KEY = 4, 16
 LATENT = HEADS*KEY
 HISTORY = (32, 32)
+MEMORY_ROWS = 4
+EXTENDED_HISTORY = (HISTORY[0]+MEMORY_ROWS, HISTORY[1])
 # The observation compresses the Academy objective out of the field context.
 # Each canonical pad has x, y, signed size (zero when absent), cooldown/10.
 PAD_START = BASE_WIDTH + FIELD.start - (V5_WIDTH - V4_WIDTH) + 1
@@ -89,14 +91,21 @@ class Policy:
 
     def __init__(self, packet):
         if (not isinstance(packet, dict) or type(packet.get("version")) is not int
-                or packet["version"] not in (1, 2) or packet.get("name") != NAME
+                or packet["version"] not in (1, 2, 3) or packet.get("name") != NAME
                 or not isinstance(packet.get("weights"), dict)):
             raise ValueError("Unknown large league controller format")
         weights, shapes = packet["weights"], _shapes()
-        self.planning = packet["version"] == 2
+        self.planning = packet["version"] >= 2
         if self.planning:
             shapes.update({"plan.weight": (48, WIDTH), "plan.bias": (48,),
                            "feedback.weight": (WIDTH, 48)})
+        self.memory_enabled = packet["version"] == 3
+        if self.memory_enabled:
+            self.history_shape = EXTENDED_HISTORY
+            shapes.update({"memory_query.weight": (LATENT, WIDTH), "memory_query.bias": (LATENT,),
+                           "memory.weight": (2*LATENT, HISTORY[1]), "memory.bias": (2*LATENT,),
+                           "memory_position.weight": (MEMORY_ROWS, 2*LATENT),
+                           "memory_pool.weight": (WIDTH, LATENT)})
         if set(weights) != set(shapes):
             raise ValueError("Inconsistent large league controller layers")
         self.w = {}
@@ -115,6 +124,8 @@ class Policy:
         content = self._linear(name, tokens)
         if name == "temporal":
             content += self.w["position"]
+        elif name == "memory":
+            content += self.w["memory_position.weight"]
         key, value = np.tanh(content).reshape(len(tokens), 2, HEADS, KEY).transpose(1, 0, 2, 3)
         scores = (key*query).sum(-1)*np.float32(KEY**-.5)
         scores[~valid] = -1e4
@@ -126,11 +137,14 @@ class Policy:
         return (weights[..., None]*value).sum(0).ravel()
 
     def trace(self, x, history, *, activity=None):
-        if any(not isinstance(a, np.ndarray) or a.shape != shape or a.dtype != np.float32
-               or not np.isfinite(a).all() for a, shape in ((x, (INPUTS,)), (history, HISTORY))):
-            raise ValueError("Expected a finite observation and 32 motion samples")
+        if (not isinstance(x, np.ndarray) or x.shape != (INPUTS,) or x.dtype != np.float32
+                or not isinstance(history, np.ndarray) or history.shape not in (HISTORY, self.history_shape)
+                or history.dtype != np.float32 or not np.isfinite(x).all() or not np.isfinite(history).all()):
+            raise ValueError("Expected a finite observation and compatible motion history")
+        short = history[:HISTORY[0]]
         h = self._linear("input", x[CONTEXT])
-        query = self._linear("query", _norm(h)).reshape(3, HEADS, KEY)
+        projection = _norm(h)
+        query = self._linear("query", projection).reshape(3, HEADS, KEY)
         entities = np.empty((6, 64), np.float32)
         entities[:, :63] = x[ENTITIES]
         entities[:, 63] = ROLES
@@ -139,10 +153,20 @@ class Policy:
         record = [] if activity is not None else None
         context = np.concatenate((self._attention("entities", query[0], entities, visible, record),
                                   self._attention("pads", query[1], *_pad_tokens(x), record),
-                                  self._attention("temporal", query[2], *_timeline(x, history), record)))
+                                  self._attention("temporal", query[2], *_timeline(x, short), record)))
         if activity is not None:
-            activity.update(pools=record, history=history, projection=h, queries=query, context=context)
+            activity.update(pools=record, history=short, projection=h, queries=query, context=context)
         h = h+self._linear("pool", context)
+        if self.memory_enabled and history.shape == EXTENDED_HISTORY:
+            memory = history[HISTORY[0]:]
+            valid = memory[:, -1] > 0.
+            memory = np.where(valid[:, None], memory, np.float32(0.))
+            request = self._linear("memory_query", projection).reshape(HEADS, KEY)
+            pooled = self._attention("memory", request, memory, valid, record)
+            delta = self.w["memory_pool.weight"] @ pooled
+            h = h+delta
+            if activity is not None:
+                activity.update(memory=memory, memoryQuery=request, memoryContext=pooled, memoryDelta=delta)
         first = hidden = _norm(h)
         for i in range(DEPTH):
             r = self._linear(f"blocks.{i}.0", hidden)
