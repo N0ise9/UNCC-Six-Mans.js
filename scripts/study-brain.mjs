@@ -2,7 +2,7 @@
 // identities out of the dashboard, even if future writers add more fields.
 import fs from "node:fs";
 import path from "node:path";
-import { architectures } from "./practice-competitive.mjs";
+import { architectures, rankingProgress, shadowAudit } from "./practice-competitive.mjs";
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const bit = n => n === 0 || n === 1;
@@ -15,14 +15,36 @@ const game = n => within(n, 20_000);
 const car = row => vector(row, 6, game) && bit(row[0]) && within(row[4], 10) && bit(row[5]);
 const controls = row => vector(row, 8, (v, i) => i < 5 ? within(v, 1) : bit(v));
 const plays = new Set(["driver", "left", "right", "press", "slow", "jump", "slide", "coast",
-  "rise", "dive", "rollLeft", "rollRight", "boost", "turnLeft", "turnRight", "reverse", "dodge", "straight"]);
-const pathPoints = row => vector(row, 3, p => vector(p, 3, n => Number.isInteger(n) && within(n, 50_000)));
+  "rise", "dive", "rollLeft", "rollRight", "boost", "turnLeft", "turnRight", "reverse", "dodge", "straight", "learned"]);
+const position = p => vector(p, 3, n => Number.isInteger(n) && within(n, 50_000));
+const pathPoints = row => vector(row, 3, position);
+const distances = row => vector(row, 3, n => range(n, 50_000));
+
+function forecastDetails(data, mode) {
+  if (!within(data?.gain, 100) || !range(data.sigma, 100) ||
+      !distances(data.ballError) || !distances(data.carError) ||
+      !Array.isArray(data.others) || data.others.length > 2*mode-1) return;
+  const { gain, sigma, ballError, carError } = data;
+  const others = [];
+  let allies = 0;
+  for (const car of data.others) {
+    if (typeof car?.ally !== "boolean" || !position(car.start) ||
+        !pathPoints(car.path) || !distances(car.error)) return;
+    if (car.ally) allies++;
+    const { ally, start, path, error } = car;
+    others.push({ ally, start, path, error });
+  }
+  if (allies >= mode || others.length-allies > mode) return;
+  return { gain, sigma, ballError, carError, others };
+}
 
 // A side-by-side comparison belongs to one decision. Drop the comparison,
 // not the policy trace, if any option or its reference action is malformed.
-function shadowPlan(row, driver) {
+function shadowPlan(row, driver, mode) {
   if (row?.version !== 1 || !count(row.updates) || !row.updates ||
       !count(row.choice) || row.choice >= 8 || !Array.isArray(row.options) || row.options.length !== 8) return;
+  const learned = rankingProgress(row.learned);
+  if (row.learned !== undefined && !learned) return;
   const options = [];
   for (const [i, play] of row.options.entries()) {
     if (!plays.has(play?.kind) || (i === 0) !== (play.kind === "driver") ||
@@ -32,16 +54,11 @@ function shadowPlan(row, driver) {
         !vector(play.touch, 4, n => range(n, 1)) ||
         Math.abs(play.touch.reduce((a, b) => a+b, 0)-1) > .0001) return;
     const { kind, score, action, ball, car, touch } = play;
-    options.push({ kind, score, action, ball, car, touch });
+    if (!learned && kind === "learned") return;
+    const forecast = learned && forecastDetails(play.forecast, mode);
+    options.push({ kind, score, action, ball, car, touch, ...(forecast ? { forecast } : {}) });
   }
-  return { version:1, updates:row.updates, choice:row.choice, options };
-}
-
-function shadowAudit(row) {
-  if (row?.version !== 1) return;
-  const { origins, changed, won, lost, tied } = row;
-  if ([origins, changed, won, lost, tied].every(count) && changed <= origins &&
-      won+lost+tied === changed) return { version:1, origins, changed, won, lost, tied };
+  return { version:1, updates:row.updates, choice:row.choice, options, ...(learned ? { learned } : {}) };
 }
 
 // Attention comes first in both packets. Each head sums to one within
@@ -120,7 +137,7 @@ function project(row, source) {
     if (full) {
       if (!validNetwork(raw.network)) return null;
       sample.network = raw.network;
-      const shadow = shadowPlan(raw.shadow, sample.action);
+      const shadow = shadowPlan(raw.shadow, sample.action, mode);
       if (shadow) sample.shadow = shadow;
       if (raw.planning !== undefined || row.frames[0].planning !== undefined) {
         if (!validPlan(raw.planning, lan) || raw.planning.length !== row.frames[0].planning?.length) return null;
@@ -181,7 +198,9 @@ export function brainReader(home) {
     const file = path.join(folder, source === "lan" ? "brain-lan.json" : "brain-training.json");
     try {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 240_000 : 3_500_000))
+      // Up to five additional car paths and errors per proposal, still
+      // bounded to six LAN frames or one 96-decision training window.
+      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 300_000 : 4_500_000))
         return { sample: null };
       // Training supplies one window per update. Reuse its validated
       // projection across polls, including when the trainer is paused.

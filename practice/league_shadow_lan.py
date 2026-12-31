@@ -9,6 +9,7 @@ from zipfile import ZIP_STORED
 
 import numpy as np
 
+import league_planner_cpu as advisor
 from league_large_cpu import Policy, WIDTH
 from match_exchange import values
 from match_policy import BASE_WIDTH
@@ -41,6 +42,14 @@ def _validate(weights):
         raise ValueError("Incompatible forecast horizons")
 
 
+def _validate_planner(weights):
+    shapes = advisor.shapes()
+    if set(weights) != set(shapes) or any(
+            value.dtype != np.float32 or value.shape != shapes[key] or not np.isfinite(value).all()
+            for key, value in weights.items()):
+        raise ValueError("Invalid planner weights")
+
+
 def publish(home, student, world):
     """Learner side only. Pair the world with its own encoder in one atomic write."""
     path = home/"match"/FILE
@@ -60,6 +69,12 @@ def publish(home, student, world):
         header = np.asarray([VERSION, packet["version"], updates], np.int64)
         arrays = {"policy."+k: v for k, v in policy.w.items()}
         arrays.update({"world."+k: v for k, v in dynamics.items()})
+        planner = getattr(world, "planner", None)
+        if planner is not None and planner.forecast_updates:
+            weights = {k: v.detach().cpu().numpy() for k, v in planner.model.state_dict().items()}
+            _validate_planner(weights)
+            arrays.update({"planner."+k: v for k, v in weights.items()})
+            header = np.asarray([2, packet["version"], updates, planner.updates, planner.groups], np.int64)
         path.parent.mkdir(parents=True, exist_ok=True)
         handle = NamedTemporaryFile(dir=path.parent, delete=False)
         temporary = Path(handle.name)
@@ -91,7 +106,7 @@ def _load(path):
         raise ValueError("Invalid observer archive")
     with np.load(BytesIO(data), allow_pickle=False) as archive:
         files = archive.zip.infolist()
-        if (len(files) > 96 or len(set(archive.files)) != len(files)
+        if (len(files) > 120 or len(set(archive.files)) != len(files)
                 or any(f.compress_type != ZIP_STORED or not f.filename.endswith(".npy") for f in files)
                 or sum(f.file_size for f in files) > _MAX_BYTES):
             raise ValueError("Invalid observer files")
@@ -106,17 +121,22 @@ def _load(path):
                         or min(shape) < 1 or prod(shape)*dtype.itemsize != member.file_size-part.tell()):
                     raise ValueError("Invalid observer array extent")
         header = archive["header"]
-        if (header.dtype != np.int64 or header.shape != (3,) or header[0] != VERSION
+        if (header.dtype != np.int64 or header.shape not in ((3,), (5,))
+                or header[0] != (2 if len(header) == 5 else VERSION) or (header[3:] < 0).any()
                 or header[1] != 3 or header[2] <= 0):
             raise ValueError("Incompatible observer version")
         policy = {k[7:]: archive[k] for k in archive.files if k.startswith("policy.")}
         world = {k[6:]: archive[k] for k in archive.files if k.startswith("world.")}
-        if len(policy)+len(world)+1 != len(files):
+        planner = {k[8:]: archive[k] for k in archive.files if k.startswith("planner.")}
+        if len(header) == 5:
+            _validate_planner(planner)
+        if bool(planner) != (len(header) == 5) or len(policy)+len(world)+len(planner)+1 != len(files):
             raise ValueError("Unexpected observer field")
     _validate(world)
-    for value in world.values():
+    for value in (*world.values(), *planner.values()):
         value.flags.writeable = False
-    return int(header[2]), Policy(dict(name=Policy.name, version=int(header[1]), weights=policy)), world
+    pair = int(header[2]), Policy(dict(name=Policy.name, version=int(header[1]), weights=policy)), world
+    return (*pair, planner, advisor.counts(*map(int, header[3:]))) if planner else pair
 
 
 def _sigmoid(x):
@@ -183,10 +203,23 @@ class Observer:
         if self.pair is None:
             return None
         from league_shadow import frames
-        updates, policy, world = self.pair
+        updates, policy, world, *extra = self.pair
         # The watched champion may be many updates behind the learner. Its
         # hidden units are not interchangeable with the world's input space.
         hidden = policy.trace(x, history)[1]
         action = np.array([values(command)], np.float32)
-        row, = frames(x[None], action, side, updates, lambda c: _predict(world, x, hidden, c))
+        def predict(c):
+            outputs = _predict(world, x, hidden, c)
+            if not extra:
+                return outputs
+            n = c.shape[1]
+            values = advisor.forecast(extra[0], np.repeat(x[None], n, axis=0),
+                                      np.repeat(hidden[None], n, axis=0),
+                                      np.repeat(action, n, axis=0), c[0], outputs[0][0], outputs[1][0])
+            return (*outputs, *(v[None] for v in values))
+
+        if extra:
+            predict.commands = advisor.generate(extra[0], x[None], hidden[None])
+            predict.counts = extra[1]
+        row, = frames(x[None], action, side, updates, predict)
         return row

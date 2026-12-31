@@ -246,9 +246,11 @@ class LeaguePractice:
             torch.cuda.manual_seed(seed)
             rows, _ = self.handovers.play({"large": student}, info.mode, initial, seed, 2*HZ+1,
                                           prior=prior, previous=previous, sources=branch_sources(info, device))
-            world.validate(student, league_world_data.sim(rows, info.mode, info), grouped=True)
+            labels = {}
+            data = league_world_data.sim(rows, info.mode, info, capture=labels)
+            world.validate(student, data, grouped=True, cars=labels["cars"])
             del rows
-            if world.counts["updates"]:
+            if world.planner.ready:
                 result = league_shadow_check.evaluate(self.handovers, student, probe, seed,
                                                        partial(league_shadow.select, world))
                 world.record_shadow(result)
@@ -300,8 +302,16 @@ class LeaguePractice:
                     planning[name] = planning.get(name, 0)+value
         samples, optimized, steps = reinforce(student, rows, bootstrap, adjustment=adjustment)
         if world is not None:
-            data = league_world_data.sim(rows, mode, info)
-            world.learn(student, data, simulation=True, grouped=info is not None)
+            labels = {}
+            data = league_world_data.sim(rows, mode, info, capture=labels)
+            world.learn(student, data, simulation=True, grouped=info is not None, cars=labels["cars"])
+            # Only training handovers enter this path. The separate validation
+            # probe is never used for training, replay buffers or model updates.
+            if info is not None and handover is not None:
+                pairs = league_shadow_check.train_pairs(self.handovers, student, handover, seed,
+                                                        world.planner.propose)
+                if pairs is not None:
+                    world.planner.fit_pairs(world.models[0], pairs)
         torch.cuda.synchronize()
         return mode, dict(stats, decisions=samples, optimized=optimized, steps=steps), monotonic()-began, pending
 

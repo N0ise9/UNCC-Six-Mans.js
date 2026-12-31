@@ -280,17 +280,22 @@ async function verifyPlans(trace) {
       shadowAudit:{version:1,origins:16,changed:9,won:6,tied:2,lost:1}});
     const activity=new Uint8Array(18262);
     for (const offset of [0,24,160]) activity.fill(255,offset,offset+4);
-    const kinds=["driver","jump","slide","left","rollLeft","turnRight","rise","rise"];
+    const kinds=["driver","jump","slide","left","learned","learned","rise","rise"];
+    data.mode=2;
     data.frames=data.frames.slice(0,3);
     data.frames.forEach((frame,i)=>{
       frame.network=btoa(String.fromCharCode(...activity));
-      frame.cars=[[side,500*sign,-2000*sign,0,1,0],[1-side,-500*sign,4000*sign,0,1,0]];
+      frame.cars=[[side,500*sign,-2000*sign,0,1,0],[1-side,-500*sign,4000*sign,0,1,0],
+        [side,2200*sign,-4000*sign,17,1,0],[1-side,-2200*sign,-4000*sign,17,1,0]];
       frame.ball=[0,0,100,0,0,0];
       frame.path=[[0,500*sign,100]];
-      frame.shadow={version:1,updates:818,choice:1,options:kinds.map((kind,id)=>({
+      frame.shadow={version:1,updates:818,choice:1,learned:{updates:95,groups:430,ready:true},options:kinds.map((kind,id)=>({
         kind, score:id===1 ? .1345 : id ? -.15 : 0, action:id?[1,0,0,0,0,1,0,1]:frame.action,
         ball:[[0,100,100],[sign*500,sign*1000,300],[sign*id*1000,sign*2000,700]],
         car:[[0,0,0],[0,sign*500,100],[-1000*sign,sign*2000,200]],touch:[.1,.2,.3,.4],
+        forecast:{gain:id ? .1845 : 0,sigma:id ? .2 : 0,ballError:[45,160,390],carError:[22,91,181],
+          others:[1,-1].map(team=>({ally:team===1,start:[2200*team*sign,-4000*sign,17],
+            path:[-3600,-3300,-3000].map(y=>[2000*team*sign,y*sign,17]),error:[43,217,835]}))},
       }))};
     });
     return data;
@@ -299,6 +304,7 @@ async function verifyPlans(trace) {
     const training=window.traces.training=forecast("training",0);
     training.frames[1].shadow.choice=0;
     training.frames[1].shadow.options[1].score=-.1;
+    training.frames[1].shadow.learned={ready:false,updates:7,groups:33,minUpdates:32,minGroups:256};
     delete training.frames[2].shadow;
     window.traces.lan=forecast("lan",1);
     $("brainView").click();
@@ -310,7 +316,7 @@ async function verifyPlans(trace) {
     const pressed=()=>[...$("brainChoices").children].findIndex(b=>b.getAttribute("aria-pressed")==="true");
     const ctx=$("brainField").getContext("2d");
     const pixel=(x,y)=>[...ctx.getImageData(x,y,1,1).data].slice(0,3).join(",");
-    const gold="255,218,113", mint="121,233,196";
+    const gold="255,218,113", mint="121,233,196", blue="131,200,255",orange="255,180,113";
     const layout=()=>check(document.documentElement.scrollWidth<=innerWidth+1&&
       [...$("brainChoices").children].every(node=>node.scrollWidth<=node.clientWidth+1),"Play selector overflow at "+innerWidth);
     seek(0);
@@ -319,11 +325,21 @@ async function verifyPlans(trace) {
       $("brainPick").textContent.includes("Jump")&&$("brainChoices").children[1].textContent.includes("+0.1345")&&
       $("brainShadow").textContent.includes("Driver keeps control"),"Missing advisory ranking");
     check(pixel(726,314)===gold&&pixel(726,500)===mint,"Incorrect Blue path endpoints");
+    check(pixel(261,234)===blue&&pixel(261,606)===orange,"Other car endpoints missing or mixed up");
+    $("brainOthers").click();
+    check(pixel(261,234)!==blue&&pixel(261,606)!==orange&&pixel(726,314)===gold,"Individual paths did not toggle independently");
+    $("brainOthers").click();
+    check($("brainLearned").textContent.includes("430 training starts")&&$("brainGain").textContent.includes("+0.1845")&&
+      $("brainGain").textContent.includes("Uncertainty 0.2")&&$("brainChoices").children[5].textContent.includes("Neural"),
+      "Learned score, proposal source or uncertainty is missing");
     check($("brainTouchNone").textContent==="10%"&&$("brainTouchSelf").textContent==="20%"&&
       $("brainTouchAlly").textContent==="30%"&&$("brainTouchRival").textContent==="40%","Touch classes swapped");
     check($("brainAuditCount").textContent.includes("9 / 16")&&$("brainAuditResults").textContent.includes("6 better · 2 tied · 1 worse"),
       "Held-out totals mislabeled");
     $("brainShadow").querySelector("summary").click();
+    check(visible("brainErrors")&&$("brainDistances").textContent.includes("835")&&
+      $("brainDistances").textContent.includes("T1")&&$("brainDistances").textContent.includes("R1"),
+      "Missing expected position errors");
     check(visible("brainPlayInputs")&&$("brainPlayInputs").textContent.includes("Jump on")&&
       $("brainPlayHeights").textContent.includes("100 → 300 → 700")&&$("brainWorldVersion").textContent.includes("818"),
       "Missing forecast details");
@@ -332,6 +348,7 @@ async function verifyPlans(trace) {
     $("brainChoices").children[7].click();
     check(pressed()===7&&$("brainPreview").textContent.includes("Rise 8"),"Duplicate maneuver labels hid a distinct play");
     $("brainChoices").children[0].click();
+    check($("brainGain").textContent.includes("Driver reference"),"Driver inherited another play’s gain");
     check(pressed()===0&&pixel(726,407)===gold&&pixel(726,314)!==gold&&$("brainPlayInputs").textContent.includes("Jump off")&&
       controls===$("brainAxes").textContent+$("brainButtons").textContent,"Preview changed driver controls or kept the old path");
     $("brainFollowPick").click();
@@ -342,13 +359,16 @@ async function verifyPlans(trace) {
     check(pixel(726,314)!==gold&&pixel(726,500)!==mint,"Path toggle ineffective");
     $("brainPaths").click();
     seek(1);
-    check(pressed()===0&&$("brainPick").textContent.includes("Driver"),"Agreement presented as a change");
+    check(pressed()===0&&$("brainPick").textContent.includes("Driver")&&$("brainPick").textContent.includes("Warming up")&&
+      $("brainChoices").children[1].textContent.includes("—")&&$("brainLearned").textContent.includes("7 / 32 ranking updates")&&
+      $("brainLearned").textContent.includes("33 / 256 training starts"),"Warmup scores or targets mislabeled");
     seek(2);
     check(!visible("brainShadow")&&visible("brainAudit")&&pixel(726,407)!==gold,"Frame inherited stale paths");
     $("brainLan").click();
     await until(()=>visible("brainShadow")&&$("brainRival").textContent.includes("Orange"),"Missing Orange LAN trace");
     check(!visible("brainAudit")&&!visible("brainRewardBox")&&pixel(726,314)===gold&&pixel(726,500)===mint,
       "LAN inherited training metrics or inverted the paths");
+    check(pixel(261,234)===orange&&pixel(261,606)===blue,"Orange team car forecasts were not rotated");
     layout();
     window.traces.lan=trace("lan",121);
     await until(()=>visible("brainField")&&!visible("brainShadow"),"Legacy driver retained forecast");

@@ -71,8 +71,23 @@ function shadow(action) {
 
 const audit = { version:1, origins:100, changed:15, won:5, lost:7, tied:3 };
 
-test("all 96 decisions and six LAN frames can carry bounded large-network activity", t => {
+function learned(plan, mode = 1) {
+  plan.learned = { updates:502, groups:2098, ready:true, minUpdates:32, minGroups:256 };
+  plan.options.forEach((play,index)=>{
+    if(index>4)play.kind="learned";
+    const point = [-12345,-34567,-10000], errors=[222.1234,1560.1234,2714.1234];
+    const others = Array.from({length:2*mode-1},(_,i)=>({
+      ally:i<mode-1, start:point, path:[point,point,point], error:errors,
+    }));
+    play.forecast = { gain:.123456, sigma:.523456, ballError:errors, carError:errors, others };
+  });
+  return plan;
+}
+
+test("all 96 decisions and six LAN frames can carry bounded large-network activity", async t => {
   const { save, read } = home(t);
+  const server = await listenForTraining(assert.fail, null, null, null, read);
+  t.after(() => server.close());
   const bytes = Buffer.alloc(18262);
   for (const offset of [0, 24, 160]) bytes.fill(255, offset, offset+4);
   const network = bytes.toString("base64");
@@ -100,6 +115,22 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
     const expanded=read(source).sample;
     assert.ok(expanded, source+" exceeded its file budget at "+JSON.stringify(row).length+" bytes");
     assert.deepEqual(expanded,row);
+    row.mode=3;
+    row.frames.forEach(v=>{
+      v.cars=[...v.cars,...v.cars,...v.cars];
+      v.path=Array(15).fill([-4000,-4999,1700]);
+      learned(v.shadow,row.mode);
+    });
+    save(row);
+    const ranked=read(source).sample;
+    assert.ok(ranked, source+" exceeded its forecast budget at "+JSON.stringify(row).length+" bytes");
+    assert.deepEqual(ranked,row);
+    const response=await fetch("http://127.0.0.1:"+server.config.port+"/brain/"+source,{
+      method:"POST",headers:{ Origin:"null","X-Norm-Token":server.config.token },
+    });
+    assert.deepEqual((await response.json()).sample,row);
+    save(JSON.stringify(row).padEnd(source==="training"?4_500_001:300_001),source);
+    assert.equal(read(source).sample,null);
     for (const broken of [undefined, Buffer.alloc(1295).toString("base64"),
       Buffer.alloc(1296, 128).toString("base64"), Buffer.alloc(1296, 1).toString("base64")]) {
       row.frames[1].memory=broken;
@@ -165,6 +196,27 @@ test("only complete world forecasts and reconciled held-out totals survive, inde
   assert.deepEqual(project({...plan,choice:0},agreed).shadowAudit,agreed);
   const pending={...agreed,origins:0};
   assert.deepEqual(project(plan,pending).shadowAudit,pending);
+  const ranked=learned(structuredClone(plan));
+  const dirty=structuredClone(ranked);
+  dirty.learned.path=dirty.options[4].forecast.others[0].name="private";
+  dirty.options[4].forecast.weights=[1,2];
+  assert.deepEqual(project(dirty).frames[0].shadow,ranked);
+  for(const change of [
+    f=>f.sigma=-1, f=>f.gain=101, f=>f.carError[2]=50001, f=>f.ballError=null,
+    f=>f.others[0].ally=true, f=>f.others[0].start.pop(), f=>f.others[0].path[0][1]=.5,
+    f=>f.others[0].error[0]=-1, f=>f.others.push(f.others[0]),
+  ]){
+    const bad=structuredClone(ranked);
+    change(bad.options[2].forecast);
+    const out=project(bad).frames[0].shadow;
+    assert.equal(out.options[2].forecast,undefined,String(change));
+    assert.deepEqual(out.options[1],ranked.options[1]);
+  }
+  for(const change of [p=>delete p.learned,p=>p.learned.ready=1,p=>p.learned.updates=-1,p=>p.learned.groups=null]){
+    const bad=structuredClone(ranked);
+    change(bad);
+    assert.equal(project(bad).frames[0].shadow,undefined);
+  }
   const lan={...trace("lan"), driver:"autonomous", architecture:"large",hiddenWidth:512,shadowAudit:audit};
   Object.assign(lan.frames[0], {network:frame.network,shadow:plan});
   save(lan);

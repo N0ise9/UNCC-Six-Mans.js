@@ -9,6 +9,7 @@ import torch.nn.functional as F
 
 from league_branches import COPIES
 from league_large_cpu import WIDTH
+from league_planner import Planner
 from league_world_data import HORIZONS, Samples
 
 
@@ -151,8 +152,20 @@ class World:
             self.counts.update(saved["counts"])
         self.replay = Validation(saved["replay"] if saved else ())
         self.alternatives = Validation(saved["alternatives"] if saved else ())
+        if saved and "previousShadow" in saved and "planner" not in saved:
+            raise ValueError("Missing saved advisory model")
+        self.planner = Planner(device, saved and saved.get("planner"))
         self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
-        if saved and "shadow" in saved:
+        # Old comparisons used the hand-written ranking. Keep those results
+        # separately, so they cannot affect the learned planner's record.
+        if saved:
+            prior = saved.get("previousShadow") if "planner" in saved else saved.get("shadow")
+            if prior is not None:
+                self.record_shadow(prior)
+        self.previous_shadow = self.shadow
+        self.shadow = dict.fromkeys(self.previous_shadow, 0)
+        self.shadow["version"] = 1
+        if saved and "planner" in saved and "shadow" in saved:
             self.record_shadow(saved["shadow"])
 
     def record_shadow(self, result):
@@ -168,11 +181,13 @@ class World:
     def state(self):
         return dict(version=1, counts=dict(self.counts), models=self.models.state_dict(),
                     optimizer=self.optimizer.state_dict(), replay=list(self.replay.rows),
-                    alternatives=list(self.alternatives.rows), shadow=dict(self.shadow))
+                    alternatives=list(self.alternatives.rows), shadow=dict(self.shadow),
+                    previousShadow=dict(self.previous_shadow), planner=self.planner.state())
 
     def report(self):
         return dict(version=1, **self.counts, replay=self.replay.result(),
-                    alternatives=self.alternatives.result(), shadow=dict(self.shadow))
+                    alternatives=self.alternatives.result(), shadow=dict(self.shadow),
+                    previousShadow=dict(self.previous_shadow), planner=self.planner.report())
 
     @staticmethod
     def embedding(student, batch):
@@ -185,13 +200,16 @@ class World:
                 self.models[1](batch.x, hidden, torch.zeros_like(batch.actions)))
 
     @torch.no_grad()
-    def validate(self, student, batch, *, grouped=False):
+    def validate(self, student, batch, *, grouped=False, cars=None):
         if len(batch.x):
-            output = self.predict(self.embedding(student, batch), batch)
+            hidden = self.embedding(student, batch)
+            output = self.predict(hidden, batch)
             (self.alternatives if grouped else self.replay).observe(output, batch, grouped)
+            if self.planner.forecast_updates:
+                self.planner.validate(batch, hidden, output[0], cars)
 
     @torch.enable_grad()
-    def learn(self, student, batch, *, simulation=False, grouped=False):
+    def learn(self, student, batch, *, simulation=False, grouped=False, cars=None):
         if not len(batch.x):
             return
         if grouped and (not simulation or len(batch.x) % COPIES):
@@ -211,6 +229,7 @@ class World:
         for model in self.models:
             nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
         self.optimizer.step()
+        self.planner.learn(batch, hidden, outputs[0], cars)
         self.counts["updates"] += 1
         self.counts["simulationSamples" if simulation else "replaySamples"] += count
         if grouped:

@@ -314,6 +314,23 @@ test("world forecasts expose only paired held-out comparisons and aggregate lear
   assert.deepEqual(project().replay,replay);
   assert.deepEqual(project().alternatives,alternatives);
   assert.equal(JSON.stringify(project()).includes("private"),false);
+  const planner={version:1,updates:63,groups:400,ready:true,forecastUpdates:100,minUpdates:32,minGroups:256,
+    calibration:[400,1000,2000].map(ms=>({ms,samples:20,ball:114,ballError:105,car:85,carError:75,
+      others:32,other:130,otherError:120,otherBase:160}))};
+  const audit={version:1,origins:37,changed:33,won:18,tied:5,lost:10};
+  world.planner={...planner,weights:"private",calibration:planner.calibration.map(c=>({...c,file:"private"})).reverse()};
+  world.shadow=world.previousShadow={...audit,file:"private"};
+  assert.deepEqual(project().planner,planner);
+  assert.deepEqual(project().shadow,audit);
+  assert.deepEqual(project().previousShadow,audit);
+  world.shadow={...audit,won:0};
+  assert.equal(project().shadow,undefined);
+  world.planner.calibration[1].otherError=-1;
+  assert.equal(project().planner.calibration[1].other,null);
+  world.planner.calibration[0].ms=400;
+  assert.deepEqual(project().planner.calibration,[]);
+  world.planner.ready=3;
+  assert.equal(project().planner,undefined);
   const scores = world.alternatives;
   scores.horizons[0].samples=0;
   scores.horizons[0].touches=0;

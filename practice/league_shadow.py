@@ -66,9 +66,24 @@ def proposals(x, actions):
     return names, seq
 
 
-def compare(x, actions, predict):
+def alternatives(x, actions, learned):
+    """Keep four varied reference maneuvers, plus up to three learned sequences."""
     names, seq = proposals(x, actions)
-    motion, logits = predict(seq)
+    if learned is not None:
+        if (learned.shape != (len(x), 3, SLOTS, 8) or not np.isfinite(learned).all() or
+                (np.abs(learned) > 1).any() or not np.isin(learned[..., 5:], (0, 1)).all()):
+            raise ValueError("Invalid generated controls")
+        for j, index in enumerate((1, 2, 4)):
+            proposal = learned[:, j]
+            distinct = (np.abs(seq-proposal[:, None]).max((-1, -2)) >= 1e-4).all(1)
+            names[distinct, index] = "learned"
+            seq[distinct, index] = proposal[distinct]
+    return names, seq
+
+
+def compare(x, actions, predict):
+    names, seq = alternatives(x, actions, getattr(predict, "commands", None))
+    motion, logits, *extra = predict(seq)
     if (motion.shape != (len(x), PLAYS, 3, 13) or logits.shape != (len(x), PLAYS, 3, 4)
             or not np.isfinite(motion).all() or not np.isfinite(logits).all()):
         raise ValueError("Invalid shadow forecasts")
@@ -78,9 +93,28 @@ def compare(x, actions, predict):
     prob = np.exp(logits-logits.max(-1, keepdims=True))
     prob /= prob.sum(-1, keepdims=True)
 
-    # Both teams attack +Y in observation space. Value near-term goal danger
-    # most, then field progress, likely possession and the ability to follow
-    # the play. This is a ranking heuristic, never a training reward.
+    if (np.abs(car) > 50000).any() or (np.abs(ball) > 50000).any():
+        raise ValueError("Unusable shadow trajectory")
+    details = None
+    if extra:
+        gain, sigma, errors, delta, other = extra
+        if not all(np.isfinite(v).all() for v in extra):
+            raise ValueError("Invalid planner estimates")
+        gain, sigma = gain.clip(-100., 100.), sigma.clip(0., 100.)
+        # Option zero represents free driving in the comparison. Its visual
+        # forecast holds the issued command because later controls are unknown.
+        gain[:, 0] = sigma[:, 0] = 0.
+        scores = (gain-.25*sigma).astype(float).clip(-100., 100.).round(4)
+        if not predict.counts["ready"]:
+            scores.fill(0.)
+        details = gain, sigma, errors, delta, other
+    else:
+        scores = _legacy(ball, car, prob)
+    return scores.argmax(1), seq, names, scores, ball, car, prob, details
+
+
+def _legacy(ball, car, prob):
+    """Older observer snapshots have no trained return estimator."""
     def near_net(y):
         distance = np.linalg.norm(ball-(0., y, 300.), axis=-1)
         return np.exp(-distance/1400.)
@@ -91,26 +125,40 @@ def compare(x, actions, predict):
     utility = (2.*near_net(5120.)-3.*near_net(-5120.)+.6*progress+
                .45*possession+.15*support)
     total = utility @ np.array([.45, .35, .20])
-    scores = ((total-total[:, :1])*10.).round(4)
-    if (not np.isfinite(scores).all() or (np.abs(car) > 50000).any()
-            or (np.abs(ball) > 50000).any()):
-        raise ValueError("Unusable shadow trajectory")
-    return scores.argmax(1), seq, names, scores, ball, car, prob
+    return ((total-total[:, :1])*10.).round(4)
 
 
 def frames(x, actions, side, updates, predict):
     """Serialize team-relative predictions in the same world frame as the pitch."""
     if side not in (0, 1) or updates < 1:
         raise ValueError("Expected a team and a trained world model")
-    choice, seq, names, scores, ball, car, prob = compare(x, actions, predict)
+    choice, seq, names, scores, ball, car, prob, details = compare(x, actions, predict)
     sign = (1-2*side, 1-2*side, 1)
     paths = [np.rint(v*sign).astype(int).tolist() for v in (ball, car)]
     touch = prob[:, :, 1].astype(float).round(5).tolist()
     controls = seq[:, :, 0].astype(float).round(5).tolist()
-    return [dict(version=1, updates=int(updates), choice=int(best), options=[
+    rows = [dict(version=1, updates=int(updates), choice=int(best), options=[
         dict(kind=str(names[i, j]), score=float(scores[i, j]), action=controls[i][j],
              ball=paths[0][i][j], car=paths[1][i][j], touch=touch[i][j])
         for j in range(PLAYS)]) for i, best in enumerate(choice)]
+    if details is not None:
+        from league_world_cars_cpu import origins
+        gain, sigma, errors, delta, other = details
+        start, valid = origins(x)
+        path = np.rint((start[:, None, :, None]+delta)*sign).astype(int)
+        initial = np.rint(start*sign).astype(int).tolist()
+        errors = np.rint(errors.clip(0, 50000)).astype(int)
+        other = np.rint(other.clip(0, 50000)).astype(int).tolist()
+        for i, row in enumerate(rows):
+            row["learned"] = dict(predict.counts)
+            slots = np.flatnonzero(valid[i]).tolist()
+            for j, play in enumerate(row["options"]):
+                play["forecast"] = dict(gain=round(float(gain[i, j]), 5),
+                    sigma=round(float(sigma[i, j]), 5), ballError=errors[i, j, :, 0].tolist(),
+                    carError=errors[i, j, :, 1].tolist(), others=[
+                        dict(ally=k < 2, start=initial[i][k], path=path[i, j, k].tolist(),
+                             error=other[i][j][k]) for k in slots])
+    return rows
 
 
 def predictor(world, x, hidden):
@@ -120,9 +168,16 @@ def predictor(world, x, hidden):
     @torch.no_grad()
     def predict(seq):
         commands = torch.as_tensor(seq, device=x.device).flatten(0, 1)
-        outputs = world.models[0](x.repeat_interleave(PLAYS, 0),
-                                  hidden.repeat_interleave(PLAYS, 0), commands)
-        return tuple(y.view(len(x), PLAYS, 3, -1).cpu().numpy() for y in outputs)
+        sx, sh = x.repeat_interleave(PLAYS, 0), hidden.repeat_interleave(PLAYS, 0)
+        outputs = world.models[0](sx, sh, commands)
+        if hasattr(predict, "commands"):
+            driver = commands[::PLAYS, 0].repeat_interleave(PLAYS, 0)
+            outputs += world.planner.model.forecast(sx, sh, driver, commands, outputs)
+        return tuple(y.unflatten(0, (len(x), PLAYS)).cpu().numpy() for y in outputs)
+    if world.planner.forecast_updates:
+        with torch.no_grad():
+            predict.commands = world.planner.model.commands(x, hidden).cpu().numpy()
+            predict.counts = world.planner.counts()
     return predict
 
 

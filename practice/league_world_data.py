@@ -8,6 +8,7 @@ from league_branches import COPIES
 from league_fuel import DEMO
 from league_play_targets import impacts
 from league_reconstruction import _links
+from match_policy import BASE_WIDTH
 
 
 HORIZONS = (.4, 1., 2.)
@@ -50,8 +51,41 @@ def _commands(values):
     return torch.cat((values[..., :5].clamp(-1., 1.), values[..., 5:].clamp(0., 1.)), -1)
 
 
+def _directions(seat, count, like):
+    sign = 1.-2.*(seat >= count//2).to(like)
+    return torch.stack((sign, sign, torch.ones_like(sign)), -1)
+
+
+def _other_cars(x, seat, seen, future, valid):
+    """Match intercept-ordered tokens to fixed native seats once, at the origin.
+
+    seen is each seat's own team-oriented position. future is a world-coordinate
+    timeline. The order in a later observation can change even within 400 ms.
+    Replay midpoint observations retain the last main tick's other-car poses.
+    Use that same cached tick for identity and as the base of every displacement.
+    """
+    count = seen.shape[1]
+    native = torch.arange(count, device=x.device)
+    facing = _directions(seat, count, x)
+    relative = facing[:, None]*_directions(native, count, x)
+    observed = x[:, BASE_WIDTH+38:BASE_WIDTH+133].reshape(len(x), 5, 19)
+    origin = (x[:, None, BASE_WIDTH+19:BASE_WIDTH+22]+observed[..., :3])*5200.
+    distance = (origin[:, :, None]-relative[:, None]*seen[:, None]).square().sum(-1)
+    ally = native//(count//2) == seat[:, None]//(count//2)
+    role = torch.arange(5, device=x.device) < 2
+    matches = ((distance < 1.) & (ally[:, None] == role[:, None])
+               & (native != seat[:, None, None]) & (observed[..., 17:18] < .5)
+               & (observed[..., 18:19] > .5))
+    # Reject ambiguous poses and duplicate tokens instead of guessing identities.
+    unique = (matches.sum(2) == 1) & (matches & (matches.sum(1, keepdim=True) == 1)).any(2)
+    selected = matches.long().argmax(2)
+    positions = future[torch.arange(len(x), device=x.device)[:, None], :, selected]
+    delta = positions*facing[:, None, None]-origin[:, :, None]
+    return delta.masked_fill(~(unique[..., None] & valid[:, None])[..., None], torch.nan)
+
+
 @torch.no_grad()
-def replay(batch, frames, start, *, limit=512):
+def replay(batch, frames, start, *, limit=512, capture=None):
     """Sample only inside this batch. Native controls have already been aligned."""
     x = batch.x
     count = (frames.shape[1]-16)//21
@@ -60,6 +94,8 @@ def replay(batch, frames, start, *, limit=512):
         raise ValueError("Expected complete replay seats and a positive sample limit")
     n, offset = len(x)//count, start//count
     if not n:
+        if capture is not None:
+            capture["cars"] = x.new_empty(0, 5, len(HORIZONS), 3)
         return Samples(x[:0], batch.history[:0], x.new_empty(0, 6, 8), x.new_empty(0, 3, 13),
                        x.new_empty(0, 3, dtype=torch.long))
     rows = torch.as_tensor(frames[offset:offset+n], dtype=x.dtype, device=x.device)
@@ -91,6 +127,9 @@ def replay(batch, frames, start, *, limit=512):
     actions = _commands(actions).masked_fill((clock[slots] >= now[:, None]+2000)[..., None], torch.nan)
 
     cars = rows[:, 16:].reshape(n, count, 21)
+    if capture is not None:
+        seen = x[:, BASE_WIDTH+19:BASE_WIDTH+22].reshape(n, count, 3)[tick]*5200.
+        capture["cars"] = _other_cars(x[idx], seat, seen, cars[end, :, :3], valid)
     actor = cars[tick, seat]
     car_delta = cars[end, seat[:, None]]-actor[:, None]
     ball_delta = rows[end, 7:13]-rows[tick, None, 7:13]
@@ -125,7 +164,7 @@ def _gather(rows, n):
 
 
 @torch.no_grad()
-def sim(rows, mode, info=None, *, limit=1024):
+def sim(rows, mode, info=None, *, limit=1024, capture=None):
     """Use executed simulation commands. Preserve whole four-way groups in order."""
     if not rows or mode not in (1, 2, 3) or limit < 1:
         raise ValueError("Expected a rollout, team size and positive sample limit")
@@ -146,6 +185,8 @@ def sim(rows, mode, info=None, *, limit=1024):
         n = len(rows)
     else:
         if n <= _STEPS[0]:
+            if capture is not None:
+                capture["cars"] = first.x.new_empty(0, 5, len(HORIZONS), 3)
             return Samples(first.x[:0], first.past[:0], first.a.new_empty(0, 6, 8),
                            first.a.new_empty(0, 3, 13), first.a.new_empty(0, 3, dtype=torch.long))
         stop = n-max(h for h in _STEPS if h < n)
@@ -184,7 +225,17 @@ def sim(rows, mode, info=None, *, limit=1024):
                         delta[..., 18:21]), -1).masked_fill(~valid[..., None], torch.nan)
     hits = state[..., 14].view(n, -1, count).bool()
     touch = _touch(hits, hits.any(-1), field, slot % count, tick+_PREFIX+1, end, valid)
+    if capture is not None:
+        scale = x.new_tensor((4100., 5200., 2050.))
+        native = torch.arange(count, device=device)
+        seats_in_field = field[:, None]*count+native
+        seen = state[tick[:, None], seats_in_field, :3]*scale
+        positions = state[end[..., None], seats_in_field[:, None], :3]*scale
+        positions *= _directions(native, count, x)
+        capture["cars"] = _other_cars(x, slot % count, seen, positions, valid)
     if info is None:
         use = valid.any(1).nonzero().flatten()
+        if capture is not None:
+            capture["cars"] = capture["cars"][use]
         return Samples(*(v[use] for v in (x, past, actions, motion, touch)))
     return Samples(x, past, actions, motion, touch)

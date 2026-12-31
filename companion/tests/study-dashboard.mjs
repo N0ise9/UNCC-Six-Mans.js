@@ -2439,6 +2439,11 @@ async function verify(firstVisit, skills) {
         touches:79,touch:.3264,touchBase:.4}));
       const replay={batches:4,pairs:0,correct:0,horizons};
       Object.assign(architecture.world,{updates:125,replaySamples:32768,simulationSamples:2048,trainingGroups:20,
+        planner:{version:1,updates:60,groups:500,ready:true,forecastUpdates:170,
+          calibration:horizons.map(h=>({ms:h.ms,samples:120,ball:159,ballError:210,car:135,carError:111,
+            others:298,other:102,otherError:114,otherBase:155}))},
+        shadow:{version:1,origins:30,changed:20,won:12,lost:3,tied:5},
+        previousShadow:{version:1,origins:80,changed:42,won:12,lost:22,tied:8},
         transfers:61,replay,alternatives:{batches:1,pairs:10,correct:7.5,horizons:horizons.map(h=>
           h.ms===2000?{...h,samples:0,touches:0,car:null,carBase:null,ball:null,ballBase:null,touch:null,touchBase:null}:
           {...h,ball:41})}});
@@ -2455,12 +2460,19 @@ async function verify(firstVisit, skills) {
         byId("leagueWorldPairs").textContent.includes("75% across 10 pairs")&&
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueWorld").textContent),
         "World model mixed forecast sources, invented missing scores, or confused pairs with game wins");
+      check(visible("leaguePlanner")&&byId("leagueRankTotals").textContent.includes("500 training starts")&&
+        byId("leagueRankResult").textContent.includes("80% better excluding ties")&&
+        byId("leagueRankHistory").textContent.includes("22 worse")&&
+        cells("leagueCalibration",1).endsWith("159 / 210|135 / 111|102 / 114|298|155"),
+        "Planner mixed old and new results or mislabeled calibration");
       layout();
       architecture.world.alternatives=null;
+      delete architecture.world.planner;
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>!byId("leagueWorldPairs").textContent&&byId("leagueWorldSim").textContent.includes("Waiting"),
         "Missing test data inherited earlier world model scores");
+      check(!visible("leaguePlanner"),"Legacy report retained learned ranking data");
       delete architecture.world;
       byId("leagueTechnical").querySelector("summary").click();
       check(!byId("leaguePlanning").checkVisibility()&&visible("leagueOverview"), "Closing details hid the overview");

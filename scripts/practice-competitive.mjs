@@ -505,11 +505,55 @@ function worldValidation(row, simulated) {
   return { batches:row.batches, horizons, pairs:paired ? row.pairs : 0, correct:paired ? row.correct : 0 };
 }
 
+export function shadowAudit(row) {
+  if (row?.version !== 1) return;
+  const { origins, changed, won, lost, tied } = row;
+  if ([origins, changed, won, lost, tied].every(count) && changed <= origins &&
+      won+lost+tied === changed) return { version:1, origins, changed, won, lost, tied };
+}
+
+export function rankingProgress(row) {
+  if (!count(row?.updates) || !count(row.groups) || typeof row.ready !== "boolean") return;
+  const { updates, groups, ready, minUpdates, minGroups } = row;
+  const progress = { updates, groups, ready };
+  if ([minUpdates,minGroups].every(n => count(n) && n > 0)) Object.assign(progress, { minUpdates, minGroups });
+  return progress;
+}
+
+function calibrationScores(rows) {
+  if (!Array.isArray(rows) || rows.length !== 3) return [];
+  const scores = [];
+  for (const ms of [400,1000,2000]) {
+    const h = rows.find(item => item?.ms === ms);
+    if (!count(h?.samples) || !count(h.others)) return [];
+    const result = { ms, samples:h.samples, others:h.others };
+    for (const name of ["ball","car","other"]) {
+      const error = name+"Error";
+      const n = name === "other" ? h.others : h.samples;
+      const paired = n && points(h[name]) && points(h[error]);
+      result[name] = paired ? h[name] : null;
+      result[error] = paired ? h[error] : null;
+    }
+    result.otherBase = h.others && points(h.otherBase) ? h.otherBase : null;
+    scores.push(result);
+  }
+  return scores;
+}
+
 function worldModel(row) {
   const keys = ["updates","replaySamples","simulationSamples","trainingGroups","transfers"];
   if (row?.version !== 1 || !keys.every(k => count(row[k])) || row.transfers > row.updates) return;
-  return { version:1, ...Object.fromEntries(keys.map(k => [k,row[k]])),
+  const result = { version:1, ...Object.fromEntries(keys.map(k => [k,row[k]])),
     replay:worldValidation(row.replay,false), alternatives:worldValidation(row.alternatives,true) };
+  const p = row.planner, progress = rankingProgress(p);
+  if (p?.version === 1 && progress && count(p.forecastUpdates)) {
+    result.planner = { version:1, ...progress, forecastUpdates:p.forecastUpdates, calibration:calibrationScores(p.calibration) };
+    for (const kind of ["shadow", "previousShadow"]) {
+      const audit = shadowAudit(row[kind]);
+      if (audit) result[kind] = audit;
+    }
+  }
+  return result;
 }
 
 function designValidation(row) {

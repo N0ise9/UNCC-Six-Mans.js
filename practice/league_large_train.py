@@ -214,11 +214,12 @@ class LargeTraining(Search):
     def observe_world(self, student, frames, batch, count, validation):
         # Keep the same whole-game split as imitation. No held-out scene can
         # enter gradient updates, rehearsal, PPO or the in-game viewer.
-        data = league_world_data.replay(batch, frames, count)
+        labels = {}
+        data = league_world_data.replay(batch, frames, count, capture=labels)
         if not validation:
-            self.world.learn(student, data)
+            self.world.learn(student, data, cars=labels["cars"])
             return
-        self.world.validate(student, data)
+        self.world.validate(student, data, cars=labels["cars"])
         if not count and self.s["validation"] % 4 == 0:
             self.world_probe = Handover(frames, 901023+self.s["validation"], student.bias.device,
                                         "alternatives", None)

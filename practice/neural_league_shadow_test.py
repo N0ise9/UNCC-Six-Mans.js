@@ -135,6 +135,8 @@ class Shadow(TestCase):
     def test_integrated_physics_comparison_does_not_train(self):
         student, world = LargeStudent("cuda"), World("cuda")
         world.counts["updates"] = 84
+        world.planner.forecast_updates = world.planner.updates = 64
+        world.planner.groups = 512
         sim = LeaguePractice()
         self.addCleanup(sim.close)
         data, cars = source(2)
