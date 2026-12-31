@@ -1779,9 +1779,10 @@ header>.right{max-width:490px}
               <div id="leaguePlanner" hidden>
                 <div class="row"><b id="leagueRankState"></b><small id="leagueRankTotals"></small></div>
                 <p id="leagueRankResult"></p>
+                <p id="leaguePlayLessons" hidden></p>
                 <details id="leagueReview" hidden>
-                  <summary>Ground, aerial and defensive tests · <span id="leagueReviewSummary"></span></summary>
-                  <p>Each test compares all seven alternatives to the driver. Replay defense starts with a shot predicted to go in if nobody intervenes. The other defense and aerial tests use generated situations.</p>
+                  <summary>Attack and defense tests · <span id="leagueReviewSummary"></span></summary>
+                  <p>Replay tests start from a shooting opportunity, pressure before a shot, or a shot already on target. All cars then drive independently. Generated tests use separate aerial and defensive scenarios.</p>
                   <div id="leagueReviewTable" class="leagueTable" tabindex="0" role="region" aria-label="Results by starting situation"></div>
                   <p>A miss counts once when the planner kept the driver’s move and another play earned more. Each rejected alternative is compared with the planner’s pick. Average gap measures how much more reward the best available play earned per test.</p>
                   <div id="leagueGoalResults" hidden>
@@ -2161,7 +2162,7 @@ header>.right{max-width:490px}
           <div class="neuralFlow" id="brainFlow"></div>
           <div id="brainWorldUnit" hidden>
             <div class="row"><h2>Inside the world model</h2><span class="tag" id="brainWorldPick"></span></div>
-            <p>623,395 advisory parameters · 3,453 signals for the model’s pick. The driver keeps control. Previewing another path leaves these readings on the original pick.</p>
+            <p>627,139 advisory parameters · 3,453 signals for the model’s pick. The driver keeps control. Previewing another path leaves these readings on the original pick.</p>
             <div class="neuralFlow" id="brainWorldFlow"></div>
             <p class="sub" id="brainWorldRead"></p>
           </div>
@@ -2853,7 +2854,8 @@ header>.right{max-width:490px}
     const count=(value,goal)=>fmt(value)+(!p.ready&&goal?' / '+fmt(goal):'');
     return count(p.updates,p.minUpdates)+' ranking updates · '+count(p.groups,p.minGroups)+' training starts';
   }
-  const reviewTypes=[['ground','Ground'],['aerial','Aerial'],['defense','Defense'],['replayDefense','Replay defense']];
+  const reviewTypes=[['ground','Ground'],['aerial','Aerial'],['defense','Defense'],['replayDefense','Replay defense'],
+    ['replayAttack','Replay attack'],['replayPressure','Before the shot']];
   function missedChances(review){
     const rows=reviewTypes.map(([key])=>review[key]).filter(Boolean);
     const starts=sum(rows,r=>r.origins),kept=starts-sum(rows,r=>r.changed);
@@ -6580,7 +6582,7 @@ header>.right{max-width:490px}
         svg.style.minWidth=Math.round(width*.8)+'px';
         svg.style.maxWidth=Math.round(width*1.32)+'px';
         $('brainPlanKey').hidden=!plan;
-        show('brainLinkScope',full?parameterCount(frame)+' driver parameters'+(world?' · 623,395 advisory parameters':' grouped by layer'):
+        show('brainLinkScope',full?parameterCount(frame)+' driver parameters'+(world?' · 627,139 advisory parameters':' grouped by layer'):
           'Sampled view · 96 signals from each displayed hidden layer');
         highlight();
       }
@@ -6799,7 +6801,8 @@ header>.right{max-width:490px}
     const shadowView=(()=>{
       const labels={driver:'Driver',left:'Left',right:'Right',press:'Press',slow:'Slow',jump:'Jump',
         slide:'Slide',coast:'Coast',rise:'Rise',dive:'Dive',rollLeft:'Roll left',rollRight:'Roll right',
-        boost:'Boost',turnLeft:'Turn left',turnRight:'Turn right',reverse:'Reverse',dodge:'Dodge',straight:'Straight',learned:'Neural'};
+        boost:'Boost',turnLeft:'Turn left',turnRight:'Turn right',reverse:'Reverse',dodge:'Dodge',straight:'Straight',learned:'Neural',
+        shoot:'Line up shot',clear:'Clear wide',strike:'Dodge shot'};
       const follow=$('brainFollowPick'),paths=$('brainPaths'),others=$('brainOthers');
       const errorRows=Array.from({length:7},()=>{
         const row=el('div'),cells=Array.from({length:4},()=>el('span'));
@@ -8265,6 +8268,7 @@ header>.right{max-width:490px}
     $('leaguePlanChoices').textContent='Four runs per position. '+
       (number(p.observed)?'The player used the action in '+fmt(p.observed)+' source positions and skipped it in '+fmt(p.contrasts)+'. ':'')+
       (p.replayDefense?fmt(p.replayDefense)+' positions tested defense against recorded shots. ':'')+
+      (p.replayAttack||p.replayPressure?fmt(p.replayAttack||0)+' shooting chances · '+fmt(p.replayPressure||0)+' pre-shot challenges. ':'')+
       fmt(p.diverged)+' of '+fmt(p.groups)+' positions produced different rewards. '+
       fmt(p.better)+' of '+fmt(4*p.groups)+' runs beat the other runs’ average discounted reward.';
     const outcome=(label,n,total)=>[label,fmt(n)+' / '+fmt(total),pc(n,total)];
@@ -8344,6 +8348,11 @@ header>.right{max-width:490px}
     };
     $('leagueRankResult').textContent=world.shadow?.origins?'All picks vs driver · '+result(world.shadow):
       'Waiting for held-out comparisons of the learned ranking.';
+    const lessons=world.lessons;
+    $('leaguePlayLessons').hidden=!lessons;
+    if(lessons)$('leaguePlayLessons').textContent=fmt(lessons.updates)+' driver updates from verified plays · '+
+      fmt(lessons.attack)+' attacks, '+fmt(lessons.defense)+' defensive plays from replay starts · '+
+      fmt(lessons.generated)+' generated examples selected';
     $('leagueRankHistory').textContent=world.previousShadow?.origins?'Previous scoring formula · '+result(world.previousShadow):'';
     const review=world.review;
     $('leagueReview').hidden=!review;
@@ -8365,11 +8374,13 @@ header>.right{max-width:490px}
       if(review.impact){
         const metrics=scenarios.filter(([key])=>review.impact[key]).map(([key,label])=>{
           const m=review.impact[key];
-          return [label,fmt(m.origins),fmt(m.changed),fmt(m.gain,3),fmt(m.loss,3),fmt(m.gain-m.loss,3),
-            fmt(m.prevented),fmt(m.conceded),fmt(m.avoidable),fmt(m.created),fmt(m.lost)];
+          const goals=(made,allowed)=>number(made)&&number(allowed)?fmt(made)+' / '+fmt(allowed):'—';
+          return [label,fmt(m.origins),fmt(m.changed),goals(m.driverFor,m.driverAgainst),goals(m.goalsFor,m.goalsAgainst),
+            fmt(m.gain,3),fmt(m.loss,3),fmt(m.gain-m.loss,3),fmt(m.prevented),fmt(m.conceded),
+            fmt(m.avoidable),fmt(m.created),fmt(m.lost)];
         });
         $('leagueGoalTable').replaceChildren(leagueGrid('Planner vs reactive driver',
-          ['Situation','Tests','Changed','Gained','Lost','Net reward','Prevented','Extra conceded',
+          ['Situation','Tests','Changed','Driver GF / GA','Planner GF / GA','Gained','Lost','Net reward','Prevented','Extra conceded',
             'Avoidable','Extra scored','Missed goals'],metrics));
       }
       const heading=(title,note)=>{

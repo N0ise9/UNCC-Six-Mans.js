@@ -293,7 +293,7 @@ class LeaguePractice:
     def _train_pairs(self, student, world, probe, seed):
         capture = {}
         pairs = league_shadow_check.train_pairs(self.handovers, student, probe, seed,
-                                                world.planner.propose, capture=capture)
+                                                world.planner.propose, capture=capture, lessons=True)
         if pairs is None:
             return
         info = probe.prepared[1]
@@ -301,7 +301,8 @@ class LeaguePractice:
         # four-way groups so a failed launch never contributes a partial label.
         keep = capture["keep"]
         data, labels = self._matched(capture["rows"], keep, info, branches.COPIES)
-        world.planner.fit_pairs(world.models[0], pairs)
+        measured = world.lessons.collect(probe, capture, pairs)
+        world.planner.fit_pairs(world.models[0], measured)
         world.learn(student, data, simulation=True, grouped=True, forecast_only=True, **labels)
         kinds = info.kinds if getattr(probe, "warmup", None) is not None else info.review_kinds
         world.review.train(k for k, ok in zip(kinds, keep.tolist(), strict=True) if ok)

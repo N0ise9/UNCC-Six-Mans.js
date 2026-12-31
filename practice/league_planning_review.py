@@ -7,7 +7,7 @@ import torch
 from league_shadow import PLAYS
 
 
-KINDS = ("ground", "aerial", "defense", "replayDefense")
+KINDS = ("ground", "aerial", "defense", "replayDefense", "replayAttack", "replayPressure")
 DECISIONS = ("origins", "changed", "won", "lost", "tied")
 COUNTS = ("training", *DECISIONS, "rejected", "better", "equal", "worse", "missed")
 IMPACT = ("origins", "changed", "goalsFor", "goalsAgainst", "driverFor", "driverAgainst",
@@ -66,16 +66,19 @@ class Review:
             return
         # Older audits measured signs and regret only. Never treat them as
         # zero-goal tests when calculating the new paired rates.
-        old = {"version", "ground", "aerial", "defense"}
-        if (not isinstance(saved, dict) or saved.keys() not in (old, {"version", *KINDS, "impact"})
+        keys = set(saved) if isinstance(saved, dict) else set()
+        legacy = {"version", *KINDS[:3]}
+        variants = (legacy, {"version", *KINDS[:4], "impact"},
+                    {"version", *KINDS, "impact"})
+        if (keys not in variants
                 or type(saved["version"]) is not int or saved["version"] != 1):
             raise ValueError("Invalid planner review checkpoint")
         self.rows.update({k: _record(saved[k]) for k in KINDS if k in saved})
         if "impact" in saved:
             data = saved["impact"]
-            if not isinstance(data, dict) or data.keys() != set(KINDS):
+            if not isinstance(data, dict) or data.keys() != keys-{"version", "impact"}:
                 raise ValueError("Invalid planner impact checkpoint")
-            self.impact = {k: _impact(data[k], self.rows[k]) for k in KINDS}
+            self.impact.update({k: _impact(data[k], self.rows[k]) for k in data})
 
     def state(self):
         return dict(version=1, impact={k: row.copy() for k, row in self.impact.items()},

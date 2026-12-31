@@ -50,7 +50,31 @@ def _aerial(rng, inputs):
     return actor, ball
 
 
-def _defense(rng, inputs):
+def _approach(rng, inputs, ball, deadline):
+    """Start a keeper cutting across, stepping up or rotating back to a shot."""
+    x, y, _, vx, vy, _ = ball
+    side = rng.choice((-1., 1.))
+    returning = rng.random() < .45
+    for _ in range(32):
+        # Choose a meeting in front of the goal. Work back to a legal car
+        # pose, leaving acceleration, steering and any lift to the driver.
+        meet = rng.uniform(.94, deadline-.08)
+        heading = atan2(rng.uniform(-1.3, -.15) if returning else rng.uniform(.05, 3.), side)
+        speed = rng.uniform(430., 1530.) if returning else rng.uniform(0., 850.)
+        distance = speed*meet+rng.uniform(170., 360.)
+        cx, cy = x+vx*meet-distance*cos(heading), y+vy*meet-distance*sin(heading)
+        if abs(cx) > 3100. or not -4880. <= cy <= -2050. or abs(cx)+abs(cy) > 7270.:
+            continue
+        # Avoid a collision before the 14 setup controls have finished.
+        if hypot(x-cx, y-cy) < 1050.:
+            continue
+        inputs[:, 0] = rng.uniform(.15, .78)
+        inputs[:6, 1] = rng.uniform(-.14, .14)
+        return _car(cx, cy, heading, speed, 0. if rng.random() < .1 else rng.uniform(5., 100.))
+    return None
+
+
+def _defense(rng, inputs, *, varied=False):
     # In local coordinates the focal player defends negative Y. Place a
     # shot through the opening and the car a drive or jump away from its line.
     t = rng.uniform(1.32, 1.78)
@@ -66,6 +90,10 @@ def _defense(rng, inputs):
         vz = 325.*t+rng.uniform(-170., 20.)
         z = rng.uniform(145., 423.)+325.*t*t-vz*t
     ball = (target-vx*t, -5220.-vy*t, z, vx, vy, vz)
+    if varied:
+        actor = _approach(rng, inputs, ball, t)
+        if actor is not None:
+            return actor, ball
     side = rng.choice((-1., 1.))
     speed = rng.uniform(140., 505.)
     # Aim at an interception in front of the line. A car that coasts along
@@ -77,6 +105,14 @@ def _defense(rng, inputs):
                  max(-4900., -4600.-distance*sin(heading)), heading, speed, rng.uniform(18., 85.))
     inputs[:, 0] = rng.uniform(.15, .32)
     return actor, ball
+
+
+def _pursuer(rng, ball):
+    # A real attacker can follow a shot into the box. Start behind the ball
+    # with room to react, then leave every command to the opposing policy.
+    x, y = ball[0]+rng.uniform(-690., 690.), ball[1]+rng.uniform(680., 1220.)
+    heading = atan2(-5120.-y, -x)+rng.uniform(-.32, .32)
+    return _car(x, y, heading, rng.uniform(720., 1630.), rng.uniform(0., 87.))
 
 
 def _other(rng, cars, ball):
@@ -126,11 +162,24 @@ def build(mode, seed, device, *, held_out, count=8):
         focal = team*mode+rng.randrange(mode)
         actors.append(focal)
         kinds.append("aerial" if aerial else "defense")
-        actor, ball = (_aerial if aerial else _defense)(rng, warmup[i])
+        # Preserve the exact historical evaluation stream. Keep some familiar
+        # training examples while expanding the distribution of approaches.
+        varied = not held_out and not aerial and rng.random() < .8
+        actor, ball = (_aerial(rng, warmup[i]) if aerial else
+                       _defense(rng, warmup[i], varied=varied))
         cars = [actor]
-        for _ in range(2*mode-1):
+        if varied and rng.random() < .7:
+            rival = _pursuer(rng, ball)
+            if hypot(rival[0]-actor[0], rival[1]-actor[1]) >= 1750.:
+                cars.append(rival)
+        pressure = len(cars) == 2
+        while len(cars) < 2*mode:
             cars.append(_other(rng, cars, ball))
         cars[0], cars[focal] = cars[focal], cars[0]
+        if pressure:
+            index = 0 if focal == 1 else 1
+            opponent = (1-team)*mode+rng.randrange(mode)
+            cars[index], cars[opponent] = cars[opponent], cars[index]
         state[i, :6] = ball
         state[i, 6:9] = [rng.uniform(-2., 2.) for _ in range(3)]
         pose = state[i, 9:].reshape(-1, 19)

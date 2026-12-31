@@ -399,6 +399,15 @@ test("planner impact keeps real replay threats, generated shots and paired goal 
   assert.deepEqual(read().impact, { replay:contact, matched:[] });
   assert.deepEqual(read().planner.responses, responses);
   assert.ok(!JSON.stringify(read()).includes("private"));
+  const lessons = { attack:12, defense:7, generated:14, updates:3, uses:18 };
+  world.lessons = { ...lessons, inputs:"private" };
+  Object.assign(world.review, {replayAttack:blank, replayPressure:blank});
+  Object.assign(world.review.impact, {replayAttack:zero, replayPressure:zero});
+  assert.deepEqual(read().lessons, lessons);
+  assert.deepEqual(read().review.replayAttack, blank);
+  assert.deepEqual(read().review.impact.replayPressure, zero);
+  world.lessons.uses = 9;
+  assert.equal(read().lessons, undefined);
   for (const change of [{ gain:-.1 }, { loss:Infinity }, { origins:7 }, { changed:5 }, { changed:0 },
     { goalsFor:2 }, { goalsAgainst:1 }, { driverFor:1 }, { driverAgainst:4 }, { prevented:1.5 },
     { created:2,lost:1 }, { avoidable:0 }, { avoidable:3 }]) {
@@ -451,6 +460,8 @@ test("planning separates held-out starts and forecast errors from simulation out
   const read = () => project().designs[0].validation;
   assert.deepEqual(project().planning, planning);
   architecture.planning = {...planning, observed:7, replayDefense:2};
+  assert.deepEqual(project().planning, architecture.planning);
+  Object.assign(architecture.planning, {observed:4, replayAttack:2, replayPressure:1});
   assert.deepEqual(project().planning, architecture.planning);
   for (const replayDefense of [-1, 1, 2.5, null, "private"]) {
     architecture.planning.replayDefense = replayDefense;

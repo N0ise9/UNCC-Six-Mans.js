@@ -14,6 +14,58 @@ from simulation import _init_field
 
 
 class PlanningStarts(TestCase):
+    def test_training_includes_recoveries_forward_blocks_and_shot_followers(self):
+        # Verify the actual approach after the preparation inputs. An
+        # unchallenged shot must still be live when control is handed over.
+        _init_field()
+        arena = rs.Arena(rs.GameMode.SOCCAR)
+        actor = arena.add_car(rs.Team.BLUE)
+        shots = []
+        for mode in (1, 2, 3):
+            probe = build(mode, 12048, "cpu", held_out=False, count=96)
+            (state, _), info = probe.prepared
+            back, forward, fast, empty, pressure = (set() for _ in range(5))
+            for i, kind in enumerate(info.kinds):
+                if kind != "defense":
+                    continue
+                seat = info.actors[i]
+                side = seat//mode
+                sign = 1-2*side
+                row = state[i*COPIES].numpy()
+                cars = row[9:].reshape(-1, 19)
+                car = cars[seat]
+                behind = (cars[:, 1]-row[1])*sign
+                gap = np.linalg.norm(cars[:, :2]-row[:2], axis=1)
+                for k in np.flatnonzero((gap < 1400.) & (behind > 600.)):
+                    self.assertNotEqual(k//mode, side)
+                    self.assertLess(sign*cars[k, 4], 0.)
+                    pressure.add(side)
+                basis = rs.RotMat(*(rs.Vec(*v) for v in car[9:18].reshape(3, 3)))
+                actor.set_state(rs.CarState(pos=rs.Vec(*car[:3]), vel=rs.Vec(*car[3:6]),
+                                            rot_mat=basis, boost=car[18]))
+                arena.ball.set_state(rs.BallState(pos=rs.Vec(*row[:3]), vel=rs.Vec(*row[3:6]),
+                                                  ang_vel=rs.Vec(*row[6:9])))
+                for u in probe.warmup[i].tolist():
+                    actor.set_controls(rs.CarControls(throttle=u[0], steer=u[1]))
+                    arena.step(4)
+                    me, ball = actor.get_state(), arena.ball.get_state()
+                    self.assertGreater(np.linalg.norm(np.subtract(me.pos.as_tuple(), ball.pos.as_tuple())), 300.)
+                self.assertTrue(me.is_on_ground)
+                if sign*me.rot_mat.forward.y < -.25:
+                    back.add(side)
+                if sign*me.rot_mat.forward.y > .6:
+                    forward.add(side)
+                if np.linalg.norm(me.vel.as_tuple()) > 1050.:
+                    fast.add(side)
+                if me.boost < 1.:
+                    empty.add(side)
+                shots.append((*ball.pos.as_tuple(), *ball.vel.as_tuple(), *ball.ang_vel.as_tuple()))
+            for coverage in (back, forward, fast, pressure):
+                self.assertEqual(coverage, {0, 1})
+            self.assertTrue(empty)
+        _, _, scored = _flight(torch.tensor(shots), torch.arange(61)/30.)
+        self.assertTrue(scored.any(-1).all())
+
     def test_teams_seeds_shapes_and_copies(self):
         host, device = random.getstate(), torch.get_rng_state()
         for mode in (1, 2, 3):

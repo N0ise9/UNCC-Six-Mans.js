@@ -15,7 +15,8 @@ const game = n => within(n, 20_000);
 const car = row => vector(row, 6, game) && bit(row[0]) && within(row[4], 10) && bit(row[5]);
 const controls = row => vector(row, 8, (v, i) => i < 5 ? within(v, 1) : bit(v));
 const plays = new Set(["driver", "left", "right", "press", "slow", "jump", "slide", "coast",
-  "rise", "dive", "rollLeft", "rollRight", "boost", "turnLeft", "turnRight", "reverse", "dodge", "straight", "learned"]);
+  "rise", "dive", "rollLeft", "rollRight", "boost", "turnLeft", "turnRight", "reverse", "dodge", "straight", "learned",
+  "shoot", "clear", "strike"]);
 const position = p => vector(p, 3, n => Number.isInteger(n) && within(n, 50_000));
 const pathPoints = row => vector(row, 3, position);
 const distances = row => vector(row, 3, n => range(n, 50_000));

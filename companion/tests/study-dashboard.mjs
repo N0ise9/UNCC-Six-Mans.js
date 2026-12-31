@@ -2459,10 +2459,12 @@ async function verify(firstVisit, skills) {
           calibration:horizons.map(h=>({ms:h.ms,samples:120,ball:159,ballError:210,car:135,carError:111,
             others:298,other:102,otherError:114,otherBase:155}))},
         shadow:{version:1,origins:30,changed:20,won:12,lost:3,tied:5},
+        lessons:{attack:23,defense:17,generated:30,updates:6,uses:72},
         previousShadow:{version:1,origins:80,changed:42,won:12,lost:22,tied:8},
         review:{version:1,
           replayDefense:{training:6,origins:1,changed:1,won:1,lost:0,tied:0,rejected:6,better:0,equal:1,worse:5,missed:0,regret:0},
-          impact:{replayDefense:{origins:1,changed:1,gain:6.25,loss:0,prevented:1,conceded:0,avoidable:0,created:0,lost:0}},
+          impact:{replayDefense:{origins:1,changed:1,driverFor:0,driverAgainst:1,goalsFor:0,goalsAgainst:0,
+            gain:6.25,loss:0,prevented:1,conceded:0,avoidable:0,created:0,lost:0}},
           ground:{training:150,origins:9,changed:6,won:4,lost:1,tied:1,rejected:57,better:5,equal:32,worse:20,missed:2,regret:.36},
           aerial:{training:70,origins:3,changed:0,won:0,lost:0,tied:0,rejected:21,better:3,equal:16,worse:2,missed:1,regret:.6},
           defense:{training:68,origins:0,changed:0,won:0,lost:0,tied:0,rejected:0,better:0,equal:0,worse:0,missed:0,regret:0}},
@@ -2483,6 +2485,7 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueWorld").textContent),
         "World model mixed forecast sources, invented missing scores, or confused pairs with game wins");
       check(visible("leaguePlanner")&&byId("leagueRankTotals").textContent.includes("500 training starts")&&
+        byId("leaguePlayLessons").textContent.includes("6 driver updates from verified plays")&&
         byId("leagueRankResult").textContent.includes("80% better excluding ties")&&
         byId("leagueRankHistory").textContent.includes("22 worse")&&
         cells("leagueCalibration",1).endsWith("159 / 210|135 / 111|102 / 114|298|155"),
@@ -2491,7 +2494,7 @@ async function verify(firstVisit, skills) {
         byId("leagueReviewSummary").textContent.includes("3 of 6 driver picks"),"Wrong scope for missed alternatives");
       byId("leagueReview").querySelector("summary").click();
       byId("leagueImpactResults").querySelector("summary").click();
-      check(cells("leagueGoalTable",0)==="Replay defense|1|1|6.25|0|6.25|1|0|0|0|0"&&
+      check(cells("leagueGoalTable",0)==="Replay defense|1|1|0 / 1|0 / 0|6.25|0|6.25|1|0|0|0|0"&&
         cells("leagueImpactTable",0).includes("80 / 100|90 / 130|900 / 950")&&
         cells("leagueResponses",1)==="1 s|100|66%|52|62","Incorrect paired scoring or response tests");
       byId("leagueImpactResults").querySelector("summary").click();

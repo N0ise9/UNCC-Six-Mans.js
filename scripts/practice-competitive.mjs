@@ -476,10 +476,10 @@ function planningPractice(row) {
       row.pressureAttempts > row.attempts || row.pressureCompleted > row.pressureAttempts ||
       row.pressureCompleted > row.completed) return;
   const focus = ["jump", "boost", "handbrake", "air"].includes(row.focus) ? row.focus : null;
-  const threats = row.replayDefense === undefined ? 0 : row.replayDefense;
-  if ([row.observed, row.contrasts, threats].every(count) && row.observed + row.contrasts + threats === row.groups) {
-    keys.push("observed", "contrasts");
-    if (row.replayDefense !== undefined) keys.push("replayDefense");
+  const selected = ["observed", "contrasts",
+    ...["replayDefense","replayAttack","replayPressure"].filter(k => row[k] !== undefined)];
+  if (selected.every(k => count(row[k])) && selected.reduce((sum,k) => sum+row[k],0) === row.groups) {
+    keys.push(...selected);
   }
   return { version:1, mix:[...row.mix], focus, ...Object.fromEntries(keys.map(k => [k, row[k]])) };
 }
@@ -544,7 +544,9 @@ export function shadowReview(row) {
   if (row?.version !== 1) return;
   const result = {version:1};
   const kinds = ["ground","aerial","defense"];
-  if (row.replayDefense !== undefined) kinds.push("replayDefense");
+  for (const key of ["replayDefense","replayAttack","replayPressure"]) {
+    if (row[key] !== undefined) kinds.push(key);
+  }
   let starts = 0;
   for (const key of kinds) {
     const data = row[key];
@@ -634,6 +636,10 @@ function worldModel(row) {
     replay:worldValidation(row.replay,false), alternatives:worldValidation(row.alternatives,true) };
   if (record(row.impact))
     result.impact = { replay:contactScores(row.impact.replay), matched:contactScores(row.impact.matched) };
+  const lessons = ["attack","defense","generated","updates","uses"];
+  if (record(row.lessons) && lessons.every(k => count(row.lessons[k])) &&
+      row.lessons.uses >= 4*row.lessons.updates && row.lessons.uses <= 24*row.lessons.updates)
+    result.lessons = Object.fromEntries(lessons.map(k => [k,row.lessons[k]]));
   const p = row.planner, progress = rankingProgress(p);
   if (p?.version === 1 && progress && count(p.forecastUpdates)) {
     result.planner = { version:1, ...progress, forecastUpdates:p.forecastUpdates, calibration:calibrationScores(p.calibration) };

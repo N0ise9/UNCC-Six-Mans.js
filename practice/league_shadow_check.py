@@ -4,6 +4,7 @@ import torch
 from gpu_match import HZ
 from league_branches import COPIES
 from league_shadow import SLOTS, PLAYS
+from league_rewards import GOAL, CONCEDE
 from match_freedom import _parameters
 
 
@@ -28,7 +29,7 @@ def _qualified(rows, steps, ids, kinds):
 
 
 def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=None,
-              capture=False, with_goals=False):
+              capture=False, with_goals=False, evidence=None):
     """The first copy is a reactive driver. Only focal alternatives can change."""
     (state, clock), info = probe.prepared
     total, cars = len(info.actors), info.mode*2
@@ -87,8 +88,9 @@ def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=Non
     # The extra observation is needed only for the two-second motion label.
     # Neither its reward nor the setup's rewards belong in the comparison.
     scores = [] if with_goals else None
+    credits = [] if evidence is not None else None
     rows, _ = practice.play({"large": student}, info.mode, initial, seed, steps+2*HZ+int(capture),
-                            prior=prior, previous=previous, review=drive, scores=scores)
+                            prior=prior, previous=previous, review=drive, scores=scores, credits=credits)
     keep = _qualified(rows, steps, ids, info.kinds[start:stop] if steps else ())
     samples = rows[steps:] if capture else None
     rows = rows[steps:steps+2*HZ]
@@ -99,18 +101,26 @@ def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=Non
     # resume credit, even when only one side of the comparison has ended.
     valid = active.clone()
     valid[1:] &= (terminal[:-1] | ~active[:-1]).cumsum(0) == 0
+    totals = earned.masked_fill(~valid, 0.).sum(0)
     goals = None
     if with_goals:
-        # Use the identical decision interval as the reward. Score only the
-        # first terminal, from the focal car's perspective on either team.
+        # A demo ends personal credit, but the match continues. Include the
+        # first team goal even if the focal car is still waiting to respawn.
         blue = torch.stack(scores[steps:steps+2*HZ]).view_as(valid)
         side = 1-2*(baseline % cars >= info.mode).long()
-        goals = blue.masked_fill(~valid, 0.).sum(0).long()*side[:, None]
-    return inputs, commands, changed, earned.masked_fill(~valid, 0.).sum(0), keep, samples, goals
+        first = (blue != 0) & ((blue != 0).cumsum(0) == 1)
+        scored = blue.masked_fill(~first, 0.).long()*side[None, :, None]
+        goals = scored.sum(0)
+        missing = scored.masked_fill(valid, 0).sum(0)
+        totals = totals+GOAL*(missing > 0)-CONCEDE*(missing < 0)
+        if evidence is not None:
+            evidence.update(credits=torch.stack(credits[steps:steps+2*HZ]), ids=ids,
+                            goals=goals, valid=valid, scored=first)
+    return inputs, commands, changed, totals, keep, samples, goals
 
 
 @torch.no_grad()
-def train_pairs(practice, student, handover, seed, propose, *, capture=None):
+def train_pairs(practice, student, handover, seed, propose, *, capture=None, lessons=False):
     """Fit only from training handovers. Return three prefixes, four raw returns.
 
     No replay action after the reset participates. Copy zero drives freely on
@@ -118,6 +128,8 @@ def train_pairs(practice, student, handover, seed, propose, *, capture=None):
     """
     if getattr(handover, "held_out", False):
         raise ValueError("Held-out starts cannot supply planner training examples")
+    if lessons and (capture is None or getattr(handover, "held_out", None) is not False):
+        raise ValueError("Driver lessons require an explicit training split and outcome capture")
     if handover.prepared is None:
         return None
     device = handover.prepared[0][0].device
@@ -140,7 +152,8 @@ def train_pairs(practice, student, handover, seed, propose, *, capture=None):
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(seed)
         inputs, commands, _, totals, keep, rows, _ = _simulate(
-            practice, student, handover, seed, COPIES, alternatives, capture=capture is not None)
+            practice, student, handover, seed, COPIES, alternatives, capture=capture is not None,
+            with_goals=lessons, evidence=capture if lessons else None)
     if not totals.isfinite().all():
         raise ValueError("Invalid training simulation reward")
     if capture is not None:

@@ -7,7 +7,8 @@ from torch import nn
 import torch.nn.functional as F
 
 from league_design_cpu import ENTITIES, PRESENT, DEMO
-from league_planner_cpu import ERROR_SCALE, GAIN_SCALE, LAYERS, MODES, counts, ready
+from league_planner_cpu import (ERROR_SCALE, FIELD, GAIN_SCALE, GEOMETRY, GOALS, LAYERS,
+                                MODES, OFFSET, OLD_WIDTH, POSITIONS, counts, ready)
 import league_world_cars as players
 from league_branches import COPIES
 from league_world_data import HORIZONS
@@ -22,6 +23,8 @@ class Advisor(nn.Module):
         self.register_buffer("scales", torch.tensor(ERROR_SCALE), persistent=False)
         self.register_buffer("present", torch.tensor(ENTITIES[1:, PRESENT]), persistent=False)
         self.register_buffer("demo", torch.tensor(ENTITIES[1:, DEMO]), persistent=False)
+        for name, value in (("positions", POSITIONS), ("goals", GOALS), ("field", FIELD), ("offset", OFFSET)):
+            self.register_buffer(name, torch.tensor(value), persistent=False)
 
     def predictions(self, x, hidden):
         output = self.generate(torch.cat((x[:, :32], hidden), 1))
@@ -54,13 +57,28 @@ class Advisor(nn.Module):
         z = self.errors(torch.cat((x[:, :32], hidden, effect), 1))
         return F.softplus(z.view(-1, 3, 2))*self.scales, effect
 
+    def geometry(self, x, motion, delta, valid):
+        # Displacement alone cannot distinguish a stationary goalie from a
+        # stationary car on the far side of the field. Include starting
+        # offsets and forecast proximity to the ball for all cars and goals.
+        relative = x[:, self.positions]*valid[..., None]
+        others = 5200.*relative[:, :, None]+delta
+        goals = self.goals[None, :, None]-x[:, None, None, :3]*self.field
+        proximity = torch.cat((others, 2300.*motion[:, None, :, :3],
+                               goals.expand(-1, -1, 3, -1)), 1)
+        ball = x[:, None, None, 15:18]*self.offset+6000.*motion[:, None, :, 7:10]
+        near = 1000./(1000.+(proximity-ball).norm(dim=-1))
+        gaps = torch.cat((near[:, :5]*valid[..., None], near[:, 5:]), 1)
+        return torch.cat((relative.flatten(1), gaps.flatten(1)), 1)
+
     def features(self, x, hidden, driver, commands, predicted):
         errors, effect = self.estimates(x, hidden, commands, predicted)
         delta, other_error, _ = self.cars(x, hidden, commands)
         valid = (x[:, self.present] > .5) & (x[:, self.demo] < .5)
         others = torch.cat((delta.flatten(2)/2300., other_error/2300., valid[..., None]), -1)
         inputs = torch.cat((x[:, :32], driver, effect, (errors/self.scales).flatten(1),
-                            (others*valid[..., None]).flatten(1)), 1)
+                            (others*valid[..., None]).flatten(1),
+                            self.geometry(x, predicted[0], delta, valid)), 1)
         return inputs, errors, delta, other_error
 
     def forecast(self, x, hidden, driver, commands, predicted):
@@ -75,6 +93,51 @@ def distances(motion, target):
     error = motion-target
     return torch.stack((6000.*error[..., 7:10].norm(dim=-1),
                         2300.*error[..., :3].norm(dim=-1)), -1)
+
+
+def _restore(model, optimizer, saved):
+    """Extend only the old scorer input and corresponding Adam moments."""
+    weights, state = saved["model"], saved["optimizer"]
+    name = "quality.0.weight"
+    if weights[name].shape == (LAYERS["quality"][1], OLD_WIDTH):
+        weights = {**weights, name: F.pad(weights[name], (0, GEOMETRY))}
+        group, = state["param_groups"]
+        index = group["params"][list(dict(model.named_parameters())).index(name)]
+        if index in state["state"]:
+            moments = {k: v if k == "step" else F.pad(v, (0, GEOMETRY))
+                       for k, v in state["state"][index].items()}
+            state = {**state, "state": {**state["state"], index: moments}}
+    model.load_state_dict(weights)
+    optimizer.load_state_dict(state)
+
+
+def _quality_loss(raw, target):
+    """Calibrate individual returns and directly compare same-start choices."""
+    gain, log_var = raw[:, 0], raw[:, 1].clamp(-10., 10.)
+    # A goal can move the scaled return by 60 while a useful touch moves
+    # it by a fraction of one. Keep extra weight for decisive outcomes
+    # without allowing one outlier to monopolize the clipped gradient.
+    weight = 1.+(target.abs()/5.).clamp_max(3.)
+    fit = F.smooth_l1_loss(gain, target, beta=.5, reduction="none")
+    residual = (gain-target).detach()
+    # Heavy-tailed uncertainty loss. A rare goal at low predicted variance
+    # must not drown out either the gain fit or the generator update.
+    noise = .5*log_var+torch.log1p(residual.square()*(-log_var).exp())
+
+    # Reconstitute each intact quartet, with free driving at exactly zero.
+    # Never compare actions from different scenes. Teach both which
+    # proposal wins and when none improves on the driver's own decision.
+    def gaps(v):
+        group = F.pad(v.view(-1, COPIES-1), (1, 0))
+        return group[:, :, None]-group[:, None, :]
+    better = gaps(target)
+    useful = better > .001/GAIN_SCALE
+    # Evaluate the same risk-adjusted ordering shown in Brain, but only
+    # train uncertainty from observed prediction errors.
+    risk = .25*(.5*log_var.detach()).exp()
+    margin = better.clamp_max(.25)-gaps(gain-risk)
+    rank = F.relu(margin).masked_fill(~useful, 0.).sum()/useful.sum().clamp_min(1)
+    return (weight*fit).mean()+.1*noise.mean()+.25*rank
 
 
 class Planner:
@@ -94,8 +157,7 @@ class Planner:
         if saved is not None:
             if saved["version"] != 1:
                 raise ValueError("Unknown advisory model version")
-            self.model.load_state_dict(saved["model"])
-            self.optimizer.load_state_dict(saved["optimizer"])
+            _restore(self.model, self.optimizer, saved)
             self.forecast_updates = saved["forecastUpdates"]
             self.groups, self.updates = saved["groups"], saved["updates"]
             self.calibration.extend(saved["calibration"])
@@ -188,11 +250,17 @@ class Planner:
         # Rotate through all seven proposals, independently of their estimated
         # merit. The scorer needs evidence about bad and good plays alike.
         learned = self.model.commands(x, hidden).cpu().numpy()
-        _, options = alternatives(x.cpu().numpy(), actions.cpu().numpy(), learned)
+        names, options = alternatives(x.cpu().numpy(), actions.cpu().numpy(), learned)
         options = torch.as_tensor(options, device=x.device)
         i = torch.arange(len(x), device=x.device)
-        j = (i[:, None]+self.updates+2*torch.arange(3, device=x.device)) % 7
-        return options[i[:, None], j+1]
+        j = 1+(i[:, None]+self.updates+2*torch.arange(3, device=x.device)) % 7
+        # Keep two rotating slots. Whenever a contact option is available,
+        # test at least one of them without duplicating another proposal.
+        aim = torch.as_tensor((names[:, 7] == "shoot") | (names[:, 7] == "clear"), device=x.device)
+        strike = torch.as_tensor(names[:, 5] == "strike", device=x.device)
+        tried = (aim & (j == 7).any(1)) | (strike & (j == 5).any(1))
+        j[:, 2] = torch.where(~tried & (aim | strike), torch.where(aim, 7, 5), j[:, 2])
+        return options[i[:, None], j]
 
     @torch.no_grad()
     def fit_pairs(self, dynamics, samples):
@@ -212,11 +280,8 @@ class Planner:
         improved = commands[torch.arange(n, device=x.device), best]
         with torch.enable_grad():
             raw = self.model.quality(inputs)
-            residual = raw[:, 0]-target
-            log_var = raw[:, 1].clamp(-10., 10.)
-            noise = log_var+residual.detach().square()*(-log_var).exp()
             # Only promote a demonstrated improvement over closed-loop driving.
             teach = self.model.imitation(x, hidden, improved, (margin > .001).float())
-            self._step(residual.square().mean()+.1*noise.mean()+teach)
+            self._step(_quality_loss(raw, target)+teach)
         self.groups += n
         self.updates += 1

@@ -39,7 +39,7 @@ class ImpactTests(TestCase):
         review = Review()
         review.assess(["ground"], torch.tensor([1]), torch.arange(8.).reshape(1, 8))
         old = review.state()
-        del old["impact"], old["replayDefense"]
+        del old["impact"], old["replayDefense"], old["replayAttack"], old["replayPressure"]
         review = Review(old)
         saved = review.state()
         self.assertEqual(saved["ground"]["won"], 1)
@@ -81,7 +81,7 @@ class ImpactTests(TestCase):
             if tick == 4:   # Early touch in one field disqualifies the last group.
                 x[16, 0, 14] = 1.
             if tick == 7:
-                terminal[0] = True  # A demo ends this branch before the goal.
+                terminal[0] = True  # A demo ends only personal credit.
             if tick == 8:
                 sim.pool[1].scoring_side[0:2] = 1.
                 terminal[2] = True
@@ -102,8 +102,8 @@ class ImpactTests(TestCase):
             observe=lambda rows, keep, mode, seats: seen.append((len(rows), keep.tolist(), mode, seats)))
         self.assertEqual(seen, [(31, [True, True, False], 1, info.actors)])
         self.assertEqual(kinds, ["defense", "aerial"])
-        self.assertEqual(goals.tolist(), [[0, 1, 0, 0, 0, 0, 0, 0], [-1, 0, 0, 0, 0, 0, 0, 0]])
-        self.assertEqual(rewards.tolist(), [[1., 2.]+[30.]*6, [30.]*8])
+        self.assertEqual(goals.tolist(), [[1, 1, 0, 0, 0, 0, 0, 0], [-1, 0, 0, 0, 0, 0, 0, 0]])
+        self.assertEqual(rewards.tolist(), [[1.+6., 2.]+[30.]*6, [30.]*8])
 
     @skipUnless(torch.cuda.is_available() and LIBRARY.is_file(), "Requires GPU simulator")
     def test_actual_scoreboard_on_both_teams_before_reset(self):

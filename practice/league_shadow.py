@@ -10,6 +10,42 @@ PLAYS = 8
 SLOTS = 6  # 200 ms at 30 Hz
 
 
+def _contact_options(x, seq, names, ground, fuel, released):
+    """Aim the nose through a contact point at the predicted meeting time."""
+    # Use the driver's spin/bounce-aware unchallenged intercept. The shot
+    # line is team relative, so a mirrored Orange car sees the same choice.
+    eta = x[:, 21]*3.
+    bx, by, height = (x[:, 22:25]*(4100., 5200., 2050.)).T
+    dx, dy = bx-4100.*x[:, 0], by-5200.*x[:, 1]
+    gap = np.hypot(dx, dy)
+    usable = ground & (x[:, 13] < .5) & (eta > 0.) & (eta <= 1.2) & (gap > 150.) & (height < 310.)
+    block = (x[:, 27] > .5) | ((by < -2200.) & (x[:, 19] < 0.))
+    # A defender tries to send the rebound wide. A shooter aims inside
+    # the near post rather than steering directly at a moving ball's center.
+    side = np.where(np.abs(bx) > 180., np.sign(bx), np.where(dx >= 0., 1., -1.))
+    gx = np.where(block, side*3750., np.clip(bx*.2, -480., 480.))-bx
+    gy = np.where(block, -800., 5120.)-by
+    length = np.hypot(gx, gy).clip(1.)
+    line = usable & (block | ((by > -1000.) & (gx*dx+gy*dy > .4*length*gap)))
+    # Approach behind the incoming ball. A steering angle alone does not
+    # change the return; this proposal has to beat free driving in physics.
+    ax, ay = dx-145.*gx/length, dy-145.*gy/length
+    fx, fy = x[:, 6], x[:, 7]
+    angle = np.arctan2(fx*ay-fy*ax, fx*ax+fy*ay)
+    seq[line, 7, :, 1] = np.clip(3.5*angle[line], -1., 1.)[:, None]
+    seq[line, 7, :, 6] = (fuel & (np.abs(angle) < .42) & (eta > .15))[line, None]
+    names[line, 7] = np.where(block[line], "clear", "shoot")
+    # Offer a directional dodge at contact instead of a vertical jump
+    # when the ball is low and will arrive during the impulse.
+    strike = (line & released & (np.abs(angle) < .34) & (height <= 185.) &
+              (eta >= .14) & (eta <= .32))
+    names[strike, 5] = "strike"
+    seq[strike, 5, :, 1] = seq[strike, 7, :, 1]
+    seq[strike, 5, :, 5] = (1., 1., 0., 0., 1., 0.)
+    seq[strike, 5, 4, 2] = -1.
+    seq[strike, 5, 4, 3] = np.clip(2.*angle[strike], -.75, .75)
+
+
 def proposals(x, actions):
     """Keep the issued command as a reference and propose seven alternatives."""
     n = len(x)
@@ -53,6 +89,7 @@ def proposals(x, actions):
     # Release the jump button during the prefix. A dodge is a short impulse.
     seq[:, 5, 4:, 5] = 0.
     seq[:, 7, 2:, (2, 5)] = 0.
+    _contact_options(x, seq, names, ground, fuel, released)
     # Avoid duplicate plans at full lock, with an empty tank, or when the
     # driver is already executing one of these maneuvers.
     for i in range(1, PLAYS):

@@ -428,20 +428,21 @@ class Practice:
 
     @torch.no_grad()
     def play(self, students, size, initial, seed, ticks, trace=None, *, prior=None, sources=None, previous=None,
-             review=None, scores=None):
+             review=None, scores=None, credits=None):
         caller = torch.cuda.current_stream()
         if self.stream is None:
             self.stream = torch.cuda.Stream(device=caller.device)
         self.stream.wait_stream(caller)
         with torch.cuda.stream(self.stream):
             try:
-                return self._play(students, size, initial, seed, ticks, trace, prior, sources, previous, review, scores)
+                return self._play(students, size, initial, seed, ticks, trace, prior, sources, previous,
+                                  review, scores, credits)
             finally:
                 # All model updates and the reader run on the caller's stream.
                 self.stream.synchronize()
 
     def _play(self, students, size, initial, seed, ticks, trace, prior=None, sources=None, previous=None,
-              review=None, scores=None):
+              review=None, scores=None, credits=None):
         state, clock = initial
         seats = len(state)*size*2
         groups = {name: slice(i*seats, (i+1)*seats) for i, name in enumerate(students)}
@@ -493,6 +494,8 @@ class Practice:
             row = batch.advance(act, history, n, t, trace)
             if scores is not None:
                 scores.append(batch.scoring_side[:n].clone())
+            if credits is not None:
+                credits.append(batch.score.credits[:n].clone())
             rollout.append(row)
             history = league_memory.advance(
                 history, row.x, row.terminal | ~row.active, active=row.active,

@@ -16,6 +16,7 @@ import league_shadow_check as checks
 from league_large_lessons import LargeStudent
 from league_large_play import Handover, LeaguePractice
 from league_memory import SHAPE
+from league_planner import Planner, _quality_loss
 from league_world import World
 from league_world_data import replay
 from match_freedom import INPUTS
@@ -114,6 +115,62 @@ class LearnedPlanner(TestCase):
                     np.zeros((8, 8, 3, 2)), np.zeros((8, 8, 5, 3, 3)), np.zeros((8, 8, 5, 3)))
         forecast.counts = p.counts()
         self.assertTrue((shadow.compare(x.numpy(), a.numpy(), forecast)[0] == 2).all())
+
+    def test_legacy_ranker_preserves_weights_adam_and_observer_scores(self):
+        pairs = (self.x, self.h, self.a, torch.zeros(8, 3, 6, 8), torch.randn(8, 4))
+        self.p.fit_pairs(self.world.models[0], pairs)
+        old = deepcopy(self.p.state())
+        key = "quality.0.weight"
+        index = list(dict(self.p.model.named_parameters())).index(key)
+        moments = old["optimizer"]["state"][index]
+        for data, name in ((old["model"], key), (moments, "exp_avg"), (moments, "exp_avg_sq")):
+            data[name] = data[name][:, :cpu.OLD_WIDTH].clone()
+        weights = {k: v.numpy() for k, v in old["model"].items()}
+        lan._validate_planner(weights)
+        loaded = Planner("cpu", old)
+        weight = loaded.model.quality[0].weight
+        state = loaded.optimizer.state[weight]
+        for before, after in ((old["model"][key], weight), (moments["exp_avg"], state["exp_avg"]),
+                              (moments["exp_avg_sq"], state["exp_avg_sq"])):
+            self.assertTrue(torch.equal(before, after[:, :cpu.OLD_WIDTH]))
+            self.assertEqual(after[:, cpu.OLD_WIDTH:].count_nonzero(), 0)
+        commands = pairs[3][:, 0]
+        with torch.no_grad():
+            prediction = self.world.models[0](self.x, self.h, commands)
+            now = loaded.model.forecast(self.x, self.h, self.a, commands, prediction)
+        old_forecast = cpu.forecast(weights, *(v.numpy() for v in (self.x, self.h, self.a,
+                                                                    commands, *prediction)))
+        for a, b in zip(now, old_forecast, strict=True):
+            np.testing.assert_allclose(a.numpy(), b, atol=.002, rtol=1e-5)
+        loaded.fit_pairs(self.world.models[0], pairs)
+        self.assertGreater(weight[:, cpu.OLD_WIDTH:].count_nonzero(), 0)
+
+    def test_stationary_defender_side_changes_pick_despite_one_large_outlier(self):
+        # Two symmetric near-post defenders. Every old input (including
+        # player displacements) is identical for each sequence on both sides.
+        x = torch.zeros_like(self.x[:2])
+        x[:, cpu.POSITIONS[2, 0]] = torch.tensor([.25, -.25])
+        x[:, cpu.POSITIONS[0, 0]] = 1.  # absent ally must be masked
+        valid = torch.zeros(2, 5, dtype=torch.bool)
+        valid[:, 2] = True
+        motion = torch.zeros(2, 3, 13)
+        delta = torch.zeros(2, 5, 3, 3)
+        context = self.p.model.geometry(x, motion, delta, valid)
+        self.assertTrue(torch.equal(context[:, :3], torch.zeros(2, 3)))
+        self.assertTrue(torch.equal(context[:, 15:18], torch.zeros(2, 3)))
+        np.testing.assert_allclose(context.numpy(), cpu._geometry(x.numpy(), motion.numpy(),
+                                                                  delta.numpy(), valid.numpy()))
+        features = torch.zeros(2, 3, cpu.OLD_WIDTH+cpu.GEOMETRY)
+        features[:, :, cpu.OLD_WIDTH:] = context[:, None]
+        features[:, :, 41:41+48:8] = torch.tensor([[1.], [-1.], [0.]])
+        target = torch.tensor([[.08, -.08, 0.], [-.08, .08, 0.]]).repeat(32, 1)
+        target[0, 1] = 5.
+        for _ in range(160):
+            raw = self.p.model.quality(features).reshape(6, 2)
+            self.p._step(_quality_loss(raw.repeat(32, 1), target.flatten()/cpu.GAIN_SCALE))
+        score = (raw[:, 0]-.25*(.5*raw[:, 1]).exp()).reshape(2, 3)
+        self.assertEqual(score.argmax(1).tolist(), [0, 1])
+        self.assertTrue((score.max(1).values > 0.).all())
 
     @torch.no_grad()
     def test_lan_and_gpu_path_agree_including_other_car_positions(self):

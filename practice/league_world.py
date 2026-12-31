@@ -12,6 +12,7 @@ from league_large_cpu import WIDTH
 from league_planner import Planner
 import league_impact
 from league_planning_review import Review
+from league_play_lessons import PlayLessons
 from league_world_data import HORIZONS, Samples
 
 
@@ -185,6 +186,7 @@ class World:
             raise ValueError("Missing saved advisory model")
         self.planner = Planner(device, saved and saved.get("planner"))
         self.review = Review(saved and saved.get("review"))
+        self.lessons = PlayLessons(saved and saved.get("lessons"))
         self.impact = league_impact.Tests(saved and saved.get("impact"))
         self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
         # Old comparisons used the hand-written ranking. Keep those results
@@ -198,6 +200,13 @@ class World:
         self.shadow["version"] = 1
         if saved and "planner" in saved and "shadow" in saved:
             self.record_shadow(saved["shadow"])
+        # Preserve the previous audit separately. Its scoreboard stopped
+        # at demos, and it sampled no attacking or pre-shot replay starts.
+        self.prior_review = saved.get("priorReview") if saved else None
+        if saved and "review" in saved and "lessons" not in saved:
+            self.prior_review = dict(review=self.review.state(), shadow=self.shadow.copy())
+            self.review = Review()
+            self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
 
     def record_shadow(self, result):
         keys = ("origins", "changed", "won", "lost", "tied")
@@ -214,18 +223,19 @@ class World:
                     optimizer=self.optimizer.state_dict(), replay=list(self.replay.rows),
                     alternatives=list(self.alternatives.rows), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.state(),
-                    review=self.review.state(), impact=self.impact.state())
+                    review=self.review.state(), impact=self.impact.state(),
+                    priorReview=self.prior_review, lessons=self.lessons.counts.copy())
 
     def report(self):
         return dict(version=1, **self.counts, replay=self.replay.result(),
                     alternatives=self.alternatives.result(), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.report(),
-                    review=self.review.state(), impact=self.impact.report())
+                    review=self.review.state(), impact=self.impact.report(), lessons=self.lessons.counts.copy())
 
     @staticmethod
     def embedding(student, batch):
-        # This is the only path into the deployed controller. Neither the
-        # command sequence nor any future state is visible to the driver.
+        # Neither the command sequence nor any future state is visible to
+        # the driver. Control labels are applied only during training.
         return student.model(batch.x, batch.past)[1]
 
     def predict(self, hidden, batch, events=None):

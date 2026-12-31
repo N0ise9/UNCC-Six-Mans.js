@@ -95,7 +95,14 @@ class Learning:
         auxiliary = world.supervision(student) if world is not None else None
         if auxiliary is not None:
             loss = loss+auxiliary
+        # The driver learns the controls of matched successes alongside human
+        # demonstrations. These forced actions are never passed off as PPO draws.
+        lesson = world.lessons.loss(student) if world is not None else None
+        if lesson is not None:
+            loss = loss+.35*lesson[0]
         student.update(loss, .5*student.rate(examples)*SOURCE_WEIGHT[source])
+        if lesson is not None:
+            world.lessons.applied(lesson[1])
         if auxiliary is not None:
             world.counts["transfers"] += 1
         self.mentored += int(mentor is not None)

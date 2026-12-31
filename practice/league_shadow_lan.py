@@ -50,7 +50,9 @@ def _validate(weights):
 
 
 def _validate_planner(weights):
-    shapes = advisor.shapes()
+    # Legacy observers have a narrower scorer without the geometry features.
+    layer = weights.get("quality.0.weight")
+    shapes = advisor.shapes(legacy=layer is not None and layer.shape[1:] == (advisor.OLD_WIDTH,))
     if set(weights) != set(shapes) or any(
             value.dtype != np.float32 or value.shape != shapes[key] or not np.isfinite(value).all()
             for key, value in weights.items()):

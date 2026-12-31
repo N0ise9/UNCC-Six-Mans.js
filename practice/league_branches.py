@@ -9,13 +9,14 @@ import numpy as np
 import torch
 
 from league_design_sim import EXPLORE_TICKS, legal_resets, reset_states, spaced_resets
-from league_replay_defense import threats
+from league_replay_defense import plays
 from gpu_match import HZ
 
 
 COPIES = 4
 GROUPS = 64 // COPIES
 KINDS = ("air", "jump", "boost", "handbrake")
+TACTICAL = ("replayDefense", "replayAttack", "replayPressure")
 LOOKAHEAD = EXPLORE_TICKS + HZ
 
 
@@ -24,11 +25,11 @@ class Branches(NamedTuple):
     actors: tuple  # local seat per group, blue first
     origins: tuple  # native reset row
     kinds: tuple
-    observed: tuple  # None for threats, otherwise mechanic observed in source
+    observed: tuple  # None for tactical starts, otherwise mechanic observed in source
 
     @property
     def review_kinds(self):
-        return tuple("replayDefense" if k == "replayDefense" else "ground" for k in self.kinds)
+        return tuple(k if k in TACTICAL else "ground" for k in self.kinds)
 
 
 def _situations(frames, pick):
@@ -147,10 +148,11 @@ def prepare(frames, seed, device, *, targeted=False, focus=None, defense=False):
     legal = legal_resets(frames)
     groups = []
     if defense:
-        # Select threats before the timing sampler reads future actions. Keep
-        # the bulk of each batch available for paired mechanic rehearsals.
-        groups = [(i, seat, "replayDefense", None) for i, seat in
-                  threats(frames, legal, limit=2 if targeted else 4)]
+        # Reserve at least half the slots for paired mechanics. Pass only
+        # current and past observations to the tactical sampler.
+        limit = 2 if targeted else 4
+        groups = [(i, seat, kind, None) for i, seat, kind in
+                  plays(frames, legal, limit=limit, chances=limit, seed=seed)]
     pick = spaced_resets(frames, legal, len(frames), seed)
     if pick is not None:
         for origin, *_ in groups:
@@ -277,7 +279,8 @@ def analyze(rows, info):
     counts = torch.stack((diverged, better, *_air_stats(rows, info, ids, valid))).tolist()
     stats = dict(groups=len(info.actors), observed=info.observed.count(True),
                  contrasts=info.observed.count(False))
-    if None in info.observed:
-        stats["replayDefense"] = info.observed.count(None)
+    for kind in TACTICAL:
+        if kind in info.kinds:
+            stats[kind] = info.kinds.count(kind)
     stats.update(zip(keys, counts, strict=True))
     return adjustment.flatten(), stats
