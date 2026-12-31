@@ -208,17 +208,20 @@ class SelfPlay:
     def plan(self, log, frame, packet, configuration, now):
         if packet is not self.packet:
             self.packet, self.packet_at = packet, now
-        if self.guests != log.guest_joins:
-            self.guests = log.guest_joins
-            self.wait_until = now + SPECTATOR_WAIT
-            self.joining = True
-            self.reserved = self.humans
-        if now >= self.wait_until:
-            self.joining = False
         size = log.team_size
         if (not frame or frame.arena != log.arena or type(size) is not int or not 1 <= size <= 4
                 or not isinstance(log.host_name, str) or not log.host_name.strip()):
             return
+        if self.guests != log.guest_joins:
+            # The login check and the successful join can be flushed to disk
+            # far apart. Only yield a seat for an arrival still off the field.
+            if not frame.player_ids or not log.arrivals_seated(self.guests, frame.player_ids):
+                self.wait_until = now + SPECTATOR_WAIT
+                self.joining = True
+                self.reserved = self.humans
+            self.guests = log.guest_joins
+        if now >= self.wait_until:
+            self.joining = False
         if self.guid != frame.guid:
             self.guid = frame.guid
             self.pending = self.active = self.shrinking = self.awaiting_side = False
@@ -239,6 +242,13 @@ class SelfPlay:
         occupants = frame.players
         if len({name_key(n) for n, _ in occupants}) != len(occupants):
             return
+        # With a spectating host there is no local car to configure. Before
+        # the first spawn RLBot can be silent, so cross-check every occupied
+        # seat against this map's remote logins rather than guessing by name.
+        host_seated = any(name_key(n) == name_key(log.host_name) for n, _ in occupants)
+        guests_only = (not host_seated and 0 < len(occupants) == len(frame.player_ids)
+                       and log.bots_off and not any(seat in configured for seat in occupants)
+                       and log.verified_guests(frame.player_ids))
         other_bots = False
         own = 0
         if packet:
@@ -274,10 +284,9 @@ class SelfPlay:
                 return Change((), host[0][1] if host else None) if frame.stable_seconds >= 0.2 else None
         elif occupants:
             # A freshly started server (or a previous game's missing car)
-            # can withhold packets until its first configuration. Only use
-            # the verified local host and explicit no-stock-bot setting.
+            # can withhold packets until its first configuration.
             if (not log.bots_off or frame.stable_seconds < 1
-                    or (not self.awaiting_side and not any(name_key(n) == name_key(log.host_name) for n, _ in occupants))
+                    or not (self.awaiting_side or host_seated or guests_only)
                     or any(seat in configured for seat in occupants)):
                 return
             bots = []
@@ -320,8 +329,11 @@ class SelfPlay:
                 if self.joining and self.humans <= self.reserved and sum(counts) == 2 * size - 1:
                     return Change((), local)
                 return
-            if (people and counts[side] < size and (self.awaiting_side or (not packet and local is not None))
-                    and frame.stable_seconds >= 1 and (not self.joining or self.awaiting_side) and can_join()):
+            guest_ready = (guests_only and (not self.joining or self.humans > self.reserved)
+                           and (not packet or packet.match_info.match_phase in PLAYING))
+            if (people and counts[side] < size and frame.stable_seconds >= 1
+                    and (self.awaiting_side or guest_ready or (not packet and local is not None and not self.joining))
+                    and can_join()):
                 return Change((side,), local)
             return
         if (other_bots or self.pending or self.active or now < self.wait_until
@@ -492,7 +504,8 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
                             and log.guest_joins == guest_count
                             and hosting(game, log.port) and connected_to_game(server, game)
                             and (latest := observer.current())
-                            and (latest.guid, latest.players) == (frame.guid, frame.players)
+                            and latest.guid == frame.guid and latest.players == frame.players
+                            and latest.player_ids == frame.player_ids
                             and (not teams or not filling or teams.unchanged())
                             and practice.plan(log, latest, manager.packet, configuration(), monotonic()) == change):
                         practice.sent(change)

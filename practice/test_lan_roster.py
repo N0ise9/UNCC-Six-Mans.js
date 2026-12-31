@@ -41,6 +41,43 @@ class RoomRosterTests(TestCase):
         self.log.current()
         self.assertIsNone(self.log.webport)
 
+    def test_guests_require_unique_exact_remote_ids_from_this_room(self):
+        host = "Steam|76561198000000003|0"
+        first = "Steam|76561198000000001|0"
+        second = "Steam|76561198000000002|0"
+        local = self.LOCAL.replace("Local|1", host)
+        guest = self.GUEST.replace("Guest|2", first)
+        self.append(self.PARTY.replace("Local|1", host), self.MAP, self.LAN, local)
+        self.assertFalse(self.log.verified_guests((first,)))
+        # Rocket League can log the same login twice for a single connection.
+        self.append(guest, guest)
+        self.assertTrue(self.log.verified_guests((first,)))
+        for ids in ((), ("",), (first, ""), (first, first), (first, second), (host,), (first, host),
+                    (first[:-1] + "1",), ("76561198000000001",)):
+            with self.subTest(ids=ids):
+                self.assertFalse(self.log.verified_guests(ids))
+        self.append(self.GUEST.replace("Guest|2", second).replace("Visitor", "Visitor2"))
+        self.assertTrue(self.log.verified_guests((second, first)))
+        self.append(self.MAP, self.LAN, local)
+        self.assertFalse(self.log.verified_guests((first,)))
+        self.assertFalse(self.log.verified_guests((second,)))
+        self.append(guest)
+        self.assertTrue(self.log.verified_guests((first,)))
+        self.assertFalse(self.log.verified_guests((first, second)))
+
+    def test_delayed_duplicate_login_does_not_mask_another_arriving_guest(self):
+        self.append(self.PARTY, self.MAP, self.LAN, self.LOCAL, self.GUEST)
+        prior = self.log.guest_joins
+        self.append(self.GUEST)
+        self.assertTrue(self.log.arrivals_seated(prior, ("", "Guest|2")))
+        self.assertFalse(self.log.arrivals_seated(prior, ("", "")))
+        self.assertFalse(self.log.arrivals_seated(prior, ("Guest|2", "Guest|2")))
+        self.append(self.GUEST.replace("Guest|2", "Guest|3"), self.GUEST)
+        self.assertFalse(self.log.arrivals_seated(prior, ("", "Guest|2")))
+        self.assertTrue(self.log.arrivals_seated(prior, ("Guest|3", "Guest|2")))
+        self.append(self.GUEST.replace("Guest|2", "Unknown"))
+        self.assertFalse(self.log.arrivals_seated(prior, ("Guest|3", "Guest|2", "")))
+
     def test_only_the_current_offline_controller_session_can_spawn(self):
         game = Mock()
         game.create_time.return_value = 0

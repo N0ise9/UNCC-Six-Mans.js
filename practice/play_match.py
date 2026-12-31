@@ -109,8 +109,9 @@ def begin():
                     print("Spectator lineup ready. Host LAN Soccar with bots off and spectate "
                           "with both teams empty for 30 seconds. Norm is unavailable for player matches.")
                 else:
-                    print(f"Phase 2 G{generation:,} ready. Host LAN Soccar with bots off and join either team, "
-                          "or spectate with both teams empty for 30 seconds.")
+                    print(f"Phase 2 G{generation:,} ready. Host LAN Soccar with bots off. "
+                          "When you or a guest join a team, Norm can fill one open slot. "
+                          "For bot-only play, spectate with both teams empty for 30 seconds.")
                 return
         sleep(.35)
     raise RuntimeError("Could not confirm the offline RLBot connection. Check Rocket League and host.log.")

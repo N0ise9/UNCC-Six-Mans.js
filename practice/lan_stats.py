@@ -1,6 +1,6 @@
 """Read only current LAN occupancy from Rocket League's local Stats API."""
 from base64 import b64encode
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha1
 from http.client import HTTPException, parse_headers
 import json
@@ -28,6 +28,7 @@ class StatsFrame:
     players: tuple[tuple[str, int], ...]
     at: float
     stable_seconds: float
+    player_ids: tuple[str, ...] = field(default=(), repr=False)
 
     @property
     def empty_seconds(self):
@@ -57,8 +58,11 @@ def _occupancy(data):
         name = player["Name"]
         if not isinstance(name, str) or not name.strip() or len(name) > 128:
             raise ValueError
-        roster.append((name, _team(player)))
-    return guid, arena.lower(), tuple(sorted(roster))
+        identity = player.get("PrimaryId")
+        roster.append((name, _team(player), identity if isinstance(identity, str) and len(identity) <= 128 else ""))
+    roster.sort()
+    return (guid, arena.lower(), tuple((n, t) for n, t, _ in roster),
+            tuple(identity for _, _, identity in roster))
 
 
 def _owned(game, port, peer=None):
@@ -163,16 +167,16 @@ class StatsObserver:
                     self._latest = None
                 return
             data = message["Data"]
-            guid, arena, players = _occupancy(json.loads(data) if isinstance(data, str) else data)
+            guid, arena, players, player_ids = _occupancy(json.loads(data) if isinstance(data, str) else data)
         except (ValueError, TypeError, KeyError, RecursionError):
             self._latest = None
             return
         previous = self._latest
         stable = 0.0
         if (previous and previous.guid == guid and previous.arena == arena and previous.players == players
-                and 0 <= at - previous.at <= _MAX_GAP):
+                and previous.player_ids == player_ids and 0 <= at - previous.at <= _MAX_GAP):
             stable = previous.stable_seconds + (at - previous.at)
-        self._latest = StatsFrame(guid, arena, players, at, stable)
+        self._latest = StatsFrame(guid, arena, players, at, stable, player_ids)
 
     def _run(self):
         while not self._stop.is_set():

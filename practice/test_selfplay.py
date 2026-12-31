@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -220,6 +221,74 @@ class SelfPlayTests(TestCase):
         no_cars = lan_match(())
         self.assertIsNone(self.choose(roster(no_cars), now=111, config=no_cars))
         self.assertEqual(self.choose(roster(no_cars, ("Peer", 0)), now=113, config=no_cars), Change((1,), None))
+
+    def test_first_guest_can_play_norm_while_host_spectates_with_or_without_packets(self):
+        self.log.team_size = 1
+        self.log.verified_guests = lambda ids: ids == ("Guest|2",)
+        self.log.arrivals_seated = lambda since, ids: "Guest|2" in ids
+        for team in (0, 1):
+            seat = ("Peer", team)
+            for packet in (None, roster(lan_match(()), seat)):
+                with self.subTest(team=team, packet=bool(packet)):
+                    plan = SelfPlay(self.log)
+                    self.log.guest_joins += 2
+                    live = replace(frame([seat], stable=1), player_ids=("Guest|2",))
+                    self.assertIsNone(plan.plan(self.log, replace(live, stable_seconds=.9), packet, None, 100))
+                    change = plan.plan(self.log, live, packet, None, 100.1)
+                    self.assertEqual(change, Change((1 - team,), None))
+                    cfg = lan_match(*change)
+                    self.assertEqual(cfg.existing_match_behavior, flat.ExistingMatchBehavior.ContinueAndSpawn)
+                    self.assertEqual(cfg.launcher, flat.Launcher.NoLaunch)
+                    self.assertEqual(len(cfg.player_configurations), 1)
+                    self.assertIsInstance(cfg.player_configurations[0].variety, flat.CustomBot)
+
+    def test_same_guest_login_does_not_interrupt_duel_but_another_guest_gets_the_slot(self):
+        self.log.team_size = 1
+        self.log.verified_guests = lambda ids: False
+        self.log.arrivals_seated = Mock(return_value=True)
+        cfg = lan_match((1,))
+        packet = roster(cfg, ("Peer", 0))
+        live = replace(frame([("Norm", 1), ("Peer", 0)]), player_ids=("", "Guest|2"))
+        self.assertIsNone(self.plan.plan(self.log, live, packet, cfg, 100))
+        self.log.guest_joins += 1
+        self.assertIsNone(self.plan.plan(self.log, None, None, cfg, 170))
+        self.assertIsNone(self.plan.plan(self.log, live, roster(cfg, ("Peer", 0)), cfg, 171))
+        self.log.arrivals_seated.assert_called_once_with(0, live.player_ids)
+        self.log.guest_joins += 1
+        self.log.arrivals_seated.return_value = False
+        self.assertEqual(self.plan.plan(self.log, live, roster(cfg, ("Peer", 0)), cfg, 172), Change((), None))
+
+    def test_guest_only_join_requires_verified_occupants_and_a_free_slot(self):
+        self.log.team_size = 1
+        self.log.verified_guests = lambda ids: all(i in ("Guest|2", "Guest|3") for i in ids)
+        live = replace(frame([("Peer", 0)]), player_ids=("Guest|2",))
+        for ids in ((), ("",), ("Other|1",), ("Guest|2", "Guest|3")):
+            self.assertIsNone(self.plan.plan(self.log, replace(live, player_ids=ids), None, None, 100))
+        full = replace(frame([("Peer", 0), ("Second", 1)]), player_ids=("Guest|2", "Guest|3"))
+        self.assertIsNone(self.plan.plan(self.log, full, None, None, 100))
+        with patch.object(self.log, "bots_off", False):
+            self.assertIsNone(self.plan.plan(self.log, live, None, None, 100))
+        mismatch = roster(lan_match(()), ("Peer", 1))
+        self.assertIsNone(self.plan.plan(self.log, live, mismatch, None, 100))
+        paused = flat.GamePacket(players=roster(lan_match(()), ("Peer", 0)).players,
+                                 match_info=flat.MatchInfo(match_phase=flat.MatchPhase.Paused))
+        self.assertIsNone(self.plan.plan(self.log, live, paused, None, 100))
+        self.ready.return_value = False
+        self.assertIsNone(self.plan.plan(self.log, live, None, None, 100))
+
+    def test_guest_rechecked_at_dispatch_and_no_repeat_while_waiting_for_packets(self):
+        self.log.current = Mock(return_value="room")
+        self.log.verified_guests = lambda ids: ids in (("Guest|2",), ("Guest|3",))
+        live = replace(frame([("Peer", 0)]), player_ids=("Guest|2",))
+        for last in (live, replace(live, player_ids=("Guest|3",)), frame([("Peer", 1)])):
+            manager = Mock(packet=None)
+            with patch("exhibition.STOP") as stop, patch("exhibition.hosting", return_value=True), \
+                    patch("exhibition.connected_to_game", return_value=True), patch("exhibition.sleep"), \
+                    patch("builtins.print"), patch("exhibition.StatsObserver") as observer:
+                stop.exists.side_effect = [False, False, False, True] if last == live else [False, False, True]
+                observer.return_value.start.return_value.current.side_effect = [live, last, live]
+                watch_room(manager, Mock(), self.log)
+            self.assertEqual(manager.start_match.call_count, int(last == live))
 
     def test_guest_before_countdown_or_while_last_car_blocks_a_duel(self):
         self.log.guest_joins += 1

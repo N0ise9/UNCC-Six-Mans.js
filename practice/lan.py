@@ -31,7 +31,7 @@ def _team_size(flags):
 
 
 def _same_name(encoded, name):
-    decoded = unquote_to_bytes(encoded).decode("utf-8")
+    decoded = unquote_to_bytes(encoded.replace(b"+", b" ")).decode("utf-8")
     return normalize("NFC", decoded.strip()).casefold() == normalize("NFC", name.strip()).casefold()
 
 
@@ -61,7 +61,7 @@ class LanLog:
         self._ambiguous = False
         self.arena = None
         self.bots_off = False
-        self.guest_joins = 0
+        self._guest_logins: list[str | None] = []
         self.port = 7777
 
     @property
@@ -71,6 +71,20 @@ class LanLog:
     @property
     def host_name(self) -> str | None:
         return self._host_name if self._active and not self._ambiguous else None
+
+    @property
+    def guest_joins(self):
+        return len(self._guest_logins)
+
+    def verified_guests(self, player_ids: tuple[str, ...]) -> bool:
+        """Every occupied seat must match a distinct remote login on this map."""
+        return bool(self.host_name and player_ids and len(set(player_ids)) == len(player_ids)
+                    and all(identity and identity in self._guest_logins for identity in player_ids))
+
+    def arrivals_seated(self, since: int, player_ids: tuple[str, ...]) -> bool:
+        """A delayed second login for someone already playing needs no extra seat."""
+        arrivals = self._guest_logins[since:]
+        return bool(arrivals and all(identity and player_ids.count(identity) == 1 for identity in arrivals))
 
     def current(self):
         try:
@@ -127,6 +141,7 @@ class LanLog:
             if local != self._primary:
                 self._primary = local
                 self._host_name = None
+                self._guest_logins.clear()
         elif b"loadmap:" in line:
             self._clear_room()
             arena, *flags = line.partition(b"loadmap:")[2].strip().split(b"?")
@@ -144,11 +159,17 @@ class LanLog:
             try:
                 name = self._primary[1].decode("utf-8")
                 if player_id != self._primary[0]:
-                    self.guest_joins += 1
+                    self._guest_logins.append(None)
                     # The packet may suffix a duplicate name or show only the
                     # visitor's car while the host is still picking a team.
                     if any(_same_name(value, name) for value in names):
                         self._ambiguous = True
+                    # One connection may produce several login lines. Keep
+                    # identities only in memory, never infer occupied seats
+                    # from the number of logins.
+                    elif (len(names) == 1 and names[0] and len(player_id) <= 128
+                          and re.fullmatch(rb"[A-Za-z0-9_]+\|[A-Za-z0-9_-]+(?:\|\d+)?", player_id)):
+                        self._guest_logins[-1] = player_id.decode("ascii")
                     return
                 if args[0].lower() != b"game=tagame.gameinfo_soccar_ta":
                     return

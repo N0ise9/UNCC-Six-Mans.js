@@ -33,6 +33,7 @@ class OccupancyTests(TestCase):
             self.assertEqual(frame.empty_seconds, step / 4)
         self.assertEqual(frame.arena, "arena_p")
         self.assertEqual(frame.players, ())
+        self.assertEqual(frame.player_ids, ())
         self.assertEqual(frame.guid, "1" * 32)
         self.assertEqual(frame.empty_seconds, 30)
         guest = {"Name": "Guest", "TeamNum": 0, "bHasCar": False}
@@ -51,6 +52,31 @@ class OccupancyTests(TestCase):
         self.assertEqual(self.read(1.3, update(one, {**two, "TeamNum": 0})).stable_seconds, 0)
         self.assertEqual(self.read(1.4, update(one)).stable_seconds, 0)
         self.assertGreater(self.read(1.5, update(one)).stable_seconds, 0)
+
+    def test_primary_ids_follow_sorted_players_without_dropping_unidentified_seats(self):
+        first = {"Name": "A", "TeamNum": 1, "PrimaryId": "Steam|76561198000000002|0"}
+        middle = {"Name": "B", "TeamNum": 0, "bHasCar": False}
+        last = {"Name": "C", "TeamNum": 0, "PrimaryId": "Steam|76561198000000001|0"}
+        self.read(1, update(last, first, middle))
+        frame = self.read(1.2, update(middle, last, first))
+        self.assertEqual(frame.players, (("A", 1), ("B", 0), ("C", 0)))
+        self.assertEqual(frame.player_ids, (first["PrimaryId"], "", last["PrimaryId"]))
+        self.assertAlmostEqual(frame.stable_seconds, 0.2)
+
+    def test_identity_change_restarts_stability_even_if_name_and_team_are_unchanged(self):
+        player = {"Name": "Visitor", "TeamNum": 0}
+        old = {**player, "PrimaryId": "Steam|76561198000000001|0"}
+        new = {**player, "PrimaryId": "Steam|76561198000000002|0"}
+        self.read(1, update(old))
+        self.assertGreater(self.read(1.1, update(old)).stable_seconds, 0)
+        replacement = self.read(1.2, update(new))
+        self.assertEqual(replacement.player_ids, (new["PrimaryId"],))
+        self.assertEqual(replacement.stable_seconds, 0)
+        self.assertGreater(self.read(1.3, update(new)).stable_seconds, 0)
+        unidentified = self.read(1.4, update(player))
+        self.assertEqual(unidentified.player_ids, ("",))
+        self.assertEqual(unidentified.stable_seconds, 0)
+        self.assertEqual(unidentified.empty_seconds, 0)
 
     def test_match_identity_and_timeout_must_not_carry_empty_time_across_rooms(self):
         self.read(1, update())

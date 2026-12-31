@@ -29,7 +29,7 @@ if errorlevel 1 (
         goto failed
     )
 )
-echo Opening Rocket League for offline play. Host LAN Soccar with bots off and pick a team.
+echo Opening Rocket League for offline play. Host LAN Soccar with bots off.
 "%python%" -u -B play_match.py start
 if errorlevel 1 goto failed
 :done
