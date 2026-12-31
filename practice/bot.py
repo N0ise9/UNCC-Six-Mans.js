@@ -126,6 +126,7 @@ class MatchBot(Bot):
         with self.session.lock:
             self.driver = Driver(self.session)
             self.previous = self.roster = self.stamp = None
+            self.timed_until = None
             self.carrying_match = False
 
     def _idle(self, same_game=False):
@@ -149,6 +150,7 @@ class MatchBot(Bot):
             return self._idle()
         if phase == Phase.Ended:
             session.observe(now, ended=True)
+            self.timed_until = None
             return self._idle()
         if phase not in (Phase.Active, Phase.Kickoff) or len(packet.balls) != 1:
             return self._idle(same_game=True)
@@ -182,9 +184,20 @@ class MatchBot(Bot):
                        and (self.stamp is None or stamp > self.stamp))
             self.stamp = stamp
         f = observation(self, packet, scores, touched)
-        self.previous, self.roster = f, roster
         bots_only = not self.match_config.freeplay and all(p.is_bot for p in players)
-        return output(self.driver.step(f, roster, bots_only=bots_only))
+        result = output(self.driver.step(f, roster, bots_only=bots_only))
+        # One clock per Norm car. An idle or discontinuous packet clears
+        # previous, and late packets cannot credit the same interval twice.
+        if self.match_config.freeplay or getattr(session, "unavailable", False):
+            self.timed_until = None
+        elif self.timed_until is None or now < self.timed_until-2.:
+            self.timed_until = now
+        elif now > self.timed_until:
+            if self.previous is not None:
+                session.played += now-max(self.previous.time, self.timed_until)
+            self.timed_until = now
+        self.previous, self.roster = f, roster
+        return result
 
 
 class NormBot(Bot):
@@ -374,6 +387,8 @@ def main():
         finally:
             # Retire normally saves on disconnect. Also flush after every
             # worker exits before a new process can acquire the model lock.
+            if phase_two:
+                session.flush_playtime()
             live = fleet.live if fleet else getattr(bots[0], "live", None)
             if live:
                 live.save()

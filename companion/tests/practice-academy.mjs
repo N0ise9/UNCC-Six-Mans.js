@@ -1531,19 +1531,25 @@ test("the file reader tracks live league reports independently of the paused mat
   }
   fs.writeFileSync(path.join(folder, "match", "paused"), "");
   const file = path.join(folder, "competitive", "status.json");
+  // Mirror the trainer's atomic replacement even when two reports are the
+  // same size and Windows gives them the same modification timestamp.
+  const publish = row => {
+    fs.writeFileSync(file + ".tmp", JSON.stringify(row));
+    fs.renameSync(file + ".tmp", file);
+  };
   const report = { version:2, league:true, pid:99, phase:"learning", updatedAt:new Date().toISOString(),
     updates:102, championUpdate:0, private:"secret" };
   live.add(99);
-  fs.writeFileSync(file, JSON.stringify(report));
+  publish(report);
   const ai = read();
   assert.equal(ai.paused, true);
   assert.equal(ai.competitive.running, true);
   assert.equal(ai.competitive.championUpdate, 0);
   assert.equal(ai.competitive.updates, 102);
   assert.equal(ai.competitive.private, undefined);
-  fs.writeFileSync(file, JSON.stringify({...report, updates:1234}));
+  publish({...report, updates:1234});
   assert.equal(read().competitive.updates, 1234);
-  fs.writeFileSync(file, JSON.stringify({...report, league:false}));
+  publish({...report, league:false});
   assert.equal(read().competitive.running, false);
 });
 
@@ -1612,6 +1618,12 @@ test("Phase 2 reports only fresh LAN watcher status and keeps paused training se
   }
   live.delete(99);
   assert.equal(read().match.play, undefined);
+  const time = path.join(match, "lan-playtime.json");
+  assert.equal(read().match.lanPlayMs, undefined);
+  for (const activeMs of [0, 92765000, -1, 1.2, "5200", 2**53]) {
+    fs.writeFileSync(time, JSON.stringify({ version:1, activeMs }));
+    assert.equal(read().match.lanPlayMs, [0, 92765000].includes(activeMs) ? activeMs : undefined);
+  }
   live.add(99);
   assert.equal(read().match.play.phase, "playing");
   for (const invalid of [{ phase: "stopped" }, { phase: "secret" }, { pid: -1 }, { generation: 1.2 },

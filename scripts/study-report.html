@@ -1340,6 +1340,13 @@ footer{margin:20px 3px;max-width:1030px}
 header{display:grid;grid-template-columns:minmax(0,1fr) auto clamp(585px,32vw,800px);gap:12px clamp(18px,2vw,42px)}
 header>div:first-child{min-width:0;overflow-wrap:anywhere}
 header>.right{max-width:490px}
+#normPlaytime{display:inline-flex;align-items:center;gap:8px;min-height:30px;padding:4px 10px;font-size:12px;color:var(--muted);background:#102128;border-color:#2e4a51}
+#normPlaytime b{font-size:14px;color:var(--mint);font-variant-numeric:tabular-nums}
+#normPlaytime:after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);margin-inline:3px}
+#normPlaytime[aria-expanded=true]:after{transform:translateY(2px) rotate(225deg)}
+#playtimeDetails{margin:10px 0;padding:10px 14px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+#playtimeDetails .inline{font-size:13px;gap:4px 22px;margin-bottom:3px}
+#playtimeDetails b{margin-left:5px}
 #systemUsage{display:grid;grid-template-columns:1fr 1fr 1.65fr 1.65fr;gap:0;background:#0e1b25;border:1px solid #2b414f;border-radius:13px;padding:13px 0}
 #systemUsage>div{min-width:0;padding-inline:clamp(13px,.84vw,22px);--ink:var(--mint)}
 #systemUsage>div:nth-child(even){--ink:var(--blue)}
@@ -1419,7 +1426,12 @@ header>.right{max-width:490px}
 <main>
 <header>
   <div>
-    <div id="brand" class="brand">Norm &nbsp; / &nbsp; Match lab</div>
+    <div class="inline">
+      <div id="brand" class="brand">Norm &nbsp; / &nbsp; Match lab</div>
+      <button id="normPlaytime" type="button" aria-controls="playtimeDetails" aria-expanded="false" hidden>
+        Total playtime <b id="playtimeTotal"></b>
+      </button>
+    </div>
     <div id="studyHeading">
       <h1>Gameplay study</h1>
       <p class="intro">Compare the car’s decisions with what followed and see which patterns held up in other matches.</p>
@@ -1449,6 +1461,13 @@ header>.right{max-width:490px}
     <div><dt>GPU VRAM</dt><dd id="systemVram">—</dd><span class="ticks" aria-hidden="true"><i></i></span></div>
   </dl>
 </header>
+<div id="playtimeDetails" hidden>
+  <div class="inline">
+    <span>Simulated practice <b id="playtimePractice"></b></span>
+    <span>LAN <b id="playtimeLan"></b></span>
+  </div>
+  <p>Each active Norm car adds its own driving time. Practice includes self-play and simulated replay starts. Replay study, champion checks and benchmarks are excluded.</p>
+</div>
 <noscript>Enable JavaScript to open this local report.</noscript>
 <p id="notice" role="status" hidden></p>
 <div id="report" hidden>
@@ -9577,7 +9596,35 @@ header>.right{max-width:490px}
     performanceTrends(m);
   }
   let leagueLan=false;
+  $('normPlaytime').onclick=()=>{
+    const panel=$('playtimeDetails');
+    panel.hidden=!panel.hidden;
+    $('normPlaytime').setAttribute('aria-expanded',String(!panel.hidden));
+  };
+  function playClock(ms){
+    const seconds=Math.floor(ms/1000),pad=v=>String(v%60).padStart(2,'0');
+    return fmt(Math.floor(seconds/3600))+'h '+pad(Math.floor(seconds/60))+'m '+pad(seconds)+'s';
+  }
+  function showPlaytime(ai){
+    const button=$('normPlaytime'),s=ai?.competitive?.architecture;
+    // One active decision per car per 15 Hz simulation step, including both
+    // control half-steps. Repeated optimizer passes add no driving time.
+    const decisions=s?.large?s.simStats?.decisions:null,lan=ai?.match?.lanPlayMs;
+    const valid=n=>Number.isSafeInteger(n)&&n>=0;
+    if(!valid(decisions)){
+      if(ai?.competitive?.phase==='starting')return;
+      button.hidden=$('playtimeDetails').hidden=true;
+      button.setAttribute('aria-expanded','false');
+      return;
+    }
+    const practiceMs=Math.floor(decisions*1000/15);
+    $('playtimeTotal').textContent=playClock(practiceMs+(valid(lan)?lan:0));
+    $('playtimePractice').textContent=playClock(practiceMs);
+    $('playtimeLan').textContent=valid(lan)?playClock(lan):'No time recorded';
+    button.hidden=false;
+  }
   function showPractice(ai=practiceSnapshot?.practice,previous){
+    showPlaytime(ai);
     if(!ai?.match)archiveSelected=brainSelected=false;
     if(!ai?.match||!ai.competitive)competitiveSelected=progressSelected=false;
     const league=leagueHome(ai);

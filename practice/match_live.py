@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from io import BytesIO
+import json
 from math import copysign, cos, sin
 import os
 from pathlib import Path
@@ -137,6 +138,9 @@ class Session:
         self.next_report = 0.
         self.ended = False
         self.latest = -1.
+        self.played = 0.
+        self._base_ms = None
+        self._saved_ms = 0
 
     def _select(self):
         from match_controls import lineup
@@ -145,8 +149,9 @@ class Session:
 
     def observe(self, now, ended=False):
         if ended:
-            if now >= self.latest-.5:
+            if not self.ended and now >= self.latest-.5:
                 self.ended = True
+                self.flush_playtime()
             return
         # A client may be launched before an empty lobby fills. Refresh at
         # the first real packet too, so it cannot inherit a stale champion.
@@ -188,10 +193,49 @@ class Session:
     def report(self, payload):
         if self.brain is not None:
             self.brain.refresh()
+        self._save_playtime()
         try:
             save_snapshot(self.home/"match/playing.json", payload)
         except OSError:
             pass  # The local status display must never interrupt control.
+
+    def flush_playtime(self):
+        if self.writer is None:
+            self._save_playtime()
+        else:
+            try:
+                self.writer.submit(self._save_playtime)
+            except RuntimeError:
+                pass  # The writer may already be shutting down.
+
+    def _save_playtime(self):
+        # The single status writer serializes periodic and final writes.
+        # Keep sub-millisecond packets intact until converting the total.
+        elapsed = round(self.played*1000)
+        if elapsed <= self._saved_ms:
+            return
+        path = self.home/"match/lan-playtime.json"
+        try:
+            if self._base_ms is None:
+                try:
+                    with path.open("rb") as fp:
+                        raw = fp.read(257)
+                    if len(raw) > 256:
+                        return
+                    data = json.loads(raw)
+                    base = data["activeMs"]
+                    if (type(data["version"]) is not int or data["version"] != 1
+                            or type(base) is not int or not 0 <= base < 2**53):
+                        return
+                    self._base_ms = base
+                except FileNotFoundError:
+                    self._base_ms = 0
+            total = self._base_ms+elapsed
+            if total < 2**53:
+                save_snapshot(path, dict(version=1, activeMs=total))
+                self._saved_ms = elapsed
+        except (OSError, ValueError, TypeError, KeyError):
+            pass  # Preserve unreadable totals and retry on the next heartbeat.
 
 
 class Driver:

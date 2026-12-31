@@ -1031,6 +1031,9 @@ export function practiceReader(studyRoot, alive) {
         }
         const training = matchTraining(archive, read("match/status", matchSnapshot),
           fs.existsSync(path.join(folder, "match", "paused")), alive, play);
+        // Lifetime driving time survives the LAN process and its short-lived heartbeat.
+        const lanMs = read("match/lan-playtime", row => valid(row.activeMs) ? row.activeMs : null);
+        if (lanMs !== null) training.match.lanPlayMs = lanMs;
         training.competitive = competitiveTraining(read("competitive/status", competitiveSnapshot),
           fs.existsSync(path.join(folder, "competitive", "paused")),
           fs.existsSync(path.join(folder, "competitive", "enabled")), alive);

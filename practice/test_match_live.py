@@ -175,6 +175,80 @@ class MatchPlayer(TestCase):
         self.assertEqual(writer.submit.call_count, 2)
         self.assertEqual(writer.submit.call_args.args[1]["generation"], 8123)
 
+    def test_playtime_sums_driven_seats_once_per_tick_and_survives_restart(self):
+        path = self.home/"match/lan-playtime.json"
+        clients = self.create(), self.create()
+        clients[1].index, clients[1].team, clients[1].player_id = 0, 1, 40
+        players = [flat.PlayerInfo(team=c.team, player_id=c.player_id, is_bot=True) for c in clients[::-1]]
+        with patch("match_live.Driver.step", return_value=Controls()):
+            for tick in range(121):
+                p = packet(1.+tick/120, Phase.Kickoff if tick < 15 else Phase.Active)
+                p = flat.GamePacket(match_info=p.match_info, players=players, teams=p.teams, balls=p.balls)
+                for c in clients:
+                    c.get_output(p)
+                    c.get_output(p)
+            for c in clients:
+                c.get_output(packet(3., Phase.Ended))
+            self.assertEqual(json.loads(path.read_bytes()), {"version": 1, "activeMs": 2000})
+            self.session = Session(self.home)
+            client = self.create()
+            client.get_output(packet(.1))
+            client.get_output(packet(.225))
+            self.session.flush_playtime()
+            self.session.flush_playtime()
+            self.assertEqual(json.loads(path.read_bytes())["activeMs"], 2125)
+
+    def test_playtime_only_credits_continuous_active_packets(self):
+        client = self.create()
+        with patch.object(client.driver, "step", return_value=Controls()):
+            for p in (packet(1.), packet(1.125), packet(1.0625), packet(1.125), packet(1.25),
+                      packet(1.3, Phase.Paused), packet(1.4), packet(1.5, Phase.Replay),
+                      packet(1.6), packet(1.7, demolished_timeout=.1), packet(1.8),
+                      packet(1.9, player_id=10), packet(2.), packet(2.1, scores=(1, 0)),
+                      packet(2.2), packet(2.3, Phase.Kickoff), packet(4.)):
+                client.get_output(p)
+            client.match_config.freeplay = True
+            client.get_output(packet(4.1))
+            client.get_output(packet(4.2))
+            client.match_config.freeplay = False
+            client.get_output(packet(4.3))
+            self.session.unavailable = True
+            client.get_output(packet(4.4))
+            client.get_output(packet(4.5))
+        self.assertAlmostEqual(self.session.played, .25)
+
+    def test_playtime_writer_preserves_bad_files_and_retries_a_failed_save(self):
+        path = self.home/"match/lan-playtime.json"
+        self.session.played = .125
+        writer = self.session.writer = Mock()
+        self.session.observe(1., ended=True)
+        self.session.observe(1., ended=True)
+        writer.submit.assert_called_once()
+        save = writer.submit.call_args.args[0]
+        for bad in (b"broken", b'{"version":1,"activeMs":true}', b'{"version":2,"activeMs":100}'):
+            path.write_bytes(bad)
+            save()
+            self.assertEqual(path.read_bytes(), bad)
+        path.write_text('{"version":1,"activeMs":30}')
+        with patch("match_live.save_snapshot", side_effect=OSError):
+            save()
+        self.session.played += .25
+        save()
+        self.assertEqual(json.loads(path.read_bytes())["activeMs"], 405)
+
+    def test_periodic_playtime_and_shutdown_use_the_status_writer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        path = self.home/"match/lan-playtime.json"
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            self.session.writer = writer
+            self.session.played = .35
+            self.session.observe(1.)
+            self.session.receipt.result(5)
+            self.assertEqual(json.loads(path.read_bytes())["activeMs"], 350)
+            self.session.played += .25
+            self.session.flush_playtime()
+        self.assertEqual(json.loads(path.read_bytes())["activeMs"], 600)
+
     def test_all_phase_two_cars_share_session_and_local_forecasts(self):
         env = dict(NORM_CARS="6", RLBOT_SERVER_IP="127.0.0.1", RLBOT_SERVER_PORT="23234",
                    RLBOT_AGENT_ID=AGENT_ID)

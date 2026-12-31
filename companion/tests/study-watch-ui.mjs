@@ -193,7 +193,9 @@ test("Watch Norm keeps drill selection, playback and local exhibitions separate"
     "<body><script>onmessage=e=>document.body.dataset.result=e.data</script>" +
     '<iframe src="Study.html#watch" width="360" height="800"></iframe></body>');
   await writeFile(path.join(dir, "study-data.js"), "(" + fixture + ")();");
-  await writeFile(path.join(dir, "training-controls.js"), "window.NORM_TRAINING=window.endpoint;");
+  // The shared header polls the PC independently of the Watch controller.
+  await writeFile(path.join(dir, "training-controls.js"),
+    "window.NORM_TRAINING=document.currentScript.src.includes('?resources=')?null:window.endpoint;");
   for (const page of ["Study.html", "Mobile.html"]) {
     const { stdout } = await promisify(execFile)(browser, [
       "--headless", "--disable-gpu", "--disable-extensions", "--disable-background-networking", "--no-first-run",

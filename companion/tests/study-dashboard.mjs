@@ -2378,6 +2378,7 @@ async function verify(firstVisit, skills) {
         "Confirmation mixed scores with round progress or lost the open archive");
       byId("leagueSearchArchive").click();
       layout();
+      check(!visible("normPlaytime"),"Prior policy field hours leaked into current playtime");
       Object.assign(architecture, { large:true, stage:"assessment", rung:1, rungs:1, games:6, planned:12,
         candidate:688, learner:736, history:32, actorParams:4669045, comparison:architecture.designs[3].match,
         designs:[{ ...architecture.designs[3], name:"large", params:4734838, match:null }],
@@ -2387,6 +2388,13 @@ async function verify(firstVisit, skills) {
       byId("refresh").click();
       await until(()=>byId("competitiveState").textContent==="Testing against Residual","Missing large network");
       await leagueOverview();
+      check(visible("normPlaytime")&&byId("playtimeTotal").textContent==="0h 01m 20s"&&
+        !visible("playtimeDetails"), "Playtime counted optimizer passes or failed to restore saved decisions");
+      byId("normPlaytime").click();
+      check(visible("playtimeDetails")&&byId("playtimeLan").textContent==="No time recorded",
+        "Missing LAN history was presented as measured time");
+      architecture.simStats.decisions=25*3600*15+14;
+      window.matchLesson.lanPlayMs=60100;
       check(byId("leagueSearchTitle").textContent==="Large network training"&&
         byId("leagueSearchRound").textContent.includes("736")&&
         byId("leagueSearchMetrics").textContent.includes("4,734,838")&&
@@ -2417,6 +2425,11 @@ async function verify(firstVisit, skills) {
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>visible("leaguePlanningTest"),"Missing held-out planning tests");
+      check(visible("playtimeDetails")&&byId("playtimePractice").textContent==="25h 00m 00s"&&
+        byId("playtimeLan").textContent==="0h 01m 00s"&&byId("playtimeTotal").textContent==="25h 01m 01s",
+        "Timer wrapped at a day, lost partial seconds or closed during refresh");
+      byId("normPlaytime").click();
+      delete window.matchLesson.lanPlayMs;
       const cells=(id,row)=>[...byId(id).querySelectorAll("tbody tr")[row].cells].map(cell=>cell.textContent).join("|");
       check(byId("leagueTechnical").open&&visible("leaguePlanning")&&!byId("leagueLargeSchedule").textContent.includes("Every fourth")&&
         byId("leaguePlanMix").textContent.includes("21 replays")&&byId("leaguePlanMix").textContent.includes("7 / 20")&&
