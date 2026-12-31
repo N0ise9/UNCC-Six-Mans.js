@@ -255,4 +255,8 @@ class Reward:
         # A bystander also cannot cash a pad while a teammate makes the save.
         personal.masked_fill_(unsafe[..., None] & (personal > 0.), 0.)
         self.credits = torch.cat((self.seats(shared)[..., None], personal), -1)
+        # Keep the real score, win/loss and attributed own goal separate
+        # from activity rewards. A dead car can share only these outcomes.
+        reset = restart[:, None].expand_as(own_goal)
+        self.settlement = torch.stack((reset, self.credits[..., 0]+own_goal), -1)
         return self.credits.sum(-1)

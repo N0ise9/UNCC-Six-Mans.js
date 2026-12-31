@@ -87,6 +87,32 @@ def select(rows, evidence, competitive):
     return stop, seat
 
 
+def button_mask(x, buttons, valid=None):
+    """Controls supported by the physics in each contiguous [clip, slot] block."""
+    ground = x[..., 11] > .5
+    flip = x[..., -9] > .5
+    if valid is None:
+        valid = torch.ones_like(ground)
+    prior = x[..., -12:-9]
+    held = buttons == prior
+    sustained = (buttons[:, :-1] == buttons[:, 1:]) & valid[:, 1:, None]
+    stable = held | F.pad(sustained, (0, 0, 0, 1))
+    # A short jump can have a measurable takeoff or spend the second
+    # jump. Preserve that press and the release that made it possible.
+    jump = buttons[..., 0] > .5
+    launched = ground[:, :-1] & (x[:, 1:, 5] > 0.)
+    spent = ~ground[:, :-1] & flip[:, :-1] & ~flip[:, 1:]
+    changed = valid[:, 1:] & ~ground[:, 1:] & (launched | spent)
+    impulse = jump & (prior[..., 0] < .5) & F.pad(changed, (0, 1))
+    stable[..., 0] |= impulse | (~jump & F.pad(impulse[:, 1:], (0, 1)))
+    # A dry boost request, a slide without wheel contact and an airborne
+    # jump after the flip was spent cannot teach either action or inaction.
+    available = torch.stack((ground | flip, x[..., 10] > 0, ground), -1)
+    teach = stable & available & valid[..., None]
+    # Do not train a spurious release immediately after an ignored tap.
+    return teach & (held | F.pad(teach[:, :-1], (0, 0, 1, 0), value=True))
+
+
 def rehearse(student, rows, marks, competitive):
     """One bounded supervised step after PPO. No sampled likelihood is reused."""
     stop, seat = select(rows, marks, competitive)
@@ -103,17 +129,7 @@ def rehearse(student, rows, marks, competitive):
     x = torch.stack((gather("x"), gather("mid")), 2).flatten(1, 2)
     y = torch.stack((gather("a"), gather("b")), 2).flatten(1, 2).clamp(-1., 1.)
     past = gather("past").repeat_interleave(2, 1)
-    buttons = y[..., 5:]
-    # An isolated exploration pulse is not evidence of a useful maneuver.
-    # Require either continuity, or confirmation by the following command.
-    held = buttons == x[..., -12:-9]
-    sustained = (buttons[:, :-1] == buttons[:, 1:]) & mask[:, 1:, None]
-    stable = held | F.pad(sustained, (0, 0, 0, 1))
-    # Steering needs wheel contact, and a dry boost request is not a lesson.
-    ground = x[..., 11] > .5
-    effective = torch.stack((ground | (x[..., -9] > .5) | (x[..., -12] > .5),
-                             x[..., 10] > 0, ground), -1)
-    teach = stable & effective
+    teach = button_mask(x, y[..., 5:], mask)
     # Flatten only after evaluating continuity within each individual clip.
     x, past, y, teach = x[mask], past[mask], y[mask], teach[mask]
     student.check_fit()

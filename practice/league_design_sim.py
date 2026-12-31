@@ -123,6 +123,31 @@ class Step(NamedTuple):
     terminal: torch.Tensor
 
 
+@torch.no_grad()
+def settle_demos(rows, settlements, gamma=.996):
+    """Attach a score during forced absence to the last controllable action.
+
+    Preserve the immediate event ledger and terminal masks. Only the first
+    reset before the next active decision can settle the absence. Do not
+    invent later outcomes or train a stale command from a closed PPO window.
+    """
+    if len(rows) < 2:
+        return rows
+    scores = torch.stack(settlements).reshape(len(rows), -1, 2)
+    restart, amount = scores[..., 0].bool(), scores[..., 1]
+    active = torch.stack([r.active for r in rows])
+    terminal = torch.stack([r.terminal for r in rows])
+    tick = torch.arange(len(rows), device=active.device)[:, None]
+    # Search forward to a restart or a respawn. End-of-window is a cut.
+    stop = torch.where(active | restart, tick, len(rows)-1).flip(0).cummin(0).values.flip(0)
+    end = stop[1:]
+    paid = amount.masked_fill(~restart | active, 0.).gather(0, end)
+    lost = active[:-1] & terminal[:-1] & ~restart[:-1]
+    correction = paid * lost * gamma**(end-tick[:-1])
+    return [r._replace(earned=r.earned+bonus)
+            for r, bonus in zip(rows[:-1], correction, strict=True)] + [rows[-1]]
+
+
 def advantage(rollout, bootstrap, gamma=.992, trace=.96):
     # A fixed rollout cutoff is a truncation. A completed play or a lost
     # vehicle cannot borrow future credit from the next reset.
@@ -210,6 +235,7 @@ class _Rollout:
     """
     def __init__(self, fields):
         f = self.f = fields
+        self.settlements = None
         self.graphs = None
         self.action_graph = None
         self.memory = obs.History(f.cars)
@@ -385,6 +411,8 @@ class _Rollout:
             self.graphs[1].replay()
         if trace is not None:
             trace.after(self, self.score, self.final)
+        if self.settlements is not None:
+            self.settlements.append(self.score.settlement[:n].clone())
         earned, active, refined, end = (v[:n].flatten().clone() for v in
                                         (self.earned, self.active, self.refined, self.end))
         return Step(x.flatten(0, 1), mid.flatten(0, 1), history, action.flatten(0, 1),
@@ -494,6 +522,7 @@ class Practice:
             return a.view(n, size*2, 8), p, v
 
         rollout, touches = [], []
+        batch.settlements = [] if review is None and "large" in students else None
         for t in range(ticks):
             if sources is not None and t in (0, EXPLORE_TICKS):
                 # Rebind both main and midpoint calls on each handoff and
@@ -518,6 +547,9 @@ class Practice:
             trajectory.update(end=batch.x[:n].flatten(0, 1).clone(), touches=torch.stack(touches))
         if review is not None:
             return rollout, {}  # No bootstrap for these evaluation-only rows.
+        if batch.settlements:
+            rollout = settle_demos(rollout, batch.settlements)
+            batch.settlements = None
         x = batch.x[:n].flatten(0, 1)
         return rollout, {name: (g, students[name].model(x[g], history[g])[0][:, -1])
                          for name, g in groups.items()}

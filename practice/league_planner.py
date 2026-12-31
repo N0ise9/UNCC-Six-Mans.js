@@ -1,5 +1,5 @@
 """Learn proposals and measured consequences outside the driving graph."""
-from collections import deque
+from collections import Counter, deque
 from math import isfinite
 
 import torch
@@ -10,7 +10,7 @@ from league_design_cpu import ENTITIES, PRESENT, DEMO
 from league_planner_cpu import (ERROR_SCALE, FIELD, GAIN_SCALE, GEOMETRY, GOALS, LAYERS,
                                 MODES, OFFSET, OLD_WIDTH, POSITIONS, counts, ready)
 import league_world_cars as players
-from league_branches import COPIES
+from league_branches import COPIES, TACTICAL
 from league_world_data import HORIZONS
 
 
@@ -111,7 +111,28 @@ def _restore(model, optimizer, saved):
     optimizer.load_state_dict(state)
 
 
-def _quality_loss(raw, target):
+def _origin_weights(recent, like):
+    """Aim for 1/4 of ranking mass on replay threats and chances.
+
+    Keep every proposal within one origin at the same weight. Cap the
+    adjustment so even a lone rare start cannot take over a new buffer.
+    These are training origins only. No review scores tune the distribution.
+    """
+    # A legal replay start requires every car on the ground. That is
+    # substantially harder to get in 3v3. Split the additional emphasis
+    # between the observed mix and an equal share per represented mode.
+    # Never delete examples or reduce any mode below its ordinary weight.
+    source = [mode if flag else 0 for _, _, flags, mode in recent for flag in flags]
+    freq = Counter(source)
+    ordinary = freq.pop(0, 0)
+    tactical = sum(freq.values())
+    extra = max(0., ordinary/3.-tactical)
+    factors = {k: min(3., 1.+.5*extra*(1./tactical + 1./(len(freq)*count)))
+               for k, count in freq.items()}
+    return like.new_tensor([factors.get(k, 1.) for k in source])
+
+
+def _quality_loss(raw, target, origins=None):
     """Calibrate individual returns and directly compare same-start choices."""
     gain, log_var = raw[:, 0], raw[:, 1].clamp(-10., 10.)
     # A goal can move the scaled return by 60 while a useful touch moves
@@ -136,8 +157,12 @@ def _quality_loss(raw, target):
     # train uncertainty from observed prediction errors.
     risk = .25*(.5*log_var.detach()).exp()
     margin = better.clamp_max(.25)-gaps(gain-risk)
-    rank = F.relu(margin).masked_fill(~useful, 0.).sum()/useful.sum().clamp_min(1)
-    return (weight*fit).mean()+.1*noise.mean()+.25*rank
+    if origins is None:
+        origins = raw.new_ones(len(better))
+    pairs = useful*origins[:, None, None]
+    rank = (F.relu(margin)*pairs).sum()/pairs.sum().clamp_min(1)
+    cost = (weight*fit+.1*noise).view(-1, COPIES-1).mean(1)
+    return (cost*origins).sum()/origins.sum().clamp_min(1)+.25*rank
 
 
 class Planner:
@@ -264,10 +289,15 @@ class Planner:
         return options[i[:, None], j]
 
     @torch.no_grad()
-    def fit_pairs(self, dynamics, samples):
+    def fit_pairs(self, dynamics, samples, *, kinds=None, mode=None):
         """Inputs are from before the choice, labels from matched physics only."""
         x, hidden, driver, commands, returns = samples
         n = len(x)
+        if kinds is not None and len(kinds) != n:
+            raise ValueError("Expected one training kind per matched origin")
+        if mode is not None and mode not in (1, 2, 3):
+            raise ValueError("Unknown training mode")
+        tactical = (False,)*n if kinds is None else tuple(k in TACTICAL for k in kinds)
         sx, sh, sa = (t.repeat_interleave(3, 0) for t in (x, hidden, driver))
         prefix = commands.flatten(0, 1)
         predicted = dynamics(sx, sh, prefix)
@@ -275,14 +305,15 @@ class Planner:
         diff = returns[:, 1:]-returns[:, :1]
         # Rewards are small for most choices. Predict gain in scaled units,
         # with a separate conditional variance trained on detached residuals.
-        self.recent.append((features, diff.flatten()/GAIN_SCALE))
-        inputs, target = (torch.cat(z) for z in zip(*self.recent))
+        self.recent.append((features, diff.flatten()/GAIN_SCALE, tactical, mode))
+        inputs, target = (torch.cat([row[i] for row in self.recent]) for i in (0, 1))
+        weights = _origin_weights(self.recent, target)
         margin, best = diff.max(1)
         improved = commands[torch.arange(n, device=x.device), best]
         with torch.enable_grad():
             raw = self.model.quality(inputs)
             # Only promote a demonstrated improvement over closed-loop driving.
-            teach = self.model.imitation(x, hidden, improved, (margin > .001).float())
-            self._step(_quality_loss(raw, target)+teach)
+            teach = self.model.imitation(x, hidden, improved, (margin > .001)*weights[-n:])
+            self._step(_quality_loss(raw, target, weights)+teach)
         self.groups += n
         self.updates += 1

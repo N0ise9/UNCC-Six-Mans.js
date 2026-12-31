@@ -453,6 +453,14 @@ function planningValidation(row) {
     }
   }
   const planning = { games:row.games, horizons, timing };
+  if (count(row.channelGames) && row.channelGames > 0 && row.channelGames <= row.games &&
+      Array.isArray(row.channels) && row.channels.length === 48 &&
+      row.channels.every(h => count(h?.samples) && count(h.positives) && h.positives <= h.samples &&
+        (!h.samples || [h.brier,h.base].every(n => points(n) && n <= 1)))) {
+    planning.channelGames = row.channelGames;
+    planning.channels = row.channels.map(({samples, positives, brier, base}) =>
+      ({samples, positives, brier:samples ? brier : null, base:samples ? base : null}));
+  }
   const window = {};
   for (const key of Object.keys(timing)) {
     const w = row.window?.[key], b = timing[key];
@@ -720,6 +728,11 @@ function worldModel(row) {
   const result = { version:1, ...Object.fromEntries(keys.map(k => [k,row[k]])),
     replay:worldValidation(row.replay,false), alternatives:worldValidation(row.alternatives,true) };
   const ball = ballForecast(row.ballForecast);
+  const e = row.exposure, fields = ["regulationSamples","competitiveSamples","replayToDriver",
+    "regulationToDriver","competitiveToDriver","alternativeToDriver","mixedTransfers"];
+  if (e?.version === 1 && fields.every(k => count(e[k])) && e.competitiveSamples <= e.regulationSamples &&
+      e.competitiveToDriver <= e.regulationToDriver && e.mixedTransfers <= row.transfers)
+    result.exposure = Object.fromEntries(fields.map(k => [k,e[k]]));
   if (ball) result.ballForecast = ball;
   const interactions = interactionForecast(row.interactions);
   if (interactions) result.interactions = interactions;
@@ -825,6 +838,8 @@ function replayLearning(data, trained, learner) {
     if (c.count && count(n) && n <= c.latest) best[mode] = n;
   }
   return {scale:data.scale, rate:data.rate, next:data.next, unavailable:data.unavailable===true,
+    ...(Array.isArray(data.retryCounts) && data.retryCounts.length === 3 && data.retryCounts.every(count)
+       ? {retryCounts:data.retryCounts.slice()} : {}),
     reason:s.reason, checks:s.checks, stable:s.stable, smoothed:s.checks ? s.smoothed : null,
     stored:r.stored, reviewed:r.reviewed, rehearsals:r.rehearsals, mentored:data.mentored,
     modes:modes.map(k => r.modes[k]), count:c.count, latest:c.count ? c.latest : null, best};
@@ -884,6 +899,9 @@ function architectureSearch(row) {
         Object.assign(stats, { playClips, playCommands });
         if (count(matchedEdges) && count(replayedEdges) && matchedEdges <= replayedEdges && replayedEdges <= 3 * playCommands)
           Object.assign(stats, { replayedEdges, matchedEdges });
+      }
+      for (const k of ["assistedKickoffHits", "directKickoffHits", "kickoffCommands"]) {
+        if (count(row.simStats[k])) stats[k] = row.simStats[k];
       }
       output.simStats = stats;
     }

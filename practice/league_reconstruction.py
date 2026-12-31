@@ -43,6 +43,19 @@ def _links(frames):
             & (frames[1:, 4:7] == frames[:-1, 4:7]).all(-1, keepdim=True))
 
 
+def steering_intervals(rows):
+    """Replicated steer for the interval *ending* at each measured pose.
+
+    At an observed turn onset the replicated yaw rate generally already
+    reflects the new steer. Use this byte as the completed command, just
+    as for the boost flag. Cuts and missing controls have no signed prior.
+    """
+    steer = rows[:, 16:].view(len(rows), -1, 21)[..., 15]
+    observed = torch.full_like(steer, torch.nan)
+    observed[1:] = torch.where(_links(rows) & (steer[1:].abs() <= 1.), steer[1:], torch.nan)
+    return observed
+
+
 def _presses(cars, actions, clear, linked, dt):
     """Find a second press and its *effective* stick direction.
 

@@ -4,23 +4,21 @@ from collections import deque
 import torch
 
 from league_design_lessons import control_loss, joint_raw
-from league_execution import transition_loss
+from league_execution import button_mask, transition_loss
 from league_rewards import KEYS
 from league_shadow import SLOTS
 
 
-def driving_errors(student, x, hidden, raw, target):
+def driving_errors(student, x, hidden, raw, target, teach):
     """One error per executed control, using only the axes that can act."""
     raw = joint_raw(student.model, hidden, raw, target[:, 5:])
     terms = control_loss(raw, target, student.bias)
     ground = x[:, 11] > .5
     steer = terms[:, 1]*ground
-    air = terms[:, 2:5].sum(1)*(~ground | (target[:, 5] > .5))
-    buttons = terms[:, 5]+terms[:, 6]*(x[:, 10] > 0)+terms[:, 7]*ground
+    air = terms[:, 2:5].sum(1)*(~ground | ((target[:, 5] > .5) & teach[:, 0]))
+    buttons = (terms[:, 5:]*teach).sum(1)
     prior = x[:, -12:-9]
-    available = torch.stack((ground | (x[:, -9] > .5) | (prior[:, 0] > .5),
-                             x[:, 10] > 0, ground), 1)
-    margin = transition_loss(raw, student.bias, prior, target[:, 5:].masked_fill(~available, torch.nan), prior)
+    margin = transition_loss(raw, student.bias, prior, target[:, 5:].masked_fill(~teach, torch.nan), prior)
     return terms[:, 0]+steer+.4*air+.65*buttons+.5*margin
 
 
@@ -133,7 +131,8 @@ class PlayLessons:
         # Midpoint and main tick share the same pre-action memory. Recompute
         # hidden states with the current driver, including its action heads.
         raw, hidden = student.model(x, history.repeat_interleave(2, 0))
-        return driving_errors(student, x, hidden, raw, target).mean(), len(batch)
+        teach = button_mask(x.view(len(batch), SLOTS, -1), target[:, 5:].view(len(batch), SLOTS, 3))
+        return driving_errors(student, x, hidden, raw, target, teach.flatten(0, 1)).mean(), len(batch)
 
     def applied(self, size):
         self.counts["updates"] += 1

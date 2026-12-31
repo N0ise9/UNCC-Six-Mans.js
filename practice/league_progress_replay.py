@@ -14,7 +14,8 @@ from league_replay import DecoderPool, READER, held_out, stream
 
 _MODES = {1: 3, 2: 3, 3: 3}
 _MAX_SCAN = 1024
-# Bump for a change in how validation labels, features or metrics are defined.
+# Namespaces the decoded game bytes. Keep the same games across control
+# realignments. The checkpoint migration separately versions their scores.
 _SCHEMA = b"large-replay-targets-v1"
 
 

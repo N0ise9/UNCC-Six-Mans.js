@@ -2421,7 +2421,10 @@ async function verify(firstVisit, skills) {
         focus:"air",unavailable:2,groups:12,diverged:10,observed:9,contrasts:3,better:21,opportunities:8,
         attempts:6,completed:4,retained:3,pressureAttempts:3,pressureCompleted:2};
       const press={presses:10,matched:3,predicted:7,late:5};
-      architecture.designs[0].validation.planning={games:3,timing:{jump:press,boost:{...press,retry:{trials:5,withPlayer:4,withNorm:1}},
+      architecture.world.exposure={regulationToDriver:1000,competitiveToDriver:167,replayToDriver:128,alternativeToDriver:63};
+      architecture.designs[0].validation.planning={games:3,
+        channelGames:3,channels:Array.from({length:48},()=>({samples:100,positives:50,brier:.125,base:.25})),
+        timing:{jump:press,boost:{...press,retry:{trials:5,withPlayer:4,withNorm:1}},
         handbrake:{presses:0,matched:0,predicted:0,late:0}},window:{boost:{presses:8,exact:3,early:2,after:1}},
         horizons:[100,250,500,1000,3000].map(ms=>ms===3000?{ms,count:0,base:null,brier:null}:
           {ms,count:2048,base:.2,brier:ms===100?.1:ms===500?.16:.25})};
@@ -2429,6 +2432,9 @@ async function verify(firstVisit, skills) {
       byId("refresh").click();
       await until(()=>visible("leaguePlanningTest"),"Missing held-out planning tests");
       const transfer=byId("leaguePlayTransfer"),transferNote=byId("leaguePlayTransferNote");
+      check(byId("leagueForecastRows").querySelectorAll("tbody tr").length===48 &&
+        byId("leagueForecastRows").textContent.includes("Opponent advances")&&
+        transferNote.textContent.includes("167 of 1,000"),"Missing driver forecasts or supervised exposure");
       check(visible("leaguePlayTransfer")&&transfer.textContent.includes("18–10 goals")&&
         transfer.textContent.includes("60% of touches for competitive Norm")&&
         transfer.textContent.includes("3 successful clips rehearsed")&&

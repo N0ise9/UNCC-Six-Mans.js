@@ -1,4 +1,5 @@
 """Causal starting states, the first 200 ms of commands and measured futures."""
+from math import gcd
 from typing import NamedTuple
 
 import torch
@@ -25,12 +26,20 @@ class Samples(NamedTuple):
     touch: torch.Tensor    # first contact after prefix: none/self/ally/rival, -1 unknown
 
 
-def _origins(ticks, seats, limit, device):
-    # Stratify over the whole span, cycling seats even if the stride would
-    # otherwise pick one driver's controls repeatedly. No draws from PPO's RNG.
+def _origins(ticks, seats, limit, device, *, phase=None):
+    # Keep the replay benchmark's order and every full census unchanged.
+    # A truncated regulation batch needs a *permutation* of all seats.
+    # Otherwise the first 448 of 576 get two visits, and the competitive
+    # fields at the end get only one. Rotate the surplus between batches.
     n = min(limit, ticks*seats)
     i = torch.arange(n, device=device)
-    return i*ticks//n, i % seats
+    slots = i
+    if phase is not None and n < ticks*seats:
+        stride = max(1, round(.618034*seats))
+        while gcd(stride, seats) != 1:
+            stride -= 1
+        slots = (i+phase % seats)*stride
+    return i*ticks//n, slots % seats
 
 
 def _touch(hits, possible, field, seat, start, end, valid, *, impact=None):
@@ -216,24 +225,24 @@ def replay(batch, frames, start, *, limit=512, capture=None):
     return Samples(x[idx], batch.history[idx], actions, motion, touch)
 
 
-def _gather(rows, n):
+def _gather(rows, slots):
     """Gather stratified origins without copying the entire rollout history."""
-    seats = len(rows[0].x)
+    n = len(slots)
     inputs, past = [], []
     cursor = 0
     for t, row in enumerate(rows):
         end = ((t+1)*n+len(rows)-1)//len(rows)
-        while cursor < end:
-            start = cursor % seats
-            size = min(end-cursor, seats-start)
-            inputs.append(row.x[start:start+size])
-            past.append(row.past[start:start+size])
-            cursor += size
+        if cursor < end:
+            selected = slots[cursor:end]
+            inputs.append(row.x.index_select(0, selected))
+            past.append(row.past.index_select(0, selected))
+            cursor = end
     return torch.cat(inputs), torch.cat(past)
 
 
 @torch.no_grad()
-def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES):
+def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES,
+        phase=0, competitive=None):
     """Use executed simulation commands. Preserve whole matched groups in order."""
     if not rows or mode not in (1, 2, 3) or limit < 1:
         raise ValueError("Expected a rollout, team size and positive sample limit")
@@ -242,6 +251,9 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES):
     device = first.x.device
     if seats % count:
         raise ValueError("Incomplete simulation roster")
+    if competitive is not None and (info is not None or capture is None or
+            competitive.shape != (seats,) or competitive.dtype != torch.bool or competitive.device != device):
+        raise ValueError("Expected one competitive flag per regulation seat")
     if info is not None:
         if (info.mode != mode or len(info.actors)*copies*count != seats
                 or any(not 0 <= car < count for car in info.actors)):
@@ -258,11 +270,13 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES):
                 capture["cars"] = first.x.new_empty(0, 5, len(HORIZONS), 3)
                 capture["impact"] = first.x.new_empty(0, len(HORIZONS), 5)
                 capture["interactions"] = first.x.new_empty(0, 6, len(HORIZONS), interactions.WIDTH)
+                if competitive is not None:
+                    capture["competitive"] = competitive[:0]
             return Samples(first.x[:0], first.past[:0], first.a.new_empty(0, 6, 8),
                            first.a.new_empty(0, 3, 13), first.a.new_empty(0, 3, dtype=torch.long))
         stop = n-max(h for h in _STEPS if h < n)
-        tick, slot = _origins(stop, seats, limit, device)
-        x, past = _gather(rows[:stop], len(slot))
+        tick, slot = _origins(stop, seats, limit, device, phase=phase)
+        x, past = _gather(rows[:stop], slot)
 
     state = torch.stack([r.x[:, :21] for r in rows])
     active = torch.stack([r.active for r in rows]).view(n, -1, count).all(-1)
@@ -330,5 +344,7 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES):
             capture["cars"] = capture["cars"][use]
             capture["impact"] = capture["impact"][use]
             capture["interactions"] = capture["interactions"][use]
+            if competitive is not None:
+                capture["competitive"] = competitive[slot[use]]
         return Samples(*(v[use] for v in (x, past, actions, motion, touch)))
     return Samples(x, past, actions, motion, touch)

@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from league_design_lessons import Examples
-from league_imitation import FORECAST, SOURCE_WEIGHT
+from league_imitation import BASE_WIDTH, V3_WIDTH, FORECAST, SOURCE_WEIGHT
 from league_large_cpu import HISTORY, EXTENDED_HISTORY, INPUTS
 import league_intent as intent
 import league_large_targets as sequence
@@ -19,6 +19,19 @@ _CREDIT = 8
 _OLD_FEATURES = INPUTS + prod(HISTORY)
 _FEATURES = INPUTS + prod(EXTENDED_HISTORY)
 _LABELS = (8, FORECAST, play.LABELS + play.WIDTH + sequence.WIDTH + intent.WIDTH + 3)
+
+
+def _without_legacy_steering(x, labels):
+    # Retained decisions are isolated samples. No adjacent packet is
+    # available to realign the old command or its auxiliary forecasts.
+    # Keep the physical history, other controls and all outcome labels.
+    x, labels = x.clone(), labels.clone()
+    recent = BASE_WIDTH + V3_WIDTH
+    x[:, [INPUTS-16, recent+1, recent+9]] = 0.
+    labels[:, 1] = torch.nan
+    start = 8 + FORECAST + play.LABELS + play.WIDTH
+    labels[:, start+1:start+8*len(sequence.HORIZONS):8] = torch.nan
+    return x, labels
 
 
 def _picks(batch, rng):
@@ -74,7 +87,7 @@ class Retention:
         self.cursor = self.reviewed = self.rehearsals = 0
         self.banks = {k: dict(recent=[], archive=[], older=0, credit=0) for k in _KEYS}
         if saved is not None:
-            if saved.get("version") not in (1, 2) or set(saved["banks"]) != set(_KEYS):
+            if saved.get("version") not in (1, 2, 3) or set(saved["banks"]) != set(_KEYS):
                 raise ValueError("Unknown retention checkpoint")
             self.rng.bit_generator.state = saved["rng"]
             self.cursor, self.reviewed, self.rehearsals = (saved[k] for k in ("cursor", "reviewed", "rehearsals"))
@@ -99,6 +112,8 @@ class Retention:
                             or not clocks.isfinite().all() or not x.isfinite().all() or labels.isinf().any()
                             or not labels[:, -_LABELS[2]:][..., :play.LABELS].isfinite().all()):
                         raise ValueError("Invalid retained examples")
+                    if saved["version"] < 3:
+                        x, labels = _without_legacy_steering(x, labels)
                     checked.append((trained, (clocks, x, labels)))
                 self.banks[key] = dict(recent=checked[:len(recent)], archive=checked[len(recent):],
                                        older=older, credit=bank["credit"])
@@ -170,7 +185,7 @@ class Retention:
         return None
 
     def state(self):
-        return dict(version=2, rng=self.rng.bit_generator.state, cursor=self.cursor,
+        return dict(version=3, rng=self.rng.bit_generator.state, cursor=self.cursor,
                     rehearsals=self.rehearsals, reviewed=self.reviewed, banks=self.banks)
 
     def report(self):

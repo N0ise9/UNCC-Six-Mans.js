@@ -2,6 +2,8 @@
 from collections import deque
 from copy import deepcopy
 import math
+from random import Random
+from typing import NamedTuple
 
 import torch
 from torch import nn
@@ -24,6 +26,83 @@ WINDOW = 64
 WARMUP = 64
 FULL = 256
 COUNTERS = ("updates", "replaySamples", "simulationSamples", "trainingGroups", "transfers")
+EXPOSURE = ("regulationSamples", "competitiveSamples", "replayToDriver", "regulationToDriver",
+            "competitiveToDriver", "alternativeToDriver", "mixedTransfers")
+TRANSFER_LIMIT = 256
+
+
+class _Transfer(NamedTuple):
+    batch: Samples
+    interactions: torch.Tensor | None
+    replay: int       # Replay rows first, then simulation rows.
+    seen: int         # Total replay origins across this game's chunks.
+    grouped: bool     # Only the simulation suffix can contain matched groups.
+    competitive: int
+
+
+def _strata(size, take, device, rng, group=1):
+    """Take one origin from each time bin. Never alias a fixed seat stride."""
+    if size % group or take % group or not 0 < take <= size:
+        raise ValueError("Expected complete supervision groups")
+    if size == take:
+        return torch.arange(size, device=device)
+    n, k = size//group, take//group
+    indices = [rng.randrange(i*n//k, (i+1)*n//k) for i in range(k)]
+    if group != 1:
+        indices = [i*group+j for i in indices for j in range(group)]
+    return torch.tensor(indices, device=device)
+
+
+@torch.no_grad()
+def _stage(previous, batch, labels, simulation, grouped, competitive, update):
+    """Bound the same-game sample without dropping earlier chunks or human play.
+
+    The replay corpus and regulation/alternative fields have separate example
+    budgets. A short source gives its spare rows to the other. Random offsets
+    are local to this update and never change the learner's exploration RNG.
+    """
+    rng = Random(830037+update)
+    n = len(batch.x)
+    group = COPIES if grouped else 1
+    prior = previous.replay if previous is not None else 0
+    seen = previous.seen if prior else 0
+    if simulation:
+        limit = max(TRANSFER_LIMIT//2, TRANSFER_LIMIT-prior)
+        take = min(n, limit//group*group)
+    else:
+        # Multi-chunk replay. Sample each chunk in proportion to its origins.
+        take = min(n, max(TRANSFER_LIMIT-prior, round(TRANSFER_LIMIT*n/(seen+n))))
+        if prior:
+            take = min(take, TRANSFER_LIMIT-1)
+        seen += n
+    keep = min(prior, TRANSFER_LIMIT-take)
+    idx = _strata(n, take, batch.x.device, rng, group)
+    sample = Samples(*(v.index_select(0, idx) for v in batch))
+    events = None if labels is None else labels.index_select(0, idx)
+    measured = int(competitive.index_select(0, idx).sum()) if competitive is not None else 0
+    if keep:
+        old = _strata(prior, keep, batch.x.device, rng)
+        sample = Samples(*(torch.cat((v.index_select(0, old), w))
+                           for v, w in zip(previous.batch, sample, strict=True)))
+        earlier = previous.interactions
+        if earlier is not None or events is not None:
+            if earlier is None:
+                earlier = events.new_full((prior, *events.shape[1:]), torch.nan)
+            if events is None:
+                events = earlier.new_full((take, *earlier.shape[1:]), torch.nan)
+            events = torch.cat((earlier.index_select(0, old), events))
+    return _Transfer(sample, events, keep if simulation else keep+take, seen, grouped, measured)
+
+
+def _exposure(saved):
+    if saved is None:
+        return dict.fromkeys(EXPOSURE, 0)
+    if (not isinstance(saved, dict) or set(saved) != set(EXPOSURE)
+            or any(type(n) is not int or n < 0 for n in saved.values())
+            or saved["competitiveSamples"] > saved["regulationSamples"]
+            or saved["competitiveToDriver"] > saved["regulationToDriver"]):
+        raise ValueError("Invalid world-model exposure counters")
+    return dict(saved)
 
 
 class Dynamics(nn.Module):
@@ -178,7 +257,7 @@ class World:
         self.optimizer = torch.optim.AdamW(self.models.parameters(), lr=.0005, weight_decay=.0001,
                                             fused=torch.device(device).type == "cuda")
         self.pending = None
-        self.pending_interactions = None
+        self.exposure = _exposure(saved.get("exposure") if saved else None)
         self.interactions = Interactions(device, saved and saved.get("interactions"))
         self.counts = dict.fromkeys(COUNTERS, 0)
         if saved is not None:
@@ -251,6 +330,7 @@ class World:
 
     def state(self):
         return dict(version=1, counts=dict(self.counts), models=self.models.state_dict(),
+                    exposure=self.exposure.copy(),
                     blender=self.blender.state(), beforeBlend=self.before_blend,
                     interactions=self.interactions.state(),
                     boundedPaths=True, beforeBounds=self.before_bounds,
@@ -263,6 +343,7 @@ class World:
 
     def report(self):
         return dict(version=1, **self.counts, replay=self.replay.result(),
+                    exposure=dict(version=1, **self.exposure),
                     ballForecast=self.blender.report(), interactions=self.interactions.report(),
                     alternatives=self.alternatives.result(), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.report(),
@@ -354,11 +435,15 @@ class World:
 
     @torch.enable_grad()
     def learn(self, student, batch, *, simulation=False, grouped=False, cars=None, forecast_only=False,
-              impact=None, rebound=None, interactions=None):
+              impact=None, rebound=None, interactions=None, competitive=None):
         if not len(batch.x):
             return
         if grouped and (not simulation or len(batch.x) % COPIES):
             raise ValueError("Expected complete alternative groups")
+        if competitive is not None and (not simulation or grouped or forecast_only
+                or competitive.shape != (len(batch.x),) or competitive.device != batch.x.device
+                or competitive.dtype != torch.bool):
+            raise ValueError("Competitive flags must match regulation origins")
         with torch.no_grad():
             usable = batch.motion.isfinite().any((1, 2)) | (batch.touch >= 0).any(1)
             count = int(usable.sum())
@@ -401,10 +486,18 @@ class World:
         # the original rehearsal sample and never imitate an unscored choice.
         if forecast_only:
             return
-        # Only a bounded training sample survives until the same game's
-        # rehearsal. Keep all four members of every selected alternative.
-        self.pending = Samples(*(v[:256].detach().clone() for v in batch)), grouped
-        self.pending_interactions = interactions[:256].detach().clone() if interactions is not None else None
+        if simulation and not grouped:
+            self.exposure["regulationSamples"] += count
+            if competitive is not None:
+                competitive = competitive & usable
+                self.exposure["competitiveSamples"] += int(competitive.sum())
+        self.pending = _stage(self.pending, batch, interactions, simulation, grouped, competitive,
+                              self.counts["updates"])
+
+    @property
+    def pending_interactions(self):
+        # The game's single reset also releases every aligned interaction label.
+        return self.pending.interactions if self.pending is not None else None
 
     def supervision(self, student):
         """Teach the driver through a small auxiliary loss on the real outcome.
@@ -416,7 +509,7 @@ class World:
         updates = self.counts["updates"]
         if self.pending is None or updates <= WARMUP:
             return None
-        batch, grouped = self.pending
+        batch, labels, replay, _, grouped, competitive = self.pending
         hidden = self.embedding(student, batch)
         model = self.models[0]
         frozen = {k: v.detach() for k, v in model.named_parameters()}
@@ -429,9 +522,23 @@ class World:
         output = self._blend(batch.x, hidden, batch.actions, action, base, trace["contact"],
                              other=other, prior_only=True)
         weight = .1*min(1., (updates-WARMUP)/(FULL-WARMUP))
-        loss = objective(output, batch, grouped=grouped)
-        if self.pending_interactions is not None and self.interactions.updates > INTERACTION_WARMUP:
+        if grouped and replay:
+            # Never turn adjacent human decisions into counterfactuals.
+            # Only the matched simulation suffix has a shared initial state.
+            def part(index, paired):
+                return objective(tuple(v[index] for v in output), Samples(*(v[index] for v in batch)),
+                                 grouped=paired)
+            share = replay/len(batch.x)
+            loss = share*part(slice(replay), False)+(1.-share)*part(slice(replay, None), True)
+        else:
+            loss = objective(output, batch, grouped=grouped)
+        if labels is not None and self.interactions.updates > INTERACTION_WARMUP:
             ramp = min(1., (self.interactions.updates-INTERACTION_WARMUP)/FULL)
             loss = loss+.12*ramp*self.interactions.supervision(
-                batch, hidden, output[0], other, self.pending_interactions)
+                batch, hidden, output[0], other, labels)
+        simulation = len(batch.x)-replay
+        self.exposure["replayToDriver"] += replay
+        self.exposure["alternativeToDriver" if grouped else "regulationToDriver"] += simulation
+        self.exposure["competitiveToDriver"] += competitive
+        self.exposure["mixedTransfers"] += int(replay > 0 and simulation > 0)
         return weight*loss

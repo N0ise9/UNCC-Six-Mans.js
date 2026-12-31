@@ -8,6 +8,7 @@ from league_design_lessons import Accuracy
 from league_reconstruction import _links
 import league_imitation as imitation
 import league_intent
+from league_retries import omit_press
 from match_freedom import _parameters
 
 
@@ -67,15 +68,8 @@ def _retry(policy, x, history, bias, on, missed, early, stride):
     recovered = torch.zeros_like(with_norm)
     for offset in range(0, len(indices), 2048):
         rows, keys = indices[offset:offset+2048], buttons[offset:offset+2048]
-        slot = torch.arange(len(rows), device=x.device)
         retry = following.index_select(0, rows)
-        retry[slot, keys-12] = 0.
-        main = retry[:, 193] <= .5
-        signed = retry[slot, recent+5+keys]
-        retry[slot, recent+5+keys] = torch.where(main, -1., signed)
-        # Extend the previous release in main ticks, or begin a new one.
-        duration = -((-x[rows, recent+11]).relu()+2/15).clamp_max(1.)
-        retry[:, recent+11] = torch.where(main & (keys == 0), duration, retry[:, recent+11])
+        omit_press(retry, x[rows], keys)
         raw, _, _ = policy(retry, history.index_select(0, rows+stride), planning=True)
         predicted = _parameters(raw, torch.tanh)[2]+bias >= 0.
         hit = predicted & (keys[:, None] == torch.arange(len(BUTTONS), device=x.device))
@@ -88,7 +82,8 @@ class LargeAccuracy(Accuracy):
     """Retain the original 21 counters and add paired comparisons to new games."""
     legacy = Accuracy.width + 3 + 4*len(BUTTONS)
     timed = legacy + 3*len(league_intent.HORIZONS) + 4*len(BUTTONS)
-    width = timed + 7*len(BUTTONS)
+    windows = timed + 7*len(BUTTONS)
+    width = windows + 3*league_intent.WIDTH
 
     def counts(self, data, s, mean, predicted):
         base = super().counts(data, s, mean, predicted)
@@ -114,12 +109,17 @@ class LargeAccuracy(Accuracy):
                   and data.seats > 0)
         primary = x.new_zeros(self.legacy)
         forecast = x.new_zeros(len(league_intent.HORIZONS), 3)
+        channels = x.new_zeros(league_intent.WIDTH, 3)
         predictions = []
         for i in range(0, len(x), 2048):
             s = slice(i, i+2048)
             if assess:
                 raw, _, plan = policy(x[s], data.history[s], planning=True)
                 forecast += league_intent.metrics(plan, data.plans[s])
+                truth = data.plans[s]
+                valid = truth.isfinite()
+                error = (plan.sigmoid()-truth).square().masked_fill(~valid, 0.)
+                channels += torch.stack((valid.sum(0), (truth == 1.).sum(0), error.sum(0)), -1)
             else:
                 raw, _ = policy(x[s], data.history[s])
             mean, _, shift = _parameters(raw, torch.tanh)
@@ -146,7 +146,8 @@ class LargeAccuracy(Accuracy):
         early[stride:] = ((start & ~on)[stride:] & eligible[:-stride] & on[:-stride])
         retry, recovered = _retry(policy, x, data.history, bias, on, missed, early, stride)
         adjacent = torch.stack((start.sum(0), (start & on).sum(0), early.sum(0), recovered), 1)
-        return torch.cat((primary, forecast.flatten(), timing.flatten(), retry.flatten(), adjacent.flatten()))
+        return torch.cat((primary, forecast.flatten(), timing.flatten(), retry.flatten(), adjacent.flatten(),
+                          channels.flatten()))
 
     def result(self):
         # Older checkpoints contribute to the same rolling 32-game primary
@@ -161,7 +162,7 @@ class LargeAccuracy(Accuracy):
             result["changes"] = dict(games=len(extra), axes=int(axes), mae=_rate(error, axes),
                                      repeatMae=_rate(repeat, axes), **_events(*events.sum(1)),
                                      buttons={key: _events(*v) for key, v in zip(BUTTONS, events.T)})
-        assessed = [row[self.legacy:self.timed] for row in self.rows if len(row) in (self.timed, self.width)
+        assessed = [row[self.legacy:self.timed] for row in self.rows if len(row) in (self.timed, self.windows, self.width)
                     and any(row[self.legacy:self.timed])]
         if assessed:
             totals = np.asarray(assessed, np.float64).sum(0)
@@ -174,7 +175,14 @@ class LargeAccuracy(Accuracy):
             result["planning"] = dict(games=len(assessed), horizons=horizons,
                 timing={button: dict(zip(("presses", "matched", "predicted", "late"), map(int, row)))
                         for button, row in zip(BUTTONS, totals[-12:].reshape(3, 4))})
-            measured = [row[self.timed:] for row in self.rows if len(row) == self.width]
+            full = [row[self.windows:] for row in self.rows if len(row) == self.width and any(row[self.windows:])]
+            if full:
+                totals = np.asarray(full, np.float64).sum(0).reshape(league_intent.WIDTH, 3)
+                result["planning"]["channels"] = [
+                    dict(samples=int(n), positives=int(p), brier=_rate(error, n),
+                         base=_rate(p*(1.-p/n), n) if n else None) for n, p, error in totals]
+                result["planning"]["channelGames"] = len(full)
+            measured = [row[self.timed:self.windows] for row in self.rows if len(row) in (self.windows, self.width)]
             if measured:
                 totals = np.asarray(measured, np.float64).sum(0)
                 retries = totals[:9].reshape(len(BUTTONS), 3)

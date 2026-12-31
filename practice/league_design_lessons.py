@@ -12,7 +12,7 @@ from league_design_fit import FitGraph, perturb
 import league_imitation as imitation
 import league_play_targets as play
 from league_design_targets import targets as design_targets
-from league_reconstruction import _links
+from league_reconstruction import _links, steering_intervals
 from league_replay_features import _timing, encode
 from match_freedom import PRESSES, _parameters
 
@@ -57,6 +57,16 @@ def boost_history(x, rows, owner_ticks):
     x[..., imitation.BASE_WIDTH+imitation.V3_WIDTH+6] = signed[owner_ticks]
 
 
+def steering_history(x, observed, owner_ticks):
+    # The direct command is refreshed at every packet. A midpoint retains
+    # the main tick's earlier context, including its own availability flag.
+    recent = imitation.BASE_WIDTH+imitation.V3_WIDTH
+    prior = observed.nan_to_num()
+    x[..., -16] = prior
+    x[..., recent+1] = prior[owner_ticks]
+    x[..., recent+9] = observed.isfinite()[owner_ticks]
+
+
 def spans(frames, stride):
     """Keep the native main/refinement phase when bounding long-game memory."""
     anchors = _timing(frames)[1] if len(frames) > stride else None
@@ -80,12 +90,15 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
         x, reset, main = encode(part, device, rows=rows, with_timing=True)
         # Share the GPU's tick assignments between both history encodings.
         owner = torch.searchsorted(main, torch.arange(len(x), device=x.device), right=True)-1
-        boost_history(x, rows, main[owner])
+        owner_ticks = main[owner]
+        boost_history(x, rows, owner_ticks)
         s = slice(i-first, stop-first)
         memory = None
         if large:
             from league_memory import SHORT
             from league_memory_replay import summaries
+            steering = steering_intervals(rows)
+            steering_history(x, steering, owner_ticks)
             memory, carry = summaries(x, rows, reset, main, owner, s, carry)
         history = window(x, reset, main, owner, length=SHORT if large else 6, memory=memory)
         del memory
@@ -94,6 +107,10 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
             from league_large_targets import targets
             from league_large_accuracy import previous_actions
             import league_intent
+            # Only supervision sees the next packet. Shift before slicing
+            # the overlap, deriving future targets or measuring transitions.
+            # The first interval is unknown so the final target is NaN.
+            actions[..., 1] = steering.roll(-1, 0)
             if validation:
                 plans = league_intent.targets(rows, actions)
             else:

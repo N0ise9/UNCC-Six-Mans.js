@@ -61,13 +61,14 @@ class SequencesTest(TestCase):
         self.assertEqual(r.selected(), [(8, 81, False, False)])
         q = SequenceLessons()
         r.teach(q)
-        x, h, actions, timing, _ = q.banks["attack"][0]
+        x, h, actions, teach, timing, _ = q.banks["attack"][0]
         self.assertEqual(len(x), 120)
         self.assertEqual(h[:, 0, 0].tolist(), list(range(21, 81)))
         self.assertTrue((actions[:, 0] == 1.).all())
         self.assertTrue((actions[:, 1] == .5).all())
         self.assertEqual(actions[:4, 6].tolist(), [0., 1., 0., 0.])
-        self.assertEqual(timing[0, 1].item(), 1.)
+        self.assertFalse(teach[1, 1])  # Isolated press with no sustained boost.
+        self.assertTrue(timing[0, 1].isnan())
         self.assertTrue(timing[-1].isnan().all())
         self.assertEqual(q.report()["ticks"], 60)
 

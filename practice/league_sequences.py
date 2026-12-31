@@ -5,6 +5,7 @@ import torch
 
 from gpu_match import HZ
 from league_branches import COPIES
+from league_execution import button_mask
 import league_intent
 from league_play_lessons import driving_errors
 from league_rewards import KEYS
@@ -148,9 +149,14 @@ class SequenceLessons:
             x = torch.stack([v[seat] for r in clip for v in (r.x, r.mid)][:n])
             past = torch.stack([r.past[seat] for r in clip])
             y = torch.stack([v[seat] for r in clip for v in (r.a, r.b)][:n]).clamp(-1., 1.)
-            timing = league_intent.simulated_commands(y, 2*HZ)
+            teach = button_mask(x[None], y[None, :, 5:])[0]
+            # A missing state can prove neither a button event nor a quiet
+            # interval. Keep the real buttons for conditioning analog inputs.
+            commands = y.clone()
+            commands[:, 5:].masked_fill_(~teach, torch.nan)
+            timing = league_intent.simulated_commands(commands, 2*HZ)
             role = "defense" if block else "attack"
-            self.banks[role].append((x, past, y, timing, 0))
+            self.banks[role].append((x, past, y, teach, timing, 0))
             self.counts[role] += 1
             self.counts["ticks"] += len(clip)
 
@@ -158,16 +164,16 @@ class SequenceLessons:
         batch = []
         for bank in self.banks.values():
             for _ in range(min(2, len(bank))):
-                x, past, y, timing, used = bank.popleft()
-                batch.append((x, past.repeat_interleave(2, 0)[:len(x)], y, timing))
+                x, past, y, teach, timing, used = bank.popleft()
+                batch.append((x, past.repeat_interleave(2, 0)[:len(x)], y, teach, timing))
                 if used < 2:
-                    bank.append((x, past, y, timing, used+1))
+                    bank.append((x, past, y, teach, timing, used+1))
         if not batch:
             return None
         sizes = [len(b[0]) for b in batch]
-        x, history, target, timing = (torch.cat(v) for v in zip(*batch))
+        x, history, target, teach, timing = (torch.cat(v) for v in zip(*batch))
         raw, hidden, plan = student.model(x, history, planning=True)
-        controls = driving_errors(student, x, hidden, raw, target)
+        controls = driving_errors(student, x, hidden, raw, target, teach)
         # Teach the timing of upcoming button presses and releases.
         # No future commands are inputs. Hide unobserved planning horizons.
         labels = torch.full_like(plan, torch.nan)

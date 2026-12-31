@@ -568,6 +568,14 @@ test("planning separates held-out starts and forecast errors from simulation out
   assert.deepEqual(read().planning, validation);
   assert.equal(JSON.stringify(project()).includes("private"), false);
   const measured = design.validation.planning;
+  measured.channelGames = 1;
+  measured.channels = Array.from({length:48}, () => ({samples:42, positives:3, brier:.08, base:.1, private:1}));
+  assert.equal(read().planning.channels.length,48);
+  assert.equal(read().planning.channels[3].private,undefined);
+  measured.channels[4].positives=43;
+  assert.equal(read().planning.channels,undefined);
+  delete measured.channels;
+  delete measured.channelGames;
   measured.timing.jump.retry = { trials:6, withPlayer:3, withNorm:1, private:"omit" };
   assert.deepEqual(read().planning.timing.jump.retry,{trials:6,withPlayer:3,withNorm:1});
   measured.window = {jump:{presses:11,exact:4,early:1,after:1,private:"omit"}};

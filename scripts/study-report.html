@@ -1841,6 +1841,10 @@ header>.right{max-width:490px}
               </div>
               <h3>Jump and boost forecasts</h3>
               <div class="leagueTable" id="leaguePlanForecast" tabindex="0" role="region" aria-label="Forecast errors by time ahead"></div>
+              <details id="leagueAllForecasts" hidden>
+                <summary>All 48 forecasts</summary>
+                <div class="leagueTable" id="leagueForecastRows" tabindex="0" role="region" aria-label="Individual control and tactical forecasts"></div>
+              </details>
               <details><summary>How it’s measured</summary>
                 <p id="leaguePlanScope"></p>
                 <p>Exact timing checks the recorded start. Precision and false starts use this strict timing. The ±1 frame column also accepts a press one frame early or one frame later with Norm’s missed input. It counts each start once and only uses games with this measurement.</p>
@@ -8908,6 +8912,20 @@ header>.right{max-width:490px}
       ['Within','Predictions','Norm error','Baseline','Error reduction'],v.horizons.map(h=>[
         h.ms>=1000?fmt(h.ms/1000)+' s':fmt(h.ms)+' ms',fmt(h.count),fmt(h.brier,5),fmt(h.base,5),
         h.base>0?pc(h.base-h.brier,h.base):'—'])));
+    const channels=v.channels, rows=list('leagueForecastRows');
+    $('leagueAllForecasts').hidden=channels?.length!==48;
+    if(channels?.length===48){
+      const moves=['Jump start','Boost start','Powerslide start','Jump release','Boost release','Powerslide release'];
+      const plays=['Aerial touch','Air carry','Ground carry','Stay grounded','Challenge','Support',
+        'Advance the ball','Opponent advances','Recover'];
+      rows.append(leagueGrid('Individual forecasts over '+fmt(v.channelGames)+' held-out games',
+        ['Forecast','Within','Events / samples','Norm error','Baseline','Error reduction'],channels.map((h,i)=>{
+          const name=i<30?moves[i%6]:plays[(i-30)%9];
+          const time=i<30?['100 ms','250 ms','500 ms','1 s','3 s'][Math.floor(i/6)]:i<39?'2 s':'5 s';
+          return [name,time,fmt(h.positives)+' / '+fmt(h.samples),h.samples?fmt(h.brier,5):'—',
+            h.samples?fmt(h.base,5):'—',h.base>0?pc(h.base-h.brier,h.base):'—'];
+        })));
+    }
   }
   function adaptivePractice(data){
     $('leagueAdaptiveTotals').textContent=fmt(data.batches)+(data.batches===1?' batch':' batches')+
@@ -9096,7 +9114,7 @@ header>.right{max-width:490px}
         h.ms===400?'400 ms':fmt(h.ms/1000)+' s',fmt(h.samples),pair(h.ball,h.ballError,1),
         pair(h.car,h.carError,1),pair(h.other,h.otherError,1),fmt(h.others),number(h.otherBase)?fmt(h.otherBase,1):'—'])));
   }
-  function playTransfer(stats){
+  function playTransfer(stats,s){
     const line=list('leaguePlayTransfer'),note=list('leaguePlayTransferNote');
     const metrics=[],details=[];
     const {competitiveGoals,explorationGoals,competitiveTouches,explorationTouches,
@@ -9108,6 +9126,17 @@ header>.right{max-width:490px}
       details.push('Goals and touches count only games where one team used competitive controls and the other sampled moves from the same network.');
     }
     if(number(competitiveDecisions))details.push(fmt(competitiveDecisions)+' competitive decisions across all self-play games.');
+    const exposure=s?.world?.exposure;
+    if(exposure?.regulationToDriver>0){
+      details.push('World model lessons used '+fmt(exposure.competitiveToDriver)+' of '+fmt(exposure.regulationToDriver)+
+        ' full-match examples from competitive seats, plus '+fmt(exposure.replayToDriver)+' replay examples and '+
+        fmt(exposure.alternativeToDriver)+' alternative plays.');
+    }
+    if(number(stats.kickoffCommands))details.push(fmt(stats.kickoffCommands)+' commands learned from supported kickoff contacts.');
+    if(s?.learning?.retryCounts?.length===3){
+      const [jump,boost,slide]=s.learning.retryCounts;
+      details.push('Missed-start practice covered '+fmt(jump)+' jumps, '+fmt(boost)+' boosts and '+fmt(slide)+' powerslides.');
+    }
     if(number(playClips)&&number(playCommands)){
       metrics.push(fmt(playClips)+(playClips===1?' successful clip rehearsed':' successful clips rehearsed'));
       details.push(fmt(playCommands)+' commands rehearsed from full-game plays Norm contributed to.');
@@ -9124,7 +9153,7 @@ header>.right{max-width:490px}
   }
   function largePractice(s){
     const stats=s.simStats??{};
-    playTransfer(stats);
+    playTransfer(stats,s);
     $('leagueLargeSchedule').textContent=s.planning?
       'Full-game batches advance five-minute matches by 96 decisions (6.4 seconds). Norm also tries different decisions from the same replay position.':
       s.regulationSeats?

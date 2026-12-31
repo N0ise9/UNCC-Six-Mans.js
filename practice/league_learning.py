@@ -9,6 +9,7 @@ from league_large import Policy
 from league_progress_replay import ReplayBenchmark
 from league_retention import Retention
 from league_stability import Stability
+import league_retries
 from match_freedom import _parameters
 
 
@@ -25,6 +26,8 @@ class Learning:
         self.next_check = saved.get("next", 0)
         self.unavailable = saved.get("unavailable", False)
         self.mentored = saved.get("mentored", 0)
+        self.retry_examples = None
+        self.retry_counts = saved.get("retryCounts", [0, 0, 0])
         self.development = None
         self.teachers = {}
 
@@ -32,13 +35,26 @@ class Learning:
         # Keep replay labels and pin identities inside the local checkpoint.
         return dict(version=1, retention=self.retention.state(), stability=self.stability.state(),
                     keys=self.keys, next=self.next_check, unavailable=self.unavailable,
-                    mentored=self.mentored)
+                    mentored=self.mentored, retryCounts=list(self.retry_counts))
 
     def report(self, student, examples):
         return dict(version=1, retention=self.retention.report(), contenders=self.contenders.report(),
                     stability=self.stability.report(), scale=student.replay_scale,
                     rate=student.rate(examples), next=self.next_check,
-                    unavailable=self.unavailable, mentored=self.mentored)
+                    unavailable=self.unavailable, mentored=self.mentored, retryCounts=list(self.retry_counts))
+
+    def observe_controls(self, batch, seats, count, replay):
+        # Rotate through chunks on long games without keeping every replay
+        # tensor or always preferring the opening minute.
+        if not count:
+            self.retry_examples = None
+        elif self.retry_examples is not None:
+            index = count//(54_000//seats*seats)
+            if (replay+1) % (index+1):
+                return
+        sample = league_retries.collect(batch, seats)
+        if sample is not None:
+            self.retry_examples = sample
 
     def assess(self, student, inverse, trained, excluded):
         if trained >= self.next_check:
@@ -82,6 +98,7 @@ class Learning:
         return torch.cat((axes.clamp(-1., 1.), (logits+teacher.prior).sigmoid()), 1)
 
     def rehearse(self, student, trained, examples, *, world=None):
+        retries, self.retry_examples = self.retry_examples, None
         sample = self.retention.sample(student.bias.device, trained)
         if sample is None:
             return
@@ -92,6 +109,8 @@ class Learning:
         # Replay labels stay primary. A mentor gets a small vote only on
         # observed inputs close to the label and better than the current prediction.
         loss = student.objective(data, mentor, .15, rehearsal=True)
+        if retries is not None:
+            loss = loss+.40*league_retries.loss(student, retries)
         auxiliary = world.supervision(student) if world is not None else None
         if auxiliary is not None:
             loss = loss+auxiliary
@@ -104,6 +123,9 @@ class Learning:
         if sequence is not None:
             loss = loss+.25*sequence[0]
         student.update(loss, .5*student.rate(examples)*SOURCE_WEIGHT[source])
+        if retries is not None:
+            counts = (retries[2][:, None] == torch.arange(3, device=retries[2].device)).sum(0)//3
+            self.retry_counts = [a+b for a, b in zip(self.retry_counts, counts.tolist(), strict=True)]
         if lesson is not None:
             world.lessons.applied(lesson[1])
         if sequence is not None:

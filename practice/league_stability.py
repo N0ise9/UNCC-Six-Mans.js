@@ -116,8 +116,20 @@ class Stability:
         self.smoothed = point[0] if self.smoothed is None else .6*self.smoothed+.4*point[0]
         reason = _decision(self._history, self.smoothed)
         scores, *signals = zip(*self._history)
+        # One noisy onset score used to pin the rate at the floor indefinitely.
+        # Allow a single outlier inside a complete window when the latest
+        # two agree. Never hide a persistent shift or a significant reversal.
+        def settled(series):
+            if max(series)-min(series) <= .02:
+                return True
+            if len(series) < _FLAT+1 or abs(series[-1]-series[-2]) > .02:
+                return False
+            ordered = sorted(series)
+            return (ordered[-1]-ordered[0] < .04 and
+                    min(ordered[-1]-ordered[1], ordered[-2]-ordered[0]) <= .02)
+
         flat = (len(scores) >= 2 and max(scores) < .98 and max(scores)-min(scores) <= .003
-                and all(max(s)-min(s) <= .02 for s in signals))
+                and all(settled(s) for s in signals))
         self.stable = self.stable+1 if flat and reason in ("steady", "warming") else 0
         if reason in ("unstable", "regressing", "mastered"):
             # Withdraw any exploratory boost before braking on a reversal.

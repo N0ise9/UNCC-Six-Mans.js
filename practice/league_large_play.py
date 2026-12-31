@@ -12,7 +12,8 @@ from gpu_match import Clock, HZ, SECONDS
 from league_brain import MatchFeed
 import league_memory
 import league_execution as execution
-from league_design_sim import Practice, Step, distribution, starts
+import league_launch
+from league_design_sim import Practice, Step, distribution, settle_demos, starts
 from league_large_lessons import reinforce
 from league_sequences import TICKS
 from league_precision import device_midpoint
@@ -84,6 +85,8 @@ class Regulation:
             self.exploring, lineup = execution.lineups(f.n, size, f.device)
             self.competitive = lineup.flatten()
             self.sides = lineup[:, ::size]
+            reference = getattr(student, "launch_reference", None)
+            self.launch = league_launch.Launch(*reference, self.sides, size) if reference else None
             self.comparison = self.history.new_zeros(4, dtype=torch.long)
             self.opening = obs.spawn_role(f.cars)
             self.constants = obs._constants(f.device, f.c)
@@ -123,6 +126,8 @@ class Regulation:
                   self.previous, self.history, self.totals, self.comparison):
             v.zero_()
         self.reward.reset()
+        if self.launch is not None:
+            self.launch.reset()
         self.context.reset(all_fields)
         self.context.cursor.zero_()
         self.extra.reset(all_fields)
@@ -138,9 +143,14 @@ class Regulation:
                                 competitive=self.competitive)
         a, first, value = sample(x)
         controls = a.view(f.n, f.c, 8).clamp(-1, 1)
+        if self.launch is not None:
+            controls, assisted = self.launch.command(x, self.opening, controls)
+            a = torch.where(assisted.flatten()[:, None], controls.flatten(0, 1), a)
         f.half_step(controls, False)
         dodged = f.events[..., 4].bool()
         refined = alive & ~f.cars[..., 18].bool() & (f.scores == t.scores).all(-1, keepdim=True)
+        if self.launch is not None:
+            refined &= ~assisted
         mid = device_midpoint(x, f, controls, self.constants[0])
         b, second, _ = sample(mid)
         final = self.final = torch.where(refined[..., None], b.view_as(controls).clamp(-1, 1), controls)
@@ -149,6 +159,11 @@ class Regulation:
         used = torch.cat((torch.where(late[..., None], final[..., :5], controls[..., :5]),
                           torch.maximum(controls[..., 5:], final[..., 5:])), -1)
         delta, winner, restart, done, events = t.advance(f)
+        if self.launch is not None:
+            taker = x[..., 13].bool() & (self.opening == 0) & self.launch.fields[:, None]
+            self.launch_mark = torch.stack((assisted, assisted & f.touched.bool(),
+                                           taker & ~assisted & f.touched.bool()), -1).flatten(0, 1)
+            self.launch.advance(restart)
         self.totals.add_(events.sum(0).long())
         self.match_done, self.goal_delta = done, delta
         touches = f.touched.view(f.n, 2, self.size).sum(-1)
@@ -184,10 +199,11 @@ class Regulation:
 
     @torch.no_grad()
     def play(self, ticks, trace):
-        rows, cuts, scores = [], [], []
+        rows, cuts, scores, settlements = [], [], [], []
         totals = self.totals.clone()
         before = self.comparison.clone()
         self.marks = []
+        self.launch_marks = []
         for _ in range(ticks):
             if trace:
                 i = trace.field
@@ -199,6 +215,9 @@ class Regulation:
                 self.graph.replay()
                 row = Step(*(v.clone() for v in self.output))
             self.marks.append(self.mark.clone())
+            if self.launch is not None:
+                self.launch_marks.append(self.launch_mark.clone())
+            settlements.append(self.reward.settlement.clone())
             if trace:
                 trace.after(self, self.reward, self.final)
                 cuts.append(self.match_done[i].clone())
@@ -216,7 +235,7 @@ class Regulation:
             trace.publish(self.student, rows[:n])
         self.outcomes = dict(zip(("competitiveGoals", "explorationGoals", "competitiveTouches",
                                   "explorationTouches"), (self.comparison-before).tolist(), strict=True))
-        return rows, bootstrap, (self.totals-totals).tolist()
+        return settle_demos(rows, settlements), bootstrap, (self.totals-totals).tolist()
 
     def close(self):
         self.graph = self.output = None
@@ -227,6 +246,14 @@ class LeaguePractice:
     def __init__(self):
         self.pool, self.stream, self.handovers = {}, None, Practice()
         self.feed = MatchFeed()
+
+    def approved_launches(self, student, cleared):
+        if not hasattr(student, "launch_reference"):
+            return
+        student.launch_reference = student.launch_reference[0], cleared
+        for game in self.pool.values():
+            if game.launch is not None:
+                game.launch.set_allowed(cleared)
 
     def close(self):
         self.handovers.close()
@@ -325,10 +352,11 @@ class LeaguePractice:
         keep = capture["keep"]
         data, labels = self._matched(capture["rows"], keep, info, branches.COPIES)
         measured = world.lessons.collect(probe, capture, pairs)
-        world.planner.fit_pairs(world.forecast, measured)
-        world.learn(student, data, simulation=True, grouped=True, forecast_only=True, **labels)
         kinds = info.kinds if getattr(probe, "warmup", None) is not None else info.review_kinds
-        world.review.train(k for k, ok in zip(kinds, keep.tolist(), strict=True) if ok)
+        trained = tuple(k for k, ok in zip(kinds, keep.tolist(), strict=True) if ok)
+        world.planner.fit_pairs(world.forecast, measured, kinds=trained, mode=info.mode)
+        world.learn(student, data, simulation=True, grouped=True, forecast_only=True, **labels)
+        world.review.train(trained)
 
     def run(self, student, frames, seed, scene, regulation, pending, viewer=None, *, planning=None,
             handover=None, world=None):
@@ -389,9 +417,12 @@ class LeaguePractice:
             samples += measured
             stats.update(game.outcomes, competitiveDecisions=measured)
             stats.update(execution.rehearse(student, rows, game.marks, game.competitive))
+            if game.launch_marks:
+                stats.update(league_launch.rehearse(student, rows, game.launch_marks))
         if world is not None:
             labels = {}
-            data = league_world_data.sim(rows, mode, info, capture=labels)
+            data = league_world_data.sim(rows, mode, info, capture=labels, phase=regulation,
+                                         competitive=game.competitive if game else None)
             world.learn(student, data, simulation=True, grouped=info is not None, **labels)
             # Only training handovers enter this path. The separate validation
             # probe is never used for training, replay buffers or model updates.

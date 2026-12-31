@@ -127,6 +127,7 @@ class LargeTraining(Search):
 
     def open(self):
         from match_train import _pool_capacity
+        import league_replay_alignment
         old = self.load_base()
         previous = self.folder/CHECKPOINT
         design = restore(previous)
@@ -136,6 +137,7 @@ class LargeTraining(Search):
         saved = restore(self.file) if self.file.is_file() else None
         if saved and (saved["version"] != 1 or saved["source"] != self.source):
             raise ValueError("Refusing to change the large driver's reference mid-training")
+        league_replay_alignment.migrate(saved)
         self.teacher = Reference(design["students"]["residual"]["model"], "cuda")
         self.template = old["champion"]
         self.champion = (saved or design)["champion"]
@@ -144,8 +146,12 @@ class LargeTraining(Search):
         self.test = saved["test"] if saved else None
         torch.manual_seed(6235109)
         student = LargeStudent("cuda", saved and saved["students"]["large"])
+        # Only the approved launch library may demonstrate a kickoff.
+        if self.template.get("moves") is not None:
+            student.launch_reference = self.template["moves"], self.champion.get("directSpawns", 0)
         self.students = {"large": student}
         self.s = s = saved["search"] if saved else initial(old, self.students)
+        s["replayAlignment"] = league_replay_alignment.VERSION
         self.rows = {r["name"]: r for r in s["designs"]}
         if not saved:
             reference = self.report["updates"]+design["search"]["trained"]*len(NAMES)+NAMES.index("residual")+1
@@ -246,6 +252,8 @@ class LargeTraining(Search):
 
     @torch.no_grad()
     def observe_training(self, student, frames, batch, count):
+        if self.learning is not None:
+            self.learning.observe_controls(batch, 2*int(frames[0, 1]), count, self.s["trained"])
         if not count:
             self.measure_training(student, batch)
             plan = self.s["planning"]
@@ -410,6 +418,7 @@ class LargeTraining(Search):
         if result["promote"]:
             self.champion = test["candidate"]
             s["champion"] = self.champion["update"]
+            self.sim.approved_launches(self.students["large"], self.champion.get("directSpawns", 0))
         # Commit the decision before any external games. The learner can be
         # hundreds of updates ahead, so reuse the actual tested packet.
         self.trial = league_exam.begin(test["candidate"], test["champion"], seed=test["seed"], kind="nexto")
