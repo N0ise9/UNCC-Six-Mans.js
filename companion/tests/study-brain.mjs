@@ -71,6 +71,13 @@ function shadow(action) {
 
 const audit = { version:1, origins:100, changed:15, won:5, lost:7, tied:3 };
 
+function interactions(seats) {
+  const players = Array.from({length:seats},()=>[.43213,.01452,.78903,.02345,.16431,.12345]);
+  return {version:1,updates:300,network:Buffer.alloc(2304,32).toString("base64"),players,
+    futures:Array.from({length:seats+1},(_,i)=>({p:i ? .12345 : 1-seats*.12345,
+      path:[[-4000,-5000,1010],[-2000,-1987,1040],[4000,5100,1600]]}))};
+}
+
 function learned(plan, mode = 1) {
   plan.learned = { updates:502, groups:2098, ready:true, minUpdates:32, minGroups:256 };
   plan.options.forEach((play,index)=>{
@@ -204,6 +211,7 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
       v.path=Array(15).fill([-4000,-4999,1700]);
       learned(v.shadow,row.mode);
       v.shadow.network=Buffer.alloc(3453,42).toString("base64");
+      v.shadow.interactions=interactions(6);
       for(const play of v.shadow.options)
         play.impact={ms:432,velocity:[1001,-3425,543],touch:[.2,.4,.1,.3]};
     });
@@ -215,7 +223,7 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
       method:"POST",headers:{ Origin:"null","X-Norm-Token":server.config.token },
     });
     assert.deepEqual((await response.json()).sample,row);
-    save(JSON.stringify(row).padEnd(source==="training"?5_100_001:350_001),source);
+    save(JSON.stringify(row).padEnd(source==="training"?5_600_001:380_001),source);
     assert.equal(read(source).sample,null);
     for (const broken of [undefined, Buffer.alloc(1295).toString("base64"),
       Buffer.alloc(1296, 128).toString("base64"), Buffer.alloc(1296, 1).toString("base64")]) {
@@ -283,6 +291,21 @@ test("only complete world forecasts and reconciled held-out totals survive, inde
   const pending={...agreed,origins:0};
   assert.deepEqual(project(plan,pending).shadowAudit,pending);
   const ranked=learned(structuredClone(plan));
+  const scored={...ranked,network:Buffer.alloc(3453,30).toString("base64")};
+  const expanded={...scored,interactions:interactions(2)};
+  const raw=structuredClone(expanded);
+  raw.interactions.weights=raw.interactions.futures[1].name="private";
+  assert.deepEqual(project(raw).frames[0].shadow,expanded);
+  for(const change of [
+    v=>v.network=Buffer.alloc(2304,128).toString("base64"),v=>v.network=v.network.slice(0,-4),
+    v=>v.version=2,v=>v.updates=-1,v=>v.players.splice(1,1),v=>v.players[0][1]=-1,
+    v=>v.players[0][5]=.25,v=>v.futures[0].p=.81,v=>v.futures[1].path[0][2]=50001,
+    v=>v.futures.pop(),v=>v.futures[1]=null,v=>v.players[1].push("private"),
+  ]){
+    const bad=structuredClone(expanded);
+    change(bad.interactions);
+    assert.deepEqual(project(bad).frames[0].shadow,scored,String(change));
+  }
   const blended=structuredClone(ranked);
   blended.options[2].blend=[.56,.17,.27];
   assert.deepEqual(project(blended).frames[0].shadow,blended);

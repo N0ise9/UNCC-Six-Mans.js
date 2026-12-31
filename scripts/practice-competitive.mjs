@@ -598,6 +598,34 @@ function ballForecast(row) {
   return { version:1, updates:row.updates, batches:row.batches, horizons };
 }
 
+function interactionForecast(row) {
+  if (row?.version !== 1 || ![row.updates,row.samples,row.batches].every(count) ||
+      row.batches > 64 || !Array.isArray(row.horizons)) return;
+  const horizons = [];
+  const score = (n, value, max=Infinity) => value === null || (n && points(value) && value <= max);
+  for (const h of forecastRows(row.horizons)) {
+    const { ms, samples, first, base, velocity, velocityBase, hits, ball, ballBase } = h;
+    if (!count(samples) || !count(hits) || hits > samples || (!row.batches && samples) ||
+        ![first,base].every(v => score(samples,v,2)) ||
+        ![velocity,velocityBase].every(v => score(hits,v)) ||
+        ![ball,ballBase].every(v => score(samples,v)) ||
+        !Array.isArray(h.behaviors) || h.behaviors.length !== 5) return;
+    const behaviors = [];
+    for (const b of h.behaviors) {
+      if (!count(b?.samples) || !count(b.positive) || b.positive > b.samples || (!row.batches && b.samples) ||
+          ![b.brier,b.base].every(v => score(b.samples,v,1))) return;
+      behaviors.push({ samples:b.samples, positive:b.positive, brier:b.brier, base:b.base });
+    }
+    horizons.push({ ms, samples, first, base, velocity, velocityBase, hits, ball, ballBase, behaviors });
+    if (score(samples,h.ballRaw)) horizons.at(-1).ballRaw = h.ballRaw;
+  }
+  if (!horizons.length && (row.batches || row.horizons.length)) return;
+  const result = { version:1, updates:row.updates, samples:row.samples, batches:row.batches, horizons };
+  if (Array.isArray(row.trust) && row.trust.length === 3 && row.trust.every(n => points(n) && n <= 1))
+    result.trust = row.trust;
+  return result;
+}
+
 function calibrationScores(rows) {
   const scores = [];
   for (const h of forecastRows(rows)) {
@@ -693,6 +721,8 @@ function worldModel(row) {
     replay:worldValidation(row.replay,false), alternatives:worldValidation(row.alternatives,true) };
   const ball = ballForecast(row.ballForecast);
   if (ball) result.ballForecast = ball;
+  const interactions = interactionForecast(row.interactions);
+  if (interactions) result.interactions = interactions;
   if (record(row.impact))
     result.impact = { replay:contactScores(row.impact.replay), matched:contactScores(row.impact.matched) };
   const lessons = ["attack","defense","generated","updates","uses"];

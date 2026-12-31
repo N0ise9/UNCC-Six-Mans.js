@@ -2444,7 +2444,7 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Planning confused attempts, held-out timing, simulation outcomes or opponent results");
       check(visible("leagueWorld")&&byId("leagueWorld").textContent.includes("Advisory")&&
-        !visible("leagueSequences")&&!visible("leagueAdaptive")&&!visible("leagueBallResults")&&
+        !visible("leagueSequences")&&!visible("leagueAdaptive")&&!visible("leagueBallResults")&&!visible("leagueInteractions")&&
         byId("leagueWorldTotals").textContent.includes("Warmup 0 / 64")&&
         byId("leagueWorldReplay").textContent.includes("Waiting")&&
         byId("leagueWorldSim").textContent.includes("Waiting")&&!byId("leagueWorldPairs").textContent,
@@ -2458,6 +2458,10 @@ async function verify(firstVisit, skills) {
         self:touchError,ally:touchError,rival:touchError,unknown:{samples:0,ball:null,action:null,base:null}}))};
       Object.assign(architecture.world,{updates:125,replaySamples:32768,simulationSamples:2048,trainingGroups:20,
         ballForecast,
+        interactions:{version:1,updates:32,samples:7800,batches:3,trust:[0,.3,.45],
+          horizons:horizons.map(({ms})=>({ms,samples:98,hits:27,first:.32,base:.35,
+            velocity:444,velocityBase:550,ball:318,ballBase:345,ballRaw:255,
+            behaviors:Array.from({length:5},()=>({samples:333,positive:25,brier:.028,base:.05}))}))},
         impact:{matched:horizons.map(h=>({...h,hits:3,timing:80,timingBase:100,velocity:90,velocityBase:130,
           path:900,pathBase:950}))},
         planner:{version:1,updates:60,groups:500,ready:true,forecastUpdates:170,
@@ -2511,6 +2515,15 @@ async function verify(firstVisit, skills) {
         cells("leagueBallTable",5)==="Unclear contact|—|—|—","Incorrect ball forecasting comparisons");
       layout();
       ballResults.querySelector("summary").click();
+      const interactions=byId("leagueInteractions");
+      check(visible("leagueInteractions")&&!interactions.open&&byId("leagueInteractionScope").textContent.includes("7,800 training examples"),
+        "Player interactions missed the training sample count");
+      interactions.querySelector("summary").click();
+      check(cells("leagueInteractionTable",1)==="1 s|98|0.32 / 0.35|27|444 / 550|318 / 345|255|30%"&&
+        cells("leagueBehaviorTable",2).startsWith("Pass line|0.028 / 0.05 25 / 333"),
+        "Interaction scores confused calibration with training samples or first touch with player behavior");
+      layout();
+      interactions.querySelector("summary").click();
       check(visible("leaguePlanner")&&byId("leagueRankTotals").textContent.includes("500 training starts")&&
         byId("leaguePlayLessons").textContent.includes("200 ms moves")&&
         byId("leaguePlayLessons").textContent.includes("6 driver updates from verified plays")&&
@@ -2549,13 +2562,14 @@ async function verify(firstVisit, skills) {
       delete architecture.world.planner;
       delete architecture.world.adaptive;
       delete architecture.world.ballForecast;
+      delete architecture.world.interactions;
       Object.assign(architecture.world.sequences,{attack:0,defense:0,ticks:0,uses:0,trainedTicks:0,updates:0});
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>!byId("leagueWorldPairs").textContent&&byId("leagueWorldSim").textContent.includes("Waiting"),
         "Missing test data inherited earlier world model scores");
       check(!visible("leaguePlanner")&&!visible("leagueAdaptive"),"Legacy report retained ranking or adaptive practice data");
-      check(!visible("leagueBallResults")&&!byId("leagueWorldLegend").textContent.includes("blend"),
+      check(!visible("leagueBallResults")&&!visible("leagueInteractions")&&!byId("leagueWorldLegend").textContent.includes("blend"),
         "Legacy report retained blended ball error");
       check(visible("leagueSequences")&&byId("leagueSequenceStats").textContent==="Waiting for the first qualifying play.",
         "Empty training data retained the previous sequence statistics");
@@ -3131,6 +3145,9 @@ async function verify(firstVisit, skills) {
     const v2 = training.frames[0];
     const proposal={choice:1,updates:999,learned:{ready:true,updates:58,groups:771},
       network:btoa(String.fromCharCode(...new Uint8Array(3453).fill(64))),
+      interactions:{version:1,updates:57,network:btoa(String.fromCharCode(...new Uint8Array(2304).fill(32))),
+        players:[[.5,.15,.21,.03,.04,.3],[.4,.1,0,.1,.33,.5]],
+        futures:[.2,.3,.5].map((p,i)=>({p,path:[[100,200,90],[310,250,110],[800,900,100*i]]}))},
       options:Array.from({length:8},(_,i)=>{
         const path=[[0,0,0],[i*200,0,0],[0,0,0]];
         return {kind:i?"learned":"driver",action:v2.action,score:i,ball:path,car:path,touch:[1,0,0,0],
@@ -3152,8 +3169,22 @@ async function verify(firstVisit, skills) {
     const worldCell=byId("brainWorldFlow").querySelector("canvas"),area=worldCell.getBoundingClientRect();
     worldCell.onpointermove({clientX:area.left+1,clientY:area.top+1});
     check(byId("brainWorldRead").textContent.includes("+1.016"),"World activation offset mismatch");
+    const branch=byId("brainFutures").children[2],circuit=byId("brainInteractionFlow").querySelectorAll("canvas");
+    check(visible("brainInteractions")&&visible("brainInteractionUnit")&&branch.textContent==="R150%"&&
+      circuit.length===8&&byId("brainInteractionScope").textContent.includes("2,304"),"Missing live interaction view");
+    const odds=circuit[7],oddsBounds=odds.getBoundingClientRect();
+    odds.onpointermove({clientX:oddsBounds.left+1,clientY:oddsBounds.top+1});
+    check(byId("brainWorldRead").textContent.includes("No touch · Probability")&&
+      byId("brainWorldRead").textContent.includes("+0.337"),"Interaction activation offset mismatch");
+    branch.click();
+    check(byId("brainBranch").textContent.includes("90 → 110 → 200")&&branch.getAttribute("aria-pressed")==="true",
+      "Conditional path missing from first-touch comparison");
+    byId("brainInteractions").querySelector("summary").click();
+    check([...byId("brainBehavior").querySelectorAll("tbody tr")[1].cells].map(c=>c.textContent).join("|")===
+      "R1|40%|10%|0%|10%|33%","Incorrect rival behavior forecasts");
+    layout();
     byId("brainChoices").children[2].click();
-    check(byId("brainBallMix").textContent.includes("With controls 65%")&&
+    check(!visible("brainInteractions")&&byId("brainBallMix").textContent.includes("With controls 65%")&&
       byId("brainResponse").textContent.includes("400 uu")&&byId("brainWorldPick").textContent.includes("2 of 8"),
       "Preview changed the original model pick or lost rival response");
     byId("brainChoices").children[0].click();
@@ -3173,15 +3204,19 @@ async function verify(firstVisit, skills) {
     byId("brainConnections").click();
     check(graph.textContent.includes("World model")&&graph.textContent.includes("Redirect")&&
       graph.textContent.includes("Memory 25 s") && graph.textContent.includes("Memory Match") &&
-      graph.textContent.includes("Attention") && byId("brainLinkScope").textContent.includes("4,854,374"),
+      graph.textContent.includes("Attention")&&graph.textContent.includes("Player interactions")&&
+      graph.textContent.includes("Collision")&&graph.textContent.includes("Touch odds")&&
+      byId("brainLinkScope").textContent.includes("4,854,374"),
       "Missing play memory in the connected network");
+    check(graph.getBBox().y+graph.getBBox().height<=graph.viewBox.baseVal.height,
+      "Interaction rows clipped by the connected network");
     byId("brainMaps").click();
     training.frames=[v2];
     training.leagueUpdate++;
     training.updated=Date.now()+1;
     byId("refresh").click();
     await until(()=>!visible("brainContext"),"Prior driver inherited play memory");
-    check(!visible("brainWorldUnit")&&!visible("brainShadow")&&!visible("brainContextChannels")&&!visible("brainContextAttention")&&
+    check(!visible("brainWorldUnit")&&!visible("brainInteractionUnit")&&!visible("brainShadow")&&!visible("brainContextChannels")&&!visible("brainContextAttention")&&
       byId("brainParameterCount").textContent==="4,784,038","Legacy driver retained v3 memory");
     byId("brainFirst").click();
     const priorAuto=auto.checked, game=Date.now();

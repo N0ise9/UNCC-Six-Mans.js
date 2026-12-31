@@ -39,6 +39,25 @@ function forecastDetails(data, ownSize, rivalSize) {
   return { gain, sigma, ballError, carError, others };
 }
 
+function signedPacket(text, size) {
+  if (typeof text !== "string" || text.length !== 4*Math.ceil(size/3)) return false;
+  const data = Buffer.from(text, "base64");
+  return data.length === size && !data.includes(128) && data.toString("base64") === text;
+}
+
+// Only the planner's pick has conditional paths. Match the visible cars in
+// that exact proposal, including LAN games with uneven teams or demolitions.
+function interactionTrace(row, forecast) {
+  if (!forecast || row?.version !== 1 || !count(row.updates) || !signedPacket(row.network,2304)) return;
+  const seats = 1+forecast.others.length;
+  if (!vector(row.players,seats,p => vector(p,6,n => range(n,1))) ||
+      !vector(row.futures,seats+1,(f,i) => range(f?.p,1) && pathPoints(f.path) &&
+        (!i || f.p === row.players[i-1][5])) ||
+      Math.abs(row.futures.reduce((sum,f) => sum+f.p,0)-1) > .0001) return;
+  return { version:1, updates:row.updates, network:row.network, players:row.players,
+    futures:row.futures.map(({p,path}) => ({p,path})) };
+}
+
 // A side-by-side comparison belongs to one decision. Drop the comparison,
 // not the policy trace, if any option or its reference action is malformed.
 function shadowPlan(row, driver, ownSize, rivalSize) {
@@ -68,10 +87,10 @@ function shadowPlan(row, driver, ownSize, rivalSize) {
       ...(impact ? { impact } : {}), ...(blend ? { blend:play.blend } : {}) });
   }
   const result = { version:1, updates:row.updates, choice:row.choice, options, ...(learned ? { learned } : {}) };
-  if (learned && typeof row.network === "string" && row.network.length === 4604) {
-    const data = Buffer.from(row.network, "base64");
-    if (data.length === 3453 && !data.includes(128) && data.toString("base64") === row.network)
-      result.network = row.network;
+  if (learned && signedPacket(row.network,3453)) {
+    result.network = row.network;
+    const interactions = interactionTrace(row.interactions, options[row.choice].forecast);
+    if (interactions) result.interactions = interactions;
   }
   return result;
 }
@@ -239,8 +258,8 @@ export function brainReader(home) {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
       // Up to five additional car paths and errors per proposal, still
       // bounded to six LAN frames or one 96-decision training window.
-      // Up to 96 training or six LAN frames with a 3,453-unit advisory trace.
-      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 350_000 : 5_100_000))
+      // Each pick adds 2,304 activity bytes and up to seven conditional paths.
+      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 380_000 : 5_600_000))
         return { sample: null };
       // Training supplies one window per update. Reuse its validated
       // projection across polls, including when the trainer is paused.

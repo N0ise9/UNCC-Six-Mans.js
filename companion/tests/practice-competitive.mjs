@@ -332,6 +332,28 @@ test("world forecasts expose only paired held-out comparisons and aggregate lear
   world.ballForecast={version:1,updates:0,batches:0,horizons:[]};
   assert.deepEqual(project().ballForecast,world.ballForecast);
   delete world.ballForecast;
+  const interactions={version:1,updates:201,samples:17200,batches:2,trust:[0,.3,1],
+    horizons:horizons.map(({ms})=>({ms,samples:77,hits:25,first:.34,base:.42,
+      velocity:378,velocityBase:666,ball:181,ballBase:220,ballRaw:165,
+      behaviors:Array.from({length:5},()=>({samples:323,positive:40,brier:.09,base:.13}))}))};
+  world.interactions=structuredClone(interactions);
+  world.interactions.keys=world.interactions.horizons[1].behaviors[1].private="private";
+  world.interactions.horizons.reverse();
+  assert.deepEqual(project().interactions,interactions);
+  for(const change of [
+    r=>r.version=2,r=>r.samples=-1,r=>r.batches=65,r=>r.horizons[1].ms=400,
+    r=>r.horizons[2].first=2.1,r=>r.horizons[0].velocityBase=-1,r=>r.horizons[0].hits=78,
+    r=>r.horizons[2].behaviors[0].positive=324,r=>r.horizons[1].behaviors[0].brier=1.1,
+    r=>r.horizons[2].behaviors.pop(),r=>r.horizons[0].behaviors[2]=null,
+  ]){
+    world.interactions=structuredClone(interactions);
+    change(world.interactions);
+    assert.equal(project().interactions,undefined,String(change));
+    assert.equal(project().updates,95);
+  }
+  world.interactions={...interactions,trust:[1.1,0,0]};
+  assert.equal(project().interactions.trust,undefined);
+  delete world.interactions;
   const planner={version:1,updates:63,groups:400,ready:true,forecastUpdates:100,minUpdates:32,minGroups:256,
     calibration:[400,1000,2000].map(ms=>({ms,samples:20,ball:114,ballError:105,car:85,carError:75,
       others:32,other:130,otherError:120,otherBase:160}))};

@@ -1263,6 +1263,20 @@ footer{margin:20px 3px;max-width:1030px}
 #brainContact{margin-top:10px;border-left:2px solid #ffda71;padding-left:10px}
 #brainContact b{font-size:13px;color:#ffda71}
 #brainResponse,#brainWorldRead{color:var(--mint)}
+#brainInteractions{border-block:1px solid var(--line);margin:10px 0;padding:9px 0;font-variant-numeric:tabular-nums}
+#brainFutures{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}
+#brainFutures button{flex:1 0 52px;font-size:12px;line-height:1.25;padding:5px;min-height:40px}
+#brainFutures b{display:block}
+#brainFutures button[aria-pressed=true]{background:#172e48;border-color:var(--violet)}
+#brainBranch{color:#d4b2ff}
+#brainBehavior table{width:100%;font-size:12px;text-align:right;white-space:nowrap}
+#brainBehavior th:first-child{text-align:left}
+#brainBehavior th,#brainBehavior td{padding:3px 5px}
+#brainBehavior{overflow-x:auto}
+#brainInteractionFlow{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+#brainInteractionFlow canvas{height:68px}
+#brainInteractionFlow figcaption{flex-wrap:wrap}
+#brainInteractionFlow article:last-child figure:last-child canvas{height:24px}
 #leagueImpactResults h3{margin-top:14px}
 .neuralFlow article,.neuralPool{min-width:0;padding:12px;border-radius:12px;border:1px solid var(--line);background:#0c1824}
 .neuralFigure{min-width:0;margin:0}
@@ -1800,7 +1814,13 @@ header>.right{max-width:490px}
                 <summary>Ball position by situation · <span id="leagueBallScope"></span></summary>
                 <p>Held-out replays · Mean error in game units · <b>Blended</b> / With controls / Without controls · Lower is better</p>
                 <div id="leagueBallTable" class="leagueTable" tabindex="0" role="region" aria-label="Ball position errors by situation and time ahead"></div>
-                <p>Norm weighs the two model predictions and a physics forecast using the chance of each kind of contact. Free flight and surface bounces exclude detected car touches.</p>
+                <p>Norm weighs two model predictions and a physics forecast. When available, player interactions refine this blend. Free flight and surface bounces exclude detected car touches.</p>
+              </details>
+              <details id="leagueInteractions" hidden>
+                <summary>Player interactions · <span id="leagueInteractionScope"></span></summary>
+                <p id="leagueInteractionSummary"></p>
+                <div id="leagueInteractionTable" class="leagueTable" tabindex="0" role="region" aria-label="Held-out interaction comparisons"></div>
+                <div id="leagueBehaviorTable" class="leagueTable" tabindex="0" role="region" aria-label="Held-out behavior probabilities"></div>
               </details>
               <div id="leagueSequences" hidden>
                 <div class="row"><b>Longer plays</b><small id="leagueSequenceScope"></small></div>
@@ -2094,6 +2114,17 @@ header>.right{max-width:490px}
               </div>
               <div id="brainChoices" role="group" aria-label="Preview a play and its estimated score"></div>
               <div id="brainGain" hidden></div>
+              <div id="brainInteractions" hidden>
+                <div class="row"><b>First touch by 1 s</b><span class="sub">Model pick · Player interactions</span></div>
+                <div id="brainFutures" role="group" aria-label="Preview the ball path given the first touch"></div>
+                <div id="brainBranch"></div>
+                <details>
+                  <summary>Player forecasts over the next second</summary>
+                  <div id="brainBehavior" tabindex="0" role="region" aria-label="Behavior estimates by player"></div>
+                  <p>Estimates can overlap. Shot and pass lines describe where a touch goes. Pulling away after approaching can look like a fake. T marks a teammate and R marks a rival in this frame.</p>
+                  <p id="brainInteractionCheck" class="sub"></p>
+                </details>
+              </div>
               <div id="brainContact" hidden>
                 <b id="brainContactChance"></b>
                 <p id="brainContactExit"></p>
@@ -2196,6 +2227,10 @@ header>.right{max-width:490px}
             <p>Action model and planner · 627,139 parameters · 3,453 signals for the model’s pick. Previewing another path leaves these readings on the original pick.</p>
             <p id="brainBlendScope" hidden>A 451-parameter model combines the action forecast, a second network’s prediction without controls and a physics forecast. The trace excludes the second network and the blend.</p>
             <div class="neuralFlow" id="brainWorldFlow"></div>
+            <div id="brainInteractionUnit" hidden>
+              <div class="row"><h3>Player interactions</h3><span class="sub" id="brainInteractionScope"></span></div>
+              <div class="neuralFlow" id="brainInteractionFlow"></div>
+            </div>
             <p class="sub" id="brainWorldRead"></p>
           </div>
           <div id="brainPlan" hidden>
@@ -2888,6 +2923,7 @@ header>.right{max-width:490px}
   }
   const reviewTypes=[['ground','Ground'],['aerial','Aerial'],['defense','Defense'],['replayDefense','Replay defense'],
     ['replayAttack','Replay attack'],['replayPressure','Before the shot']];
+  const behaviorNames=['Challenge','Shot line','Pass line','Pull away','Rotate out'];
   function missedChances(review){
     const rows=reviewTypes.map(([key])=>review[key]).filter(Boolean);
     const starts=sum(rows,r=>r.origins),kept=starts-sum(rows,r=>r.changed);
@@ -6226,7 +6262,7 @@ header>.right{max-width:490px}
     });
     // Byte layout shared with league_brain_activity.encode. Keep the main
     // observation, model activations, controls and pitch on one frame clock.
-    const neuralMaps=[],memoryStart=19018,worldStart=memoryStart+1296;
+    const neuralMaps=[],memoryStart=19018,worldStart=memoryStart+1296,interactionStart=worldStart+3453;
     const memoryTimes=['2 s','8 s','25 s','Match'];
     const memoryFields=['X','Upfield','Height','Speed X','Upfield speed','Vertical speed','Boost','Grounded',
       'Ball X','Ball upfield','Ball height','Ball speed X','Ball upfield speed','Ball vertical speed','Touch',
@@ -6258,7 +6294,7 @@ header>.right{max-width:490px}
       return table;
     }
     const signedRamp=ramp(false),probabilityRamp=ramp(true);
-    let bytes=null,byteFrame=null,lastFull=false,addPlanning=null,addMemory=null,addWorld=null;
+    let bytes=null,byteFrame=null,lastFull=false,addPlanning=null,addMemory=null,addWorld=null,addInteractions=null;
     function createCircuit(){
       let cursor=0;
       function part(parent,name,cols,rows,{label,order,attention=false,canvas,caption,scope}={}){
@@ -6447,6 +6483,35 @@ header>.right{max-width:490px}
         cursor=previous;
         addWorld=null;
       };
+      addInteractions=()=>{
+        // Unlike the forecast chips, the packet always includes every slot.
+        // Missing cars remain masked in their original team / arrival order.
+        const previous=cursor;
+        cursor=interactionStart;
+        const seats=['Norm','Teammate 1','Teammate 2','Rival 1','Rival 2','Rival 3'];
+        const paths=['No touch',...seats],times=['0.4 s','1 s','2 s'];
+        const perSeat=(names,n)=>({label:i=>names[Math.floor(i/n)]+' · Unit '+(i%n+1)});
+        const event=(n,field)=>({label:i=>seats[Math.floor(i/(3*n))]+' · '+
+          times[Math.floor(i/n)%3]+' · '+field(i%n)});
+        const group=title=>stack('brainInteractionFlow',title);
+        const scene=group('Players & teams');
+        part(scene,'Shared scene',8,8);
+        part(scene,'Player encoding',32,12,perSeat(seats,64));
+        part(scene,'Team context',32,12,perSeat(seats,64));
+        const impact=group('Touch mechanics');
+        part(impact,'Collision features',32,18,event(32,j=>'Unit '+(j+1)));
+        const features=[...behaviorNames.map(n=>n+' logit'),'First touch logit',
+          ...['Ball exit','Car velocity','Car forward','Car up','Ball offset'].flatMap(n=>[' X',' Y',' Z'].map(axis=>n+axis))];
+        part(impact,'Behavior & contact',21,18,event(21,j=>features[j]));
+        const futures=group('Conditional futures');
+        part(futures,'Path features',32,14,perSeat(paths,64));
+        part(futures,'Ball position',9,7,{label:i=>paths[Math.floor(i/9)]+' · '+
+          times[Math.floor(i/3)%3]+' · Normalized '+'XYZ'[i%3]});
+        part(futures,'First touch by 1 s',7,1,{label:i=>paths[i]+' · Probability'});
+        if(cursor!==interactionStart+2304)throw Error('Mismatched interaction map layout');
+        cursor=previous;
+        addInteractions=null;
+      };
     }
     // A grouped topology diagram. Edges encode data flow, never estimates
     // of individual learned weights. Only node readings change with time.
@@ -6501,7 +6566,7 @@ header>.right{max-width:490px}
         show('brainLinkInspect',n?(selected?'Pinned · ':'')+n.title+' · '+(n.detail||''):
           'Point to a circle to trace its incoming and outgoing links. Click or press Enter to pin it.');
       }
-      function build(frame,full,plan,aux,memory,world){
+      function build(frame,full,plan,aux,memory,world,interactions){
         nodes=[];edges=[];selected=hover=null;svg.replaceChildren();
         const defs=add(svg,'defs',{});
         for(const [id,color] of [['brainArrow','#9cc6e2'],['brainArrowOn','#eff7ff']]){
@@ -6510,11 +6575,11 @@ header>.right{max-width:490px}
         }
         const lines=add(svg,'g',{'pointer-events':'none'}),circles=add(svg,'g',{});
         const columns=[];
-        let rowOffset=0,firstColumn=0;
+        let rowOffset=0,firstColumn=0,spacing=120;
         function column(title,type,defs){
           const c=columns.length,group=[];
           columns.push(group);
-          const x=148+(c-firstColumn)*120,color=palette[type];
+          const x=148+(c-firstColumn)*spacing,color=palette[type];
           text(circles,x,34+rowOffset,title,color,'middle',16);
           defs.forEach(([name,read,amount],i)=>{
             const gap=Math.min(type===2?60:78,435/(defs.length-1));
@@ -6546,10 +6611,12 @@ header>.right{max-width:490px}
           });
           return group;
         }
-        function wire(left,right,generated){
+        function wire(left,right,generated,bend=0){
           for(const a of left)for(const b of right){
             const length=Math.hypot(b.x-a.x,b.y-a.y),dx=(b.x-a.x)/length,dy=(b.y-a.y)/length;
-            const line=add(lines,'line',{x1:a.x+dx*21,y1:a.y+dy*21,x2:b.x-dx*22,y2:b.y-dy*22});
+            const line=bend?add(lines,'path',{fill:'none',d:'M'+(a.x+16)+' '+(a.y+Math.sign(bend)*15)+
+              ' C'+(a.x+55)+' '+(a.y+bend)+' '+(b.x-55)+' '+(b.y+bend)+' '+(b.x-16)+' '+(b.y+Math.sign(bend)*16)}):
+              add(lines,'line',{x1:a.x+dx*21,y1:a.y+dy*21,x2:b.x-dx*22,y2:b.y-dy*22});
             edges.push({a,b,line,generated});
           }
         }
@@ -6636,19 +6703,48 @@ header>.right{max-width:490px}
           wire([event[1],next[0]],path);wire(path,change);
           wire([event[0],...change],risk);wire([...risk,...change,event[0],next[1]],pick);
         }
-        svg.setAttribute('viewBox','0 0 '+width+' '+(world?915:535));
+        if(interactions){
+          firstColumn=columns.length;rowOffset=920;spacing=(width-340)/7;
+          text(circles,width/2,rowOffset,'Player interactions · First touch and possible ball paths',palette[2],'middle',16);
+          const unit=(title,start,n)=>[title,signals(interactionStart+start,n),n];
+          const inputsFrom=column('From play',0,[
+            ['State',signals(plan?18310:17568,512),512],['Field',inputs('inputs',0,21),21],
+            ['First input',r=>sum(r.shadow.options[r.shadow.choice].action,Math.abs)/8,8],
+            ['Car poses',inputs('inputs',216,114),114],
+            ['Movement',signals(worldStart+1408,51),51]]);
+          const scene=column('Scene',1,[unit('Interaction scene',0,64)]);
+          const player=column('Players',1,[unit('Each car',64,384)]);
+          const teams=column('Teams',1,[unit('Teammates and opponents',448,384)]);
+          const collision=column('Collision',1,[unit('Collision features',832,576)]);
+          const contact=column('Behavior',1,[unit('Behavior and contact signals',1408,378)]);
+          const branch=column('Futures',1,[unit('Alternative path features',1786,448)]);
+          const predictions=column('Predictions',3,[unit('Touch odds',2297,7),unit('Ball paths',2234,63)]);
+          wire(inputsFrom.slice(0,3),scene);
+          wire(scene,player);wire(inputsFrom.slice(3),player);
+          wire(player,teams);wire(teams,collision);wire(collision,contact);
+          wire(teams,contact,undefined,-70);
+          wire(contact,[predictions[0]],undefined,-68);
+          wire(contact,branch);
+          wire(teams,branch,undefined,78);
+          wire(scene,branch,undefined,-165);
+          wire([inputsFrom[4]],branch,undefined,104);
+          wire(branch,[predictions[1]]);
+        }
+        svg.setAttribute('viewBox','0 0 '+width+' '+(interactions?1435:world?915:535));
         svg.style.minWidth=Math.round(width*.8)+'px';
         svg.style.maxWidth=Math.round(width*1.32)+'px';
         $('brainPlanKey').hidden=!plan;
-        show('brainLinkScope',full?parameterCount(frame)+' driver parameters'+(world?' · 627,139 traced advisory parameters':' grouped by layer'):
+        show('brainLinkScope',full?parameterCount(frame)+' driver parameters'+(world?' · '+
+          (interactions?'704,814':'627,139')+' traced advisory parameters':' grouped by layer'):
           'Sampled view · 96 signals from each displayed hidden layer');
         highlight();
       }
       function draw(frame){
         const full=!!frame.network,plan=!!frame.planning,aux=plan&&frame.planning.length===1008;
         const memory=!!frame.memory,world=!!frame.shadow?.network;
-        const key=[full,plan,aux,memory,world].join('/');
-        if(shape!==key){build(frame,full,plan,aux,memory,world);shape=key;}
+        const interactions=world&&!!frame.shadow.interactions;
+        const key=[full,plan,aux,memory,world,interactions].join('/');
+        if(shape!==key){build(frame,full,plan,aux,memory,world,interactions);shape=key;}
         if(world){
           const generated=frame.shadow.options[frame.shadow.choice].kind==='learned';
           for(const edge of edges)if(edge.generated!==undefined)
@@ -6718,12 +6814,17 @@ header>.right{max-width:490px}
         const payload=atob(frame.network)+plan;
         const world=frame.shadow?.network?atob(frame.shadow.network):'';
         if(world&&addWorld)addWorld();
+        const activity=world&&frame.shadow.interactions;
+        if(activity&&addInteractions)addInteractions();
         const base=memory?payload.padEnd(memoryStart,'\0')+memory:payload;
-        const next=Uint8Array.from(world?base.padEnd(worldStart,'\0')+world:base,c=>c.charCodeAt(0));
+        const next=Uint8Array.from(world?base.padEnd(worldStart,'\0')+world+
+          (activity?atob(activity.network):''):base,c=>c.charCodeAt(0));
         if(bytes?.length!==next.length)pin=focus=null;
         bytes=next;byteFrame=frame;
         $('brainPlan').hidden=!plan;
         $('brainWorldUnit').hidden=!world;
+        $('brainInteractionUnit').hidden=!activity;
+        if(activity)show('brainInteractionScope','77,675 parameters · 2,304 signals · '+fmt(activity.updates)+' updates');
         if(world)show('brainWorldPick','Advisory · Option '+(frame.shadow.choice+1)+' of 8');
         $('brainBlendScope').hidden=!frame.shadow?.options[frame.shadow.choice].blend;
         if($('brainPlanAux'))$('brainPlanAux').hidden=plan.length!==756;
@@ -6896,7 +6997,7 @@ header>.right{max-width:490px}
           cells[0].style.color=item.color;
           item.error.forEach((e,j)=>cells[j+1].textContent=fmt(e,0));
         });
-        return others.checked?cars:[];
+        return cars;
       }
       let selected=null;
       const choices=Array.from({length:8},(_,i)=>{
@@ -6911,6 +7012,59 @@ header>.right{max-width:490px}
       });
       follow.onclick=()=>{selected=null;if(current())pitch(current());};
       paths.onchange=others.onchange=()=>{if(current())pitch(current());};
+      // A branch belongs to the current pick. Seat ranks can switch between
+      // frames, so a preview follows its label, never an inferred identity.
+      let branch=null;
+      const branches=Array.from({length:7},()=>{
+        const button=el('button'),name=el('b'),prob=el('span');
+        button.type='button';button.append(name,prob);
+        button.onclick=()=>{
+          branch=branch===name.textContent?null:name.textContent;
+          if(current())pitch(current());
+        };
+        $('brainFutures').append(button);
+        return {button,name,prob};
+      });
+      const behaviorTable=leagueGrid('Estimated behavior in the next second',['Car',...behaviorNames],
+        Array.from({length:6},()=>Array(6).fill('')));
+      $('brainBehavior').append(behaviorTable);
+      function interactions(data,cars){
+        $('brainInteractions').hidden=!data;
+        if(!data){branch=null;return;}
+        const names=['None','Norm',...cars.map(c=>c.label)];
+        if(!names.includes(branch))branch=null;
+        const colorsBySlot=['#c9ddee',colors[0],...cars.map(c=>c.color)];
+        branches.forEach(({button,name,prob},i)=>{
+          const path=data.futures[i];
+          button.hidden=!path;
+          if(!path)return;
+          if(name.textContent!==names[i])name.textContent=names[i];
+          name.style.color=colorsBySlot[i];
+          prob.textContent=pc(path.p,1);
+          button.setAttribute('aria-pressed',String(branch===names[i]));
+        });
+        const rows=behaviorTable.tBodies[0].rows;
+        for(let i=0;i<rows.length;i++){
+          const player=data.players[i],row=rows[i];
+          row.hidden=!player;
+          if(!player)continue;
+          row.cells[0].textContent=names[i+1];
+          row.cells[0].style.color=colorsBySlot[i+1];
+          behaviorNames.forEach((_,j)=>row.cells[j+1].textContent=pc(player[j],1));
+        }
+        const test=league?.architecture?.world?.interactions?.horizons?.[1];
+        show('brainInteractionCheck',test?.samples&&number(test.ball)&&number(test.ballBase)?
+          'Latest training checks · 1 s ball error '+fmt(test.ball,1)+' vs '+fmt(test.ballBase,1)+
+          ' uu without interactions · '+fmt(test.samples)+' held-out samples':'');
+        const option=data.futures[names.indexOf(branch)];
+        if(!option){
+          show('brainBranch','Select who touches first to compare the resulting ball path.');
+          return;
+        }
+        show('brainBranch',(paths.checked?'Purple path':'Paths hidden')+' · Height at 0.4, 1 and 2 s · '+
+          option.path.map(p=>fmt(p[2])).join(' → ')+' uu');
+        return option.path;
+      }
       function draw(frame){
         const plan=frame.shadow,audit=sample.shadowAudit,review=sample.shadowReview;
         $('brainAudit').hidden=!audit&&!review;
@@ -6931,7 +7085,7 @@ header>.right{max-width:490px}
             fmt(tied)+' tied · '+fmt(lost)+' worse':'The model agreed with the driver on every test start.');
         }
         $('brainShadow').hidden=!plan;
-        if(!plan){selected=null;return;}
+        if(!plan){selected=branch=null;$('brainInteractions').hidden=true;return;}
         // Slots change between ground and aerial plays. Replacements can
         // also have the same name, with different steering or pitch.
         const {choice,options,learned}=plan;
@@ -6952,6 +7106,7 @@ header>.right{max-width:490px}
             ' · estimated score '+value+(i===choice?' · model pick':'')));
         });
         const play=options[index];
+        const interaction=index===choice?plan.interactions:null;
         show('brainPreview','Preview · '+names[index]);
         $('brainBallMix').hidden=!play.blend;
         if(play.blend){
@@ -6964,7 +7119,7 @@ header>.right{max-width:490px}
           const {touch,ms,velocity}=play.impact;
           const chance=1-touch[0],forward=velocity[1]*(sample.side?-1:1);
           const who=touch.indexOf(Math.max(...touch.slice(1)),1);
-          show('brainContactChance','Contact within 1 s · '+fmt(100*chance,1)+'%');
+          show('brainContactChance',(interaction?'Base model · ':'')+'Contact within 1 s · '+fmt(100*chance,1)+'%');
           show('brainContactExit',chance<.05?'Contact unlikely.':'If touched · Likeliest player '+
             ['','Norm','teammate','rival'][who]+' · '+fmt(ms)+' ms · Exit '+fmt(Math.hypot(...velocity))+
             ' uu/s '+(Math.abs(forward)<100?'across field':forward>0?'upfield':'toward own end'));
@@ -6985,9 +7140,10 @@ header>.right{max-width:490px}
         show('brainPlayHeights','Height at 0.4, 1 and 2 s · Ball '+heights(play.ball)+' uu · Car '+heights(play.car)+' uu');
         show('brainWorldVersion',fmt(plan.updates)+' world model updates.');
         const cars=forecastDetails(play,learned,index===0);
-        return paths.checked?{...play,cars}:null;
+        const future=interactions(interaction,cars);
+        return paths.checked?{...play,cars:others.checked?cars:[],future}:null;
       }
-      return {draw,reset(){selected=null;}};
+      return {draw,reset(){selected=branch=null;}};
     })();
     function pitch(r){
       const c=$('brainField').getContext('2d'),d=sample.side?-1:1;
@@ -7048,6 +7204,11 @@ header>.right{max-width:490px}
         }
         projection(r.cars[0].slice(1,3),preview.car,colors[0],false);
         projection(r.ball,preview.ball,'#ffda71',true);
+        if(preview.future){
+          const markers=preview.future.map(point);
+          line([point(r.ball),...markers],'#d4b2ff',4,[7,4]);
+          markers.forEach((p,i)=>circle(...p,9+3*i,null,'#d4b2ff',3));
+        }
       }
       for(let i=r.cars.length-1;i>=0;i--){
         const [team,x,y,z,yaw,demo]=r.cars[i],p=point([x,y]);
@@ -8442,6 +8603,31 @@ header>.right{max-width:490px}
     panel.append(leagueGrid('Ball position error on held-out replays',
       ['Situation','400 ms','1 s','2 s'],rows));
   }
+  function interactionForecasts(data,pair){
+    $('leagueInteractions').hidden=!data;
+    const scores=list('leagueInteractionTable'),behaviors=list('leagueBehaviorTable');
+    if(!data)return;
+    $('leagueInteractionScope').textContent=fmt(data.updates)+' updates · '+fmt(data.samples)+' training examples';
+    $('leagueInteractionSummary').textContent=data.batches?
+      fmt(data.batches)+' held-out replay batches · With / without player interactions · Lower is better':
+      'Waiting for held-out replays.';
+    if(!data.batches)return;
+    scores.append(leagueGrid('First contact and ball movement errors',
+      ['Ahead','Samples','Touch Brier','Hits','Exit error (uu/s)','Ball error (uu)','Raw error (uu)','Weight now'],
+      data.horizons.map((h,i)=>[h.ms===400?'400 ms':fmt(h.ms/1000)+' s',fmt(h.samples),
+        pair(h.first,h.base,4),fmt(h.hits),pair(h.velocity,h.velocityBase,1),pair(h.ball,h.ballBase,1),
+        fmt(h.ballRaw,1),pc(data.trust?.[i],1)])),
+      el('p','Ball error uses the learned weight. Raw error gives the new paths full weight. At 0%, Norm keeps the original path.'));
+    behaviors.append(el('p','Behavior probabilities · Brier error vs the observed event rate. Lower is better. Counts show events / observations.'),
+      leagueGrid('Behavior probability errors by time ahead',['Behavior','400 ms','1 s','2 s'],
+        behaviorNames.map((label,i)=>[label,...data.horizons.map(({behaviors})=>{
+          const {samples,positive,brier,base}=behaviors[i];
+          if(!samples)return '—';
+          const cell=el('span');
+          cell.append(pair(brier,base,5),el('small',' '+fmt(positive)+' / '+fmt(samples)));
+          return cell;
+        })])));
+  }
   function worldForecasts(world){
     ballForecasts(world.ballForecast);
     const comparison=world.ballForecast?'Prediction error · Norm / Without controls · Ball positions use the blend':
@@ -8459,6 +8645,7 @@ header>.right{max-width:490px}
       cell.append(el('span',' / '+fmt(b,places),'sub'));
       return cell;
     };
+    interactionForecasts(world.interactions,pair);
     for(const [id,label,data] of [['leagueWorldReplay','Replay',world.replay],['leagueWorldSim','Simulation',world.alternatives]]){
       const panel=list(id);
       $(id+'Scope').textContent=data?fmt(data.batches)+(data.batches===1?' test batch':' test batches'):'';
