@@ -3174,7 +3174,7 @@ async function verify(firstVisit, skills) {
     const nowPlaying=()=>byId("brainGeneration").textContent;
     const first=await segment(game,0,[0,0],[1,0]);
     await until(()=>nowPlaying()===first,"Self-play match never began");
-    check(byId("brainHelp").textContent.includes("Live pace follows training")&&
+    check(byId("brainHelp").textContent.includes("Live pace · 1× game speed")&&
       !byId("brainRewardNote").textContent.includes("replay"),"Sticky match inherited old practice labels");
     byId("brainPause").click();
     const demo=await segment(game,5,[1,0],[1,1],false,{cars:[[0,0,0,0,0,1],frame.cars[1]]});
@@ -3182,6 +3182,7 @@ async function verify(firstVisit, skills) {
     const nextGame=await segment(game+1,0,[0,0],[0,0]);
     check(nowPlaying()===first&&byId("brainPause").textContent==="Resume","New match interrupted a paused segment");
     byId("brainPause").click();
+    check(byId("brainHelp").textContent.includes("Catching up at 2×"),"Buffered match did not catch up");
     await until(()=>nowPlaying()===demo,"A goal interrupted self-play or dropped a queued segment");
     check(byId("brainSituation").textContent==="Demolished"&&byId("brainUs").textContent==="1"&&
       byId("brainNetworkTime").textContent.startsWith("Main decision "+(5+Number(byId("brainScrub").value))+" "),
@@ -3195,6 +3196,16 @@ async function verify(firstVisit, skills) {
     await until(()=>nowPlaying()===nextGame,"No automatic handoff after the match ended");
     await until(()=>byId("brainStatus").textContent==="Waiting for continuation","Stopped match was treated as complete");
     check(byId("brainUs").textContent==="0"&&byId("brainThem").textContent==="0","New match inherited the prior score");
+    // Five decisions cover 333 ms. A much slower simulation must leave an
+    // explicit wait between segments instead of stretching the next five.
+    await pause(1300);
+    const delayedAt=performance.now();
+    const delayed=await segment(game+1,5,[0,0],[0,0]);
+    await until(()=>nowPlaying()===delayed,"Missing continuation after a slow training batch");
+    check(byId("brainHelp").textContent.includes("1× game speed"),"Live pace slowed down after a gap");
+    await until(()=>byId("brainStatus").textContent==="Waiting for continuation","No wait after the delayed segment");
+    const duration=performance.now()-delayedAt;
+    check(duration>=300&&duration<=450,"Expected five decisions at game speed, saw "+duration+" ms");
     const jumped=await segment(game+1,15,[0,0],[0,0]);
     await until(()=>nowPlaying()===jumped,"Could not rejoin a feed with missing frames");
     check(byId("brainHelp").textContent.includes("gap"),"Missing frames silently treated as continuous");

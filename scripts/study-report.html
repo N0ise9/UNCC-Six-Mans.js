@@ -6121,11 +6121,13 @@ header>.right{max-width:490px}
     let finished=false,paceMs=1350,nextDecision=0;
     // Each match packet can contain 96 full neural traces. Keep a small FIFO
     // of unplayed windows and use the final offset to detect missing packets.
-    const upcoming=[],bufferLimit=4,initialInterval=15000/96;
-    let matchInterval=initialInterval,continuity='';
+    const upcoming=[],bufferLimit=4;
+    let continuity='';
     const latest=()=>upcoming.at(-1)??sample;
     const decision=frame=>(sample.match?.start??0)+frame.tick;
-    const matchPace=()=>Math.max(1000/60,Math.min(1000/3,matchInterval*.96*.8**upcoming.length));
+    // One upcoming window is a playback buffer. Only speed up if additional
+    // segments are already waiting, and return to game speed as they drain.
+    const matchRate=()=>upcoming.length<2?1:upcoming.length===2?1.5:2;
     const atFinal=()=>sample?.match?.done&&index===sample.frames.length-1;
     let league=null;
     let open=false,loading=false,session=0,wake,advance,pin=null,lanEndpoint=null;
@@ -6164,7 +6166,8 @@ header>.right{max-width:490px}
           testing?'Self-play resumes after full-game tests.':
           league&&!playing?'Resume training to follow new matches.':
           old&&!atFinal()?'The last segment is saved. Waiting for the trainer to send more.':
-          more+(speed.value==='live'&&!finished&&!atFinal()?' Live pace follows training at '+fmt(1000/15/matchPace(),2)+'×.':'');
+          more+(speed.value==='live'&&!finished&&!atFinal()?
+            matchRate()===1?' Live pace · 1× game speed.':' Live pace · Catching up at '+fmt(matchRate(),1)+'×.':'');
         return {state,help:continuity+help};
       }
       const state=previous?(designTrace(sample)?'Saved self-play':'Saved league clip'):!sample?pending:
@@ -7160,10 +7163,6 @@ header>.right{max-width:490px}
       if(prior?.match&&next.match){
         if(next.match.id===prior.match.id){
           if(prior.match.done||next.match.start<prior.match.start+prior.frames.length)return;
-          if(follows(prior,next)){
-            const measured=(next.updated-prior.updated)/prior.frames.length;
-            if(measured<500)matchInterval=.6*matchInterval+.4*measured;
-          }
         }else if(next.match.id<prior.match.id)return;
       }
       if(!sample||(finished&&!paused)){display(next);return;}
@@ -7178,10 +7177,10 @@ header>.right{max-width:490px}
       const frames=sample.frames,last=index===frames.length-1;
       // Hold the final frame for one sample interval so it gets displayed.
       const ticks=last?(index?current().tick-frames[index-1].tick:1):frames[index+1].tick-current().tick;
-      // Measure the interval between consecutive windows of this field.
-      // It can run slower than game time while the other fields train.
+      // Match decisions use the 15 Hz game clock. If training takes longer,
+      // hold the last frame until the next segment arrives.
       const auto=speed.value==='live';
-      const interval=atFinal()?1600:auto&&sample.match?matchPace():
+      const interval=atFinal()?1600:auto&&sample.match?1000*ticks/15/matchRate():
         auto&&current().network?Math.min(1000/15,Math.max(1000/60,paceMs*.91/96)):
         1000*ticks/15/(auto?2:Number(speed.value));
       const now=performance.now();
@@ -7258,7 +7257,7 @@ header>.right{max-width:490px}
       if(source===name)return;
       shadowView.reset();
       source=name;sample=focus=pin=lanEndpoint=null;offline=finished=false;index=0;
-      upcoming.length=0;matchInterval=initialInterval;
+      upcoming.length=0;
       $('brainScene').hidden=$('brainPlayback').hidden=true;
       $('brainFirst').hidden=true;
       $('brainTraining').setAttribute('aria-pressed',String(name==='training'));
@@ -7290,7 +7289,7 @@ header>.right{max-width:490px}
         league=training;
         show('brainTraining',league?.architecture?'GPU self-play':league?'League training':'Training');
         if(changed){
-          sample=focus=pin=null;upcoming.length=0;matchInterval=initialInterval;
+          sample=focus=pin=null;upcoming.length=0;
           paused=offline=missing=finished=false;
           $('brainScene').hidden=$('brainPlayback').hidden=$('brainFirst').hidden=true;
         }
