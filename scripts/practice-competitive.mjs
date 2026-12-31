@@ -481,6 +481,37 @@ function planningPractice(row) {
   return { version:1, mix:[...row.mix], focus, ...Object.fromEntries(keys.map(k => [k, row[k]])) };
 }
 
+function worldValidation(row, simulated) {
+  const times = [400,1000,2000];
+  if (!record(row) || !count(row.batches) || !row.batches || row.batches > 64 || !Array.isArray(row.horizons) ||
+      row.horizons.length !== times.length) return null;
+  const horizons = [];
+  for (const ms of times) {
+    const h = row.horizons.find(item => item?.ms === ms);
+    if (!count(h?.samples) || !count(h.touches)) return null;
+    const result = { ms, samples:h.samples, touches:h.touches };
+    for (const key of ["ball","car","touch"]) {
+      const n = key === "touch" ? h.touches : h.samples;
+      const base = key+"Base";
+      // Both models must be scored on the same examples for a comparison.
+      const paired = n && [h[key],h[base]].every(v => points(v) && (key !== "touch" || v <= 2));
+      result[key] = paired ? h[key] : null;
+      result[base] = paired ? h[base] : null;
+    }
+    horizons.push(result);
+  }
+  const paired = simulated && count(row.pairs) && points(row.correct) && row.correct <= row.pairs &&
+    count(2*row.correct);
+  return { batches:row.batches, horizons, pairs:paired ? row.pairs : 0, correct:paired ? row.correct : 0 };
+}
+
+function worldModel(row) {
+  const keys = ["updates","replaySamples","simulationSamples","trainingGroups","transfers"];
+  if (row?.version !== 1 || !keys.every(k => count(row[k])) || row.transfers > row.updates) return;
+  return { version:1, ...Object.fromEntries(keys.map(k => [k,row[k]])),
+    replay:worldValidation(row.replay,false), alternatives:worldValidation(row.alternatives,true) };
+}
+
 function designValidation(row) {
   if (!record(row) || !count(row.airSamples)) return null;
   const output = { airSamples:row.airSamples };
@@ -580,6 +611,8 @@ function architectureSearch(row) {
     output.large = true;
     const planning = planningPractice(row.planning);
     if (planning) output.planning = planning;
+    const world = worldModel(row.world);
+    if (world) output.world = world;
     if (row.independentNexto !== true) output.comparison = designMatch(row.comparison);
     if (count(row.candidate)) output.candidate = row.candidate;
     if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;

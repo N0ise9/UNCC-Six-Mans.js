@@ -11,6 +11,8 @@ from league_design import NAMES
 import league_design_check as check
 import league_exam
 import league_memory
+import league_world_data
+from league_world import World
 from neural_sparring import available
 from league_inverse import Inverse
 from league_large_lessons import LargeStudent, Reference
@@ -99,6 +101,7 @@ class LargeTraining(Search):
         self.file = self.folder/FILE
         self.sim = LeaguePractice()
         self.handover = None
+        self.world_probe = None
         self.progress = None
 
     def run(self, watch=True):
@@ -150,6 +153,10 @@ class LargeTraining(Search):
                 (s["stage"] != "practice") != bool(s.get("parallel"))):
             raise ValueError("Inconsistent large-driver checkpoint")
         self.restore_review()
+        if "world" in s and (not saved or not saved.get("world")):
+            raise ValueError("Missing trained world model")
+        self.world = World(student.bias.device, saved and saved.get("world"))
+        s["world"] = self.world.report()
         s.update(regulationSeats=GROUP*SEATS, history=league_memory.SHORT,
                  memoryTimes=list(league_memory.TIMES), matchMemory=True)
         self.rows["large"]["params"] = sum(p.numel() for p in student.model.parameters())
@@ -180,11 +187,33 @@ class LargeTraining(Search):
     def study_one(self):
         before = self.s["trained"]
         super().study_one()
+        student = self.students["large"]
         if self.learning is not None and self.s["trained"] > before:
-            self.learning.rehearse(self.students["large"], self.s["trained"], self.rows["large"]["examples"])
+            self.learning.rehearse(student, self.s["trained"], self.rows["large"]["examples"],
+                                   world=self.world)
             self.update_learning()
+        if self.world is not None:
+            if self.world_probe is not None:
+                self.sim.validate_world(student, self.world_probe, self.world, 901022+self.s["validation"])
+                self.world_probe = None
+            self.world.pending = None
+            self.s["world"] = self.world.report()
         if self.progress is not None and not self.stopped():
-            self.progress.tick(self.students["large"], self.inverse, self.template)
+            self.progress.tick(student, self.inverse, self.template)
+
+    def observe_world(self, student, frames, batch, count, validation):
+        # Keep the same whole-game split as imitation. No held-out scene can
+        # enter gradient updates, rehearsal, PPO or the in-game viewer.
+        data = league_world_data.replay(batch, frames, count)
+        if not validation:
+            self.world.learn(student, data)
+            return
+        self.world.validate(student, data)
+        if not count and self.s["validation"] % 4 == 0:
+            self.world_probe = Handover(frames, 901023+self.s["validation"], student.bias.device,
+                                        "alternatives", None)
+        if self.world_probe is not None:
+            self.world_probe.collect(batch.history, batch.x, count)
 
     def update_learning(self):
         student = self.students["large"]
@@ -236,7 +265,8 @@ class LargeTraining(Search):
         plan = s["planning"]
         mode, report, seconds, s["pendingRegulation"] = self.sim.run(
             students["large"], frames, 104321+s["trained"], s["trained"]-1,
-            stats["regulation"], s["pendingRegulation"], viewer, planning=plan, handover=self.handover)
+            stats["regulation"], s["pendingRegulation"], viewer, planning=plan, handover=self.handover,
+            world=self.world)
         self.handover = None
         if mode is None:
             s["message"] = "Learning from replays and preparing the next GPU match batch"

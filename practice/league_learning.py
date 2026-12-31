@@ -81,7 +81,7 @@ class Learning:
         axes, _, logits = _parameters(raw, torch.tanh)
         return torch.cat((axes.clamp(-1., 1.), (logits+teacher.prior).sigmoid()), 1)
 
-    def rehearse(self, student, trained, examples):
+    def rehearse(self, student, trained, examples, *, world=None):
         sample = self.retention.sample(student.bias.device, trained)
         if sample is None:
             return
@@ -92,5 +92,10 @@ class Learning:
         # Replay labels stay primary. A mentor gets a small vote only on
         # observed inputs close to the label and better than the current prediction.
         loss = student.objective(data, mentor, .15, rehearsal=True)
+        auxiliary = world.supervision(student) if world is not None else None
+        if auxiliary is not None:
+            loss = loss+auxiliary
         student.update(loss, .5*student.rate(examples)*SOURCE_WEIGHT[source])
+        if auxiliary is not None:
+            world.counts["transfers"] += 1
         self.mentored += int(mentor is not None)

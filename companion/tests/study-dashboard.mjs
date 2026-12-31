@@ -2402,7 +2402,10 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Large driver capacity, practice counts or assessment got mixed with previous designs");
       layout();
-      check(!visible("leaguePlanning")&&!visible("leaguePlanningTest"),"Older practice displayed planning scores");
+      check(!visible("leaguePlanning")&&!visible("leaguePlanningTest")&&!visible("leagueWorld"),
+        "Older practice displayed planning scores");
+      architecture.world={version:1,updates:0,replaySamples:0,simulationSamples:0,trainingGroups:0,transfers:0,
+        replay:null,alternatives:null};
       architecture.planning={version:1,mix:[35,35,20,10],replay:21,regulation:7,alternatives:4,targeted:2,
         focus:"air",unavailable:2,groups:12,diverged:10,observed:9,contrasts:3,better:21,opportunities:8,
         attempts:6,completed:4,retained:3,pressureAttempts:3,pressureCompleted:2};
@@ -2427,7 +2430,37 @@ async function verify(firstVisit, skills) {
         cells("leaguePlanForecast",4)==="3 s|0|—|—|—"&&byId("leagueDesignMatches").textContent.includes("Residual")&&
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Planning confused attempts, held-out timing, simulation outcomes or opponent results");
+      check(visible("leagueWorld")&&byId("leagueWorldTotals").textContent.includes("Warmup 0 / 64")&&
+        byId("leagueWorldReplay").textContent.includes("Waiting")&&
+        byId("leagueWorldSim").textContent.includes("Waiting")&&!byId("leagueWorldPairs").textContent,
+        "World model invented scores before its first check");
+      const horizons=[400,1000,2000].map(ms=>({ms,samples:128,ball:159.3,ballBase:201.1,car:100,carBase:95,
+        touches:79,touch:.3264,touchBase:.4}));
+      const replay={batches:4,pairs:0,correct:0,horizons};
+      Object.assign(architecture.world,{updates:125,replaySamples:32768,simulationSamples:2048,trainingGroups:20,
+        transfers:61,replay,alternatives:{batches:1,pairs:10,correct:7.5,horizons:horizons.map(h=>
+          h.ms===2000?{...h,samples:0,touches:0,car:null,carBase:null,ball:null,ballBase:null,touch:null,touchBase:null}:
+          {...h,ball:41})}});
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(()=>byId("leagueWorldTotals").textContent.includes("61 driver updates"),"Missing world model refresh");
+      check(byId("leagueWorld").closest("details")===byId("leagueTechnical")&&
+        byId("leagueWorldPractice").textContent.includes("32,768")&&
+        byId("leagueWorldReplayScope").textContent==="4 test batches"&&
+        byId("leagueWorldSimScope").textContent==="1 test batch"&&
+        cells("leagueWorldReplay",0).startsWith("400 ms|128")&&
+        cells("leagueWorldReplay",1).endsWith("|159.3 / 201.1|100 / 95|0.3264 / 0.4")&&
+        cells("leagueWorldSim",1).includes("41 / 201.1")&&cells("leagueWorldSim",2).endsWith("|—|—|—")&&
+        byId("leagueWorldPairs").textContent.includes("75% across 10 pairs")&&
+        !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueWorld").textContent),
+        "World model mixed forecast sources, invented missing scores, or confused pairs with game wins");
       layout();
+      architecture.world.alternatives=null;
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(()=>!byId("leagueWorldPairs").textContent&&byId("leagueWorldSim").textContent.includes("Waiting"),
+        "Missing test data inherited earlier world model scores");
+      delete architecture.world;
       byId("leagueTechnical").querySelector("summary").click();
       check(!byId("leaguePlanning").checkVisibility()&&visible("leagueOverview"), "Closing details hid the overview");
       const contest = byId("leagueContest");
@@ -2437,6 +2470,7 @@ async function verify(firstVisit, skills) {
       window.fastRevision++;
       byId("refresh").click();
       await until(() => contest.innerText.includes("Champion check"), "Missing overview confirmation");
+      check(byId("leagueWorld").hidden,"Legacy reports exposed old world model data");
       check(contest.innerText.includes("2 wins") && contest.innerText.includes("15 / 72 games") &&
         !byId("leagueTechnical").open, "Confirmation confused match record with total progress or expanded details");
       Object.assign(architecture,{stage:"practice",games:0,planned:0,parallel:false,lastDecision:"Champion retained."});

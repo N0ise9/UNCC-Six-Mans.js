@@ -293,6 +293,52 @@ test("adaptive learning projects aggregate status without teacher packets or dev
   assert.equal(project(),undefined);
 });
 
+test("world forecasts expose only paired held-out comparisons and aggregate learning counts", () => {
+  const architecture = {version:1,large:true,stage:"practice",cycle:1,rung:1,rungs:1,trained:340,offset:360,
+    validation:20,index:360,total:500,skipped:0,waves:5,target:512,champion:18,games:0,planned:0,
+    designs:[{name:"large",active:true,params:100,updates:22,examples:5401,simSteps:320}]};
+  const snapshot = () => competitiveSnapshot({...leagueReport(),architecture}).metrics.architecture;
+  const project = () => snapshot().world;
+  assert.equal(project(),undefined);
+  const empty = {version:1,updates:0,replaySamples:0,simulationSamples:0,trainingGroups:0,transfers:0,
+    replay:null,alternatives:null};
+  architecture.world = {...empty, weights:"private"};
+  assert.deepEqual(project(),empty);
+  const horizons = [400,1000,2000].map(ms => ({ms,samples:128,ball:237.1,ballBase:267.6,car:81,carBase:106,
+    touches:67,touch:0,touchBase:1.1}));
+  const replay = {batches:3,pairs:0,correct:0,horizons};
+  const alternatives = {...replay,batches:2,pairs:36,correct:28.5};
+  const world = architecture.world = {...empty, updates:95,replaySamples:1024,simulationSamples:512,
+    trainingGroups:6,transfers:31,replay:{...replay,source:"private",pairs:12,correct:8},
+    alternatives:{...alternatives,records:"private",horizons:horizons.map(h=>({...h,path:"private"})).reverse()}};
+  assert.deepEqual(project().replay,replay);
+  assert.deepEqual(project().alternatives,alternatives);
+  assert.equal(JSON.stringify(project()).includes("private"),false);
+  const scores = world.alternatives;
+  scores.horizons[0].samples=0;
+  scores.horizons[0].touches=0;
+  assert.deepEqual(project().alternatives.horizons[2],{ms:2000,samples:0,ball:null,ballBase:null,car:null,
+    carBase:null,touches:0,touch:null,touchBase:null});
+  Object.assign(scores.horizons[1],{ball:Infinity,touchBase:2.1,car:-1});
+  assert.deepEqual(project().alternatives.horizons[1],{ms:1000,samples:128,ball:null,ballBase:null,car:null,
+    carBase:null,touches:67,touch:null,touchBase:null});
+  for (const n of [36.5,1.2,-1,NaN]) {
+    scores.correct=n;
+    assert.equal(project().alternatives.pairs,0);
+  }
+  scores.batches=65;
+  assert.equal(project().alternatives,null);
+  scores.batches=2;
+  scores.horizons[0].ms=400;
+  assert.equal(project().alternatives,null);
+  assert.deepEqual(project().replay,replay);
+  for (const change of [{version:2},{updates:1.2},{simulationSamples:-1},{transfers:"private"},{transfers:96}]) {
+    architecture.world = {...world,...change};
+    assert.equal(project(),undefined);
+    assert.equal(snapshot().learner,700);
+  }
+});
+
 test("planning separates held-out starts and forecast errors from simulation outcomes", () => {
   const event = { presses:12, matched:5, predicted:8, late:3 };
   const planning = { version:1, mix:[35,35,20,10], focus:"air", replay:21, regulation:7,

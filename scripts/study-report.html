@@ -856,6 +856,11 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueSearch .searchCards table{min-width:530px}
 #leagueSearch .planning table{min-width:0}
 #leagueSearch .planning h3:not(:first-child){margin-top:16px}
+#leagueWorld{grid-column:1/-1;border-block:1px solid var(--line);padding-block:14px;min-width:0}
+#leagueWorldChecks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,540px),1fr));gap:16px;margin:12px 0}
+#leagueWorldChecks>div{min-width:0}
+#leagueWorldChecks td small{display:block}
+#leagueWorldPairs:empty{display:none}
 #leagueSearch th span{font-weight:600}
 #leagueSearch th small{display:block;font-size:12px;font-weight:400}
 #leagueSearch .searchFooter{margin-top:16px;border-top:1px solid var(--line);padding-top:14px}
@@ -1693,6 +1698,31 @@ header>.right{max-width:490px}
                 <p>Exact timing checks the recorded start. Precision and false starts use this strict timing. The ±1 frame column also accepts a press one frame early or one frame later with Norm’s missed input. It counts each start once and only uses games with this measurement.</p>
                 <p>After a miss, we check the next frame twice if the player kept holding the button. The percentages show how often Norm predicts the button down given the player’s press or his own missed input. Both checks use the same replay physics. Older checks without this comparison are excluded.</p>
                 <p>Lower Brier error is better. The baseline predicts the observed start rate in each time window. A negative reduction means Norm did worse.</p>
+              </details>
+            </article>
+            <article id="leagueWorld" class="planning" hidden>
+              <div class="row">
+                <div class="inline"><h3>World model</h3><small class="blue">Training only</small></div>
+                <small id="leagueWorldTotals"></small>
+              </div>
+              <p>Prediction error with controls / without controls · Lower is better</p>
+              <div id="leagueWorldChecks">
+                <div>
+                  <div class="row"><b>Held-out replays</b><small id="leagueWorldReplayScope"></small></div>
+                  <div class="leagueTable" id="leagueWorldReplay" tabindex="0" role="region" aria-label="World model errors on held-out replays"></div>
+                </div>
+                <div>
+                  <div class="row"><b>Simulated alternatives</b><small id="leagueWorldSimScope"></small></div>
+                  <div class="leagueTable" id="leagueWorldSim" tabindex="0" role="region" aria-label="World model errors on held-out simulated alternatives"></div>
+                  <p id="leagueWorldPairs"></p>
+                </div>
+              </div>
+              <details><summary>How it’s measured</summary>
+                <p id="leagueWorldPractice"></p>
+                <p>Norm predicts what happens after the first 0.2 seconds of controls. A separate model sees the same starting position without those controls. Both use the same test samples from up to 64 recent batches per source.</p>
+                <p>Ball and car errors measure the average distance between predicted and actual positions in game units. First touch uses a Brier score to check whether Norm expected the next touch from himself, a teammate, an opponent or nobody.</p>
+                <p>Each pair starts in the same position with different controls. When the two ball positions differ by at least 100 units after one second, Norm tries to match each forecast to the right outcome. Ties earn half credit.</p>
+                <p>Feedback starts after 64 model updates and increases gradually until update 256. The model adds no processing during LAN games or champion checks.</p>
               </details>
             </article>
             <article>
@@ -7895,6 +7925,37 @@ header>.right{max-width:490px}
         h.ms>=1000?fmt(h.ms/1000)+' s':fmt(h.ms)+' ms',fmt(h.count),fmt(h.brier,5),fmt(h.base,5),
         h.base>0?pc(h.base-h.brier,h.base):'—'])));
   }
+  function worldForecasts(world){
+    $('leagueWorldTotals').textContent=(world.updates<64?'Warmup '+fmt(world.updates)+' / 64':fmt(world.updates)+' model updates')+
+      ' · '+fmt(world.transfers)+' driver updates with model feedback';
+    $('leagueWorldPractice').textContent='Training examples include '+fmt(world.replaySamples)+' from replays and '+
+      fmt(world.simulationSamples)+' from simulation. Norm has tried alternative controls from '+
+      fmt(world.trainingGroups)+' starting positions.';
+    const pair=(a,b,places)=>{
+      if(!number(a)||!number(b))return '—';
+      const cell=el('span',fmt(a,places));
+      cell.append(el('span',' / '+fmt(b,places),'sub'));
+      return cell;
+    };
+    for(const [id,label,data] of [['leagueWorldReplay','Replay',world.replay],['leagueWorldSim','Simulation',world.alternatives]]){
+      const panel=list(id);
+      $(id+'Scope').textContent=data?fmt(data.batches)+(data.batches===1?' test batch':' test batches'):'';
+      if(!data){
+        panel.append(el('p','Waiting for held-out samples.'));
+        continue;
+      }
+      panel.append(leagueGrid(label+' errors with and without controls',
+        ['Ahead','Samples','Ball','Car','First touch'],data.horizons.map(h=>{
+          const samples=el('span',fmt(h.samples));
+          samples.append(el('small',fmt(h.touches)+' touch tests'));
+          return [h.ms===400?'400 ms':fmt(h.ms/1000)+' s',samples,
+            pair(h.ball,h.ballBase,1),pair(h.car,h.carBase,1),pair(h.touch,h.touchBase,4)];
+        })));
+    }
+    const sim=world.alternatives;
+    $('leagueWorldPairs').textContent=sim?.pairs?'Ball paths matched at 1 s · '+pc(sim.correct,sim.pairs)+
+      ' across '+fmt(sim.pairs)+(sim.pairs===1?' pair':' pairs')+' · 50% by chance':'';
+  }
   function largePractice(s){
     const stats=s.simStats??{};
     $('leagueLargeSchedule').textContent=s.planning?
@@ -8095,6 +8156,8 @@ header>.right{max-width:490px}
     const planning=large&&s.planning,test=large&&designs[0].validation?.planning;
     $('leaguePlanning').hidden=!planning;
     $('leaguePlanningTest').hidden=!test;
+    $('leagueWorld').hidden=!(large&&s.world);
+    if(large&&s.world)worldForecasts(s.world);
     if(planning)planningPractice(planning);
     if(test)planningValidation(test);
     list('leagueSearchMetrics').append(

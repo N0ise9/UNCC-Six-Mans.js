@@ -136,6 +136,7 @@ class Search:
         self.report = dict(version=2, league=True)
         self.pool = self.corpus = None
         self.learning = None
+        self.world = None
         self.sim = Practice()
         self.probe = None
         self.last_save = self.last_news = 0.
@@ -236,6 +237,7 @@ class Search:
                             inverse=self.inverse.state(), corpus=self.corpus.state(),
                             students={key: student.state() for key, student in self.students.items()},
                             **({"learning": self.learning.state()} if self.learning else {}),
+                            **({"world": self.world.state()} if self.world is not None else {}),
                             random=torch.get_rng_state(), cuda=torch.cuda.get_rng_state()))
         self.last_save = monotonic()
 
@@ -272,6 +274,8 @@ class Search:
         size, = {student.batch_size for student in students.values()}
         for batch in batches(frames, "cuda", self.inverse, large=s.get("large", False),
                              validation=validation):
+            if self.world is not None:
+                self.observe_world(students["large"], frames, batch, count, validation)
             if validation:
                 for name, student in students.items():
                     metrics = student.validation.measure(student.model, batch, student.bias)
@@ -284,11 +288,11 @@ class Search:
                     self.learning.retention.observe(batch, int(frames[0, 1]), source, s["trained"]+1)
                 air += int(batch.actions[:, 2].isfinite().sum())
                 steps += (len(batch.x)+size-1)//size
-                count += len(batch.x)
                 for name in examples:
                     examples[name] += len(batch.x)
                 if len(batch.x) >= 64:
                     self.probe = (batch.x[:64].cpu().numpy(), batch.history[:64].cpu().numpy())
+            count += len(batch.x)
         if validation:
             for name, student in students.items():
                 student.validation.rows.append(totals[name].tolist())

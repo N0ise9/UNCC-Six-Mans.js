@@ -16,6 +16,7 @@ from league_precision import device_midpoint
 from league_rewards import Reward
 from league_senses import DeviceSenses
 import league_branches as branches
+import league_world_data
 
 
 SEATS = 192
@@ -229,8 +230,23 @@ class LeaguePractice:
             finally:
                 self.stream.synchronize()
 
+    @torch.no_grad()
+    def validate_world(self, student, probe, world, seed):
+        if probe.prepared is None:
+            return
+        initial, info = probe.prepared
+        prior, previous = probe.seats()
+        device = student.bias.device
+        # Only simulate the two-second scoring window. Replay validation
+        # cannot move the exploration stream used by subsequent training.
+        with torch.random.fork_rng(devices=[device]), torch.cuda.device(device):
+            torch.cuda.manual_seed(seed)
+            rows, _ = self.handovers.play({"large": student}, info.mode, initial, seed, 2*HZ+1,
+                                          prior=prior, previous=previous, sources=branch_sources(info, device))
+        world.validate(student, league_world_data.sim(rows, info.mode, info), grouped=True)
+
     def run(self, student, frames, seed, scene, regulation, pending, viewer=None, *, planning=None,
-            handover=None):
+            handover=None, world=None):
         began = monotonic()
         initial = info = adjustment = None
         if planning is not None:
@@ -275,6 +291,9 @@ class LeaguePractice:
                 for name, value in evidence.items():
                     planning[name] = planning.get(name, 0)+value
         samples, optimized, steps = reinforce(student, rows, bootstrap, adjustment=adjustment)
+        if world is not None:
+            data = league_world_data.sim(rows, mode, info)
+            world.learn(student, data, simulation=True, grouped=info is not None)
         torch.cuda.synchronize()
         return mode, dict(stats, decisions=samples, optimized=optimized, steps=steps), monotonic()-began, pending
 
