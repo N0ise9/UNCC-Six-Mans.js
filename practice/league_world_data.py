@@ -6,6 +6,7 @@ import torch
 from gpu_match import HZ
 from league_branches import COPIES
 from league_fuel import DEMO
+import league_interaction_targets as interactions
 from league_play_targets import impacts
 from league_reconstruction import _links
 from match_policy import BASE_WIDTH
@@ -54,6 +55,7 @@ def _touch(hits, possible, field, seat, start, end, valid, *, impact=None):
         outgoing = velocity[hit, field]*_directions(seat, count, velocity)/6000.
         event = torch.cat((dt[..., None], outgoing[:, None].expand(-1, len(HORIZONS), -1)), -1)
         out["impact"] = torch.cat((label[..., None], event.masked_fill((label <= 0)[..., None], torch.nan)), -1)
+        return label, hit, who
     return label
 
 
@@ -91,7 +93,8 @@ def _other_cars(x, seat, seen, future, valid):
     selected = matches.long().argmax(2)
     positions = future[torch.arange(len(x), device=x.device)[:, None], :, selected]
     delta = positions*facing[:, None, None]-origin[:, :, None]
-    return delta.masked_fill(~(unique[..., None] & valid[:, None])[..., None], torch.nan)
+    tokens = torch.cat((seat[:, None], selected.masked_fill(~unique, -1)), 1)
+    return delta.masked_fill(~(unique[..., None] & valid[:, None])[..., None], torch.nan), tokens
 
 
 def _replay_events(rows, cars):
@@ -140,6 +143,7 @@ def replay(batch, frames, start, *, limit=512, capture=None):
             capture["cars"] = x.new_empty(0, 5, len(HORIZONS), 3)
             capture["impact"] = x.new_empty(0, len(HORIZONS), 5)
             capture["rebound"] = x.new_empty(0, len(HORIZONS), dtype=torch.bool)
+            capture["interactions"] = x.new_empty(0, 6, len(HORIZONS), interactions.WIDTH)
         return Samples(x[:0], batch.history[:0], x.new_empty(0, 6, 8), x.new_empty(0, 3, 13),
                        x.new_empty(0, 3, dtype=torch.long))
     rows = torch.as_tensor(frames[offset:offset+n], dtype=x.dtype, device=x.device)
@@ -180,10 +184,11 @@ def replay(batch, frames, start, *, limit=512, capture=None):
     future = torch.lerp(cars[last, :, :14], cars[end, :, :14], fraction[..., None])
     if capture is not None:
         seen = x[:, BASE_WIDTH+19:BASE_WIDTH+22].reshape(n, count, 3)[tick]*5200.
-        capture["cars"] = _other_cars(x[idx], seat, seen, future[..., :3], valid)
+        capture["cars"], tokens = _other_cars(x[idx], seat, seen, future[..., :3], valid)
     actor = cars[tick, seat]
     car_delta = future[torch.arange(len(idx), device=x.device), :, seat]-actor[:, None, :14]
-    ball_delta = torch.lerp(rows[last, 7:13], rows[end, 7:13], fraction)-rows[tick, None, 7:13]
+    endpoint = torch.lerp(rows[last, 7:13], rows[end, 7:13], fraction)
+    ball_delta = endpoint-rows[tick, None, 7:13]
     sign = 1.-2.*(seat >= count//2).float()
     side = torch.stack((sign, sign, torch.ones_like(sign)), -1).repeat(1, 2)[:, None]
     motion = torch.cat((car_delta[..., :6]*side/2300., car_delta[..., 13:14]/100.,
@@ -196,10 +201,18 @@ def replay(batch, frames, start, *, limit=512, capture=None):
     uncertain = (clock[first-1] < now+2000) & possible[first.clamp_max(n-1)]
     touch.masked_fill_(uncertain[:, None], -1)
     if capture is not None:
-        who = _touch(hits[:, None], possible[:, None], torch.zeros_like(seat), seat, tick+1,
-                     last, valid, impact=(capture, clock.float()/10000., rows[:, None, 10:13]))
+        field = torch.zeros_like(seat)
+        event = _touch(hits[:, None], possible[:, None], field, seat, tick+1,
+                       last, valid, impact=(capture, clock.float()/10000., rows[:, None, 10:13]))
+        who, hit, hitter = event
         rebounds = bounce.long().cumsum(0)
         capture["rebound"] = (who == 0) & (rebounds[last] > rebounds[tick, None])
+        native = torch.arange(count, device=x.device)
+        middle = torch.searchsorted(clock, (now[:, None]+wanted[selected, 6:])//2).clamp_max(n-1)
+        axes = interactions.replay_axes(cars[(hit-1).clamp_min(0), hitter, 6:10])
+        capture["interactions"] = interactions.labels(
+            cars[:, None, :, :6], rows[:, None, 7:13], field, tick, middle,
+            future[..., :3], endpoint[..., :3], axes, tokens, _directions(native, count, x), event)
     return Samples(x[idx], batch.history[idx], actions, motion, touch)
 
 
@@ -244,6 +257,7 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES):
             if capture is not None:
                 capture["cars"] = first.x.new_empty(0, 5, len(HORIZONS), 3)
                 capture["impact"] = first.x.new_empty(0, len(HORIZONS), 5)
+                capture["interactions"] = first.x.new_empty(0, 6, len(HORIZONS), interactions.WIDTH)
             return Samples(first.x[:0], first.past[:0], first.a.new_empty(0, 6, 8),
                            first.a.new_empty(0, 3, 13), first.a.new_empty(0, 3, dtype=torch.long))
         stop = n-max(h for h in _STEPS if h < n)
@@ -276,8 +290,10 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES):
 
     # Both teams already see their own attacking direction as positive y.
     delta = state[end, slot[:, None]]-x[:, None, :21]
-    car = delta[..., :3]*x.new_tensor((4100., 5200., 2050.))
-    ball = car+delta[..., 15:18]*x.new_tensor((8200., 10400., 2050.))
+    scale = x.new_tensor((4100., 5200., 2050.))
+    offset = x.new_tensor((8200., 10400., 2050.))
+    car = delta[..., :3]*scale
+    ball = car+delta[..., 15:18]*offset
     motion = torch.cat((car/2300., delta[..., 3:6], delta[..., 10:11], ball/6000.,
                         delta[..., 18:21]), -1).masked_fill(~valid[..., None], torch.nan)
     hits = state[..., 14].view(n, -1, count).bool()
@@ -285,19 +301,34 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES):
     if capture is not None:
         clock = torch.arange(n, device=device, dtype=x.dtype)/HZ
         # The first native seat in every arena sees world-oriented velocity.
-        _touch(hits, hits.any(-1), field, slot % count, tick+1, end, valid,
-               impact=(capture, clock, state[:, ::count, 18:21]*6000.))
-        scale = x.new_tensor((4100., 5200., 2050.))
+        event = _touch(hits, hits.any(-1), field, slot % count, tick+1, end, valid,
+                       impact=(capture, clock, state[:, ::count, 18:21]*6000.))
         native = torch.arange(count, device=device)
         seats_in_field = field[:, None]*count+native
         seen = state[tick[:, None], seats_in_field, :3]*scale
         positions = state[end[..., None], seats_in_field[:, None], :3]*scale
-        positions *= _directions(native, count, x)
-        capture["cars"] = _other_cars(x, slot % count, seen, positions, valid)
+        direction = _directions(native, count, x)
+        positions *= direction
+        capture["cars"], tokens = _other_cars(x, slot % count, seen, positions, valid)
+        # Unmirror the native seats to share the replay target definitions.
+        # Only read the hitter's axes at the sample immediately before impact.
+        _, hit, hitter = event
+        basis = torch.stack([r.x[:, BASE_WIDTH+25:BASE_WIDTH+31] for r in rows])
+        axes = basis[(hit-1).clamp_min(0), field*count+hitter].view(-1, 2, 3)*direction[hitter, None]
+        axes.masked_fill_(axes.norm(dim=-1, keepdim=True) < .5, torch.nan)
+        poses = state[..., :6].view(n, -1, count, 6)
+        cars = torch.cat((poses[..., :3]*scale*direction, poses[..., 3:6]*2300.*direction), -1)
+        center = cars[:, :, 0, :3]+state[:, ::count, 15:18]*offset
+        balls = torch.cat((center, state[:, ::count, 18:21]*6000.), -1)
+        middle = ((tick[:, None]+future)//2).clamp_max(n-1)
+        capture["interactions"] = interactions.labels(
+            cars, balls, field, tick, middle, positions, center[end, field[:, None]],
+            axes, tokens, direction, event)
     if info is None:
         use = valid.any(1).nonzero().flatten()
         if capture is not None:
             capture["cars"] = capture["cars"][use]
             capture["impact"] = capture["impact"][use]
+            capture["interactions"] = capture["interactions"][use]
         return Samples(*(v[use] for v in (x, past, actions, motion, touch)))
     return Samples(x, past, actions, motion, touch)
