@@ -57,13 +57,15 @@ function shadowPlan(row, driver, mode) {
     const { kind, score, action, ball, car, touch } = play;
     if (!learned && kind === "learned") return;
     const forecast = learned && forecastDetails(play.forecast, mode);
+    const blend = learned && vector(play.blend,3,v => range(v,1)) &&
+      Math.abs(play.blend.reduce((a,b) => a+b,0)-1) <= .0001;
     const hit = play.impact;
     const impact = learned && count(hit?.ms) && hit.ms <= 1000 &&
       vector(hit.velocity,3,v => Number.isInteger(v) && within(v,6000)) &&
       vector(hit.touch,4,v => range(v,1)) && Math.abs(hit.touch.reduce((a,b)=>a+b,0)-1) <= .0001
       ? { ms:hit.ms, velocity:hit.velocity, touch:hit.touch } : null;
     options.push({ kind, score, action, ball, car, touch, ...(forecast ? { forecast } : {}),
-      ...(impact ? { impact } : {}) });
+      ...(impact ? { impact } : {}), ...(blend ? { blend:play.blend } : {}) });
   }
   const result = { version:1, updates:row.updates, choice:row.choice, options, ...(learned ? { learned } : {}) };
   if (learned && typeof row.network === "string" && row.network.length === 4604) {

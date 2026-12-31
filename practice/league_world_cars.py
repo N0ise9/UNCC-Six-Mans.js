@@ -4,6 +4,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from league_design_cpu import ROLES
+from league_ball_flight import car_displacement
 from league_world_cars_cpu import LAYERS, OTHER, SCALE, SECONDS
 from match_policy import BASE_WIDTH
 
@@ -26,7 +27,7 @@ class Cars(nn.Module):
                         ("scale", SCALE), ("seconds", SECONDS)):
             self.register_buffer(name, torch.tensor(v), persistent=False)
 
-    def forward(self, x, hidden, commands):
+    def forward(self, x, hidden, commands, *, training_target=False):
         car = x.index_select(1, self.slots).view(len(x), 5, 63)
         roles = self.roles[None, :, None].expand(len(x), -1, -1)
         pos = x[:, None, BASE_WIDTH+19:BASE_WIDTH+22]+car[..., 23:26]
@@ -40,6 +41,8 @@ class Cars(nn.Module):
         elapsed = self.seconds[None]+x[:, 193:194]/30.
         base = car[..., None, 26:29]*(2300.*elapsed[:, None, :, None])
         delta = base+outputs[..., :3]*self.scale[:, None]
+        if not training_target:
+            delta = car_displacement(pos*5200., delta, torch)
         error = F.softplus(outputs[..., 3])*self.scale
         return delta, error, base
 

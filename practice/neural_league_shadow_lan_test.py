@@ -16,7 +16,7 @@ import torch
 from arena import Controls
 import league_large
 import league_shadow_lan as lan
-from league_world import Dynamics
+from league_world import Dynamics, World
 from match_brain_lan import LanBrain
 from match_exchange import values
 from match_free_play import Adapter
@@ -82,6 +82,66 @@ class ShadowLanTests(TestCase):
             np.lib.format.write_array_header_1_0(part, dict(descr="<i8", shape=(4096,), fortran_order=False))
         with self.assertRaisesRegex(ValueError, "array extent"):
             lan._load(self.path)
+
+    def test_blended_archive_requires_a_complete_compatible_pair(self):
+        with torch.random.fork_rng(devices=[]):
+            self.world.blender = SimpleNamespace(model=torch.nn.Sequential(
+                torch.nn.Linear(24, 16), torch.nn.SiLU(), torch.nn.Linear(16, 3)))
+        self.assertTrue(lan.publish(self.home, self.student, self.world))
+        self.assertLess(self.path.stat().st_size, lan._MAX_BYTES)
+        updates, _, _, planner, counts, baseline, blender = lan._load(self.path)
+        self.assertEqual((updates, planner, counts), (123, None, None))
+        self.assertTrue(all(not v.flags.writeable for v in (*baseline.values(), *blender.values())))
+        with np.load(self.path, allow_pickle=False) as z:
+            arrays = dict(z)
+        for key, wrong in (("header", np.array([1, 3, 123], np.int64)),
+                           ("baseline.seconds", np.zeros((1, 3, 1), np.float32)),
+                           ("baseline.scene.bias", None),
+                           ("blender.0.weight", np.zeros((16, 23), np.float32)),
+                           ("blender.2.bias", np.zeros(3, np.float64)),
+                           ("blender.2.bias", np.full(3, np.inf, np.float32)),
+                           ("blender.0.bias", None)):
+            with self.subTest(key=key):
+                bad = {**arrays, key: wrong}
+                if wrong is None:
+                    del bad[key]
+                np.savez(self.path, **bad)
+                with self.assertRaises(ValueError):
+                    lan._load(self.path)
+        with torch.no_grad():
+            self.world.blender.model[2].bias[0] = torch.nan
+        self.assertFalse(lan.publish(self.home, self.student, self.world))
+        self.assertFalse(self.path.exists())
+
+    @torch.no_grad()
+    def test_blended_numpy_matches_torch_before_planner_training(self):
+        from neural_league_world_cars_test import timeline
+        world = World("cpu")
+        world.counts["updates"] = 1
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(19)
+            world.blender.model[-1].weight.normal_(std=.1)
+        world.models[1].read[2].bias[7:10].add_(.2)
+        self.assertTrue(lan.publish(self.home, self.student, world))
+        _, policy, model, planner, _, baseline, blender = lan._load(self.path)
+        self.assertIsNone(planner)
+        _, _, batch = timeline(3)
+        x = batch.x[3].numpy()
+        hidden = policy.trace(x, np.zeros(policy.history_shape, np.float32))[1]
+        commands = np.random.default_rng(70).uniform(-1., 1., size=(1, 8, 6, 8)).astype(np.float32)
+        commands[..., 5:] = commands[..., 5:] > 0.
+        commands[0, 3, :, 2:5] = np.nan
+        trace, expected_trace = {}, {}
+        actual = lan._forecast(model, baseline, blender, x, hidden, commands, trace=trace)
+        expected = world.forecast(torch.from_numpy(x).expand(8, -1), torch.from_numpy(hidden).expand(8, -1),
+                                  torch.from_numpy(commands[0]), trace=expected_trace)
+        for left, right in zip(actual, expected, strict=True):
+            self.assertEqual(left.dtype, np.float32)
+            np.testing.assert_allclose(left[0], right.numpy(), atol=4e-6)
+        for key in ("contact", "blend"):
+            np.testing.assert_allclose(trace[key], expected_trace[key].numpy(), atol=4e-6)
+        raw, _ = lan._predict(model, x, hidden, commands)
+        self.assertFalse(np.allclose(actual[0][..., 7:10], raw[..., 7:10]))
 
     def test_busy_write_leaves_only_one_whole_pair_and_reset_clears_it(self):
         self.world.counts["updates"] += 1

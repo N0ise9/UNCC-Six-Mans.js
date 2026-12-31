@@ -865,7 +865,7 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueWorld{grid-column:1/-1;border-block:1px solid var(--line);padding-block:14px;min-width:0}
 #leagueWorldChecks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,540px),1fr));gap:16px;margin:12px 0}
 #leagueWorldChecks>div{min-width:0}
-#leagueWorldChecks td small{display:block}
+#leagueWorldChecks td small,#leagueBallTable td small{display:block}
 #leaguePlanner{padding-top:10px;border-top:1px solid var(--line)}
 #leaguePlanner p{margin:5px 0}
 #leagueWorldPairs:empty{display:none}
@@ -1784,7 +1784,7 @@ header>.right{max-width:490px}
                 <div class="inline"><h3>World model</h3><small class="blue">Advisory</small></div>
                 <small id="leagueWorldTotals"></small>
               </div>
-              <p>Prediction error with controls / without controls · Lower is better</p>
+              <p id="leagueWorldLegend">Prediction error with controls / without controls · Lower is better</p>
               <div id="leagueWorldChecks">
                 <div>
                   <div class="row"><b>Held-out replays</b><small id="leagueWorldReplayScope"></small></div>
@@ -1796,6 +1796,12 @@ header>.right{max-width:490px}
                   <p id="leagueWorldPairs"></p>
                 </div>
               </div>
+              <details id="leagueBallResults" hidden>
+                <summary>Ball position by situation · <span id="leagueBallScope"></span></summary>
+                <p>Held-out replays · Mean error in game units · <b>Blended</b> / With controls / Without controls · Lower is better</p>
+                <div id="leagueBallTable" class="leagueTable" tabindex="0" role="region" aria-label="Ball position errors by situation and time ahead"></div>
+                <p>Norm weighs the two model predictions and a physics forecast using the chance of each kind of contact. Free flight and surface bounces exclude detected car touches.</p>
+              </details>
               <div id="leagueSequences" hidden>
                 <div class="row"><b>Longer plays</b><small id="leagueSequenceScope"></small></div>
                 <p id="leagueSequenceStats"></p>
@@ -1817,7 +1823,7 @@ header>.right{max-width:490px}
                 </details>
                 <details id="leagueImpactResults" hidden>
                   <summary>First impact and opponent reactions</summary>
-                  <p>Each error shows the forecast with controls / without controls. Lower is better. Timing, outgoing velocity and ball position use verified first contacts, including the opening 200 ms.</p>
+                  <p><span id="leagueImpactLegend"></span> Lower is better. Timing, outgoing velocity and ball position use verified first contacts, including the opening 200 ms.</p>
                   <div id="leagueImpactTable" class="leagueTable" tabindex="0" role="region" aria-label="Ball contact forecast errors"></div>
                   <h3>How opponents responded</h3>
                   <div id="leagueResponses" class="leagueTable" tabindex="0" role="region" aria-label="Opponent response prediction tests"></div>
@@ -2094,6 +2100,7 @@ header>.right{max-width:490px}
                 <p id="brainResponse"></p>
               </div>
               <div class="row"><b id="brainPreview"></b><span class="sub">Next touch · 0.2–1 s</span></div>
+              <p id="brainBallMix" hidden></p>
               <div id="brainTouch">
                 <span>Norm<b id="brainTouchSelf"></b></span><span>Teammate<b id="brainTouchAlly"></b></span>
                 <span>Rival<b id="brainTouchRival"></b></span><span>None<b id="brainTouchNone"></b></span>
@@ -2186,7 +2193,8 @@ header>.right{max-width:490px}
           <div class="neuralFlow" id="brainFlow"></div>
           <div id="brainWorldUnit" hidden>
             <div class="row"><h2>Inside the world model</h2><span class="tag" id="brainWorldPick"></span></div>
-            <p>627,139 advisory parameters · 3,453 signals for the model’s pick. The driver keeps control. Previewing another path leaves these readings on the original pick.</p>
+            <p>Action model and planner · 627,139 parameters · 3,453 signals for the model’s pick. Previewing another path leaves these readings on the original pick.</p>
+            <p id="brainBlendScope" hidden>A 451-parameter model combines the action forecast, a second network’s prediction without controls and a physics forecast. The trace excludes the second network and the blend.</p>
             <div class="neuralFlow" id="brainWorldFlow"></div>
             <p class="sub" id="brainWorldRead"></p>
           </div>
@@ -6632,7 +6640,7 @@ header>.right{max-width:490px}
         svg.style.minWidth=Math.round(width*.8)+'px';
         svg.style.maxWidth=Math.round(width*1.32)+'px';
         $('brainPlanKey').hidden=!plan;
-        show('brainLinkScope',full?parameterCount(frame)+' driver parameters'+(world?' · 627,139 advisory parameters':' grouped by layer'):
+        show('brainLinkScope',full?parameterCount(frame)+' driver parameters'+(world?' · 627,139 traced advisory parameters':' grouped by layer'):
           'Sampled view · 96 signals from each displayed hidden layer');
         highlight();
       }
@@ -6717,6 +6725,7 @@ header>.right{max-width:490px}
         $('brainPlan').hidden=!plan;
         $('brainWorldUnit').hidden=!world;
         if(world)show('brainWorldPick','Advisory · Option '+(frame.shadow.choice+1)+' of 8');
+        $('brainBlendScope').hidden=!frame.shadow?.options[frame.shadow.choice].blend;
         if($('brainPlanAux'))$('brainPlanAux').hidden=plan.length!==756;
         $('brainContext').hidden=$('brainContextHelp').hidden=!memory;
         if($('brainContextAttention'))$('brainContextAttention').hidden=$('brainContextChannels').hidden=!memory;
@@ -6944,6 +6953,12 @@ header>.right{max-width:490px}
         });
         const play=options[index];
         show('brainPreview','Preview · '+names[index]);
+        $('brainBallMix').hidden=!play.blend;
+        if(play.blend){
+          const [action,base,physics]=play.blend;
+          show('brainBallMix','Ball forecast at 1 s · With controls '+pc(action,1)+
+            ' · Without controls '+pc(base,1)+' · Physics '+pc(physics,1));
+        }
         $('brainContact').hidden=!play.impact;
         if(play.impact){
           const {touch,ms,velocity}=play.impact;
@@ -8403,7 +8418,35 @@ header>.right{max-width:490px}
     $('leagueAdaptiveDefense').textContent='Defense overall · Controlled saves '+fmt(d.controlled)+
       ' · Emergency saves '+fmt(d.emergency)+' · Dangerous rebounds '+fmt(d.rebound)+' · Misses '+fmt(d.miss);
   }
+  function ballForecasts(data){
+    $('leagueBallResults').hidden=!data;
+    const panel=list('leagueBallTable');
+    if(!data)return;
+    $('leagueBallScope').textContent=fmt(data.batches)+(data.batches===1?' test batch':' test batches')+
+      ' · '+fmt(data.updates)+(data.updates===1?' blend update':' blend updates');
+    if(!data.batches){
+      panel.append(el('p','Waiting for held-out replay samples.'));
+      return;
+    }
+    const groups=[['flight','Free flight'],['rebound','Surface bounce'],['self','Driver touch'],
+      ['ally','Teammate touch'],['rival','Opponent touch'],['unknown','Unclear contact']];
+    const rows=groups.map(([key,label])=>[label,...data.horizons.map(h=>{
+      const {samples,ball,action,base}=h[key];
+      if(!samples)return '—';
+      const cell=el('span');
+      cell.append(el('b',fmt(ball,1)),' / '+fmt(action,1)+' / '+fmt(base,1),
+        el('small',' '+fmt(samples)+(samples===1?' sample':' samples')));
+      return cell;
+    })]);
+    panel.append(leagueGrid('Ball position error on held-out replays',
+      ['Situation','400 ms','1 s','2 s'],rows));
+  }
   function worldForecasts(world){
+    ballForecasts(world.ballForecast);
+    const comparison=world.ballForecast?'Prediction error · Norm / Without controls · Ball positions use the blend':
+      'Prediction error with controls / without controls';
+    $('leagueWorldLegend').textContent=comparison+' · Lower is better';
+    $('leagueImpactLegend').textContent=comparison+'.';
     $('leagueWorldTotals').textContent=(world.updates<64?'Warmup '+fmt(world.updates)+' / 64':fmt(world.updates)+' model updates')+
       ' · '+fmt(world.transfers)+' driver updates with model feedback';
     $('leagueWorldPractice').textContent='Training examples include '+fmt(world.replaySamples)+' from replays and '+
@@ -8422,7 +8465,7 @@ header>.right{max-width:490px}
         panel.append(el('p','Waiting for held-out samples.'));
         continue;
       }
-      panel.append(leagueGrid(label+' errors with and without controls',
+      panel.append(leagueGrid(label+' errors compared with forecasts without controls',
         ['Ahead','Samples','Ball','Car','First touch'],data.horizons.map(h=>{
           const samples=el('span',fmt(h.samples));
           samples.append(el('small',fmt(h.touches)+' touch tests'));
@@ -8472,7 +8515,7 @@ header>.right{max-width:490px}
         pair(h.path,h.pathBase,1)]));
     const responses=planner.responses??[];
     $('leagueImpactResults').hidden=!(forecasts.length||responses.length);
-    $('leagueImpactTable').replaceChildren(leagueGrid('First contact with and without controls',
+    $('leagueImpactTable').replaceChildren(leagueGrid('First contact compared with forecasts without controls',
       ['Source · ahead','Hits / tests','Touch error','Timing (ms)','Velocity (uu/s)','Ball position (uu)'],forecasts));
     $('leagueResponses').replaceChildren(leagueGrid('Different rival paths under different controls',
       ['Ahead','Rival pairs','Matched','Response error (uu)','Reference (uu)'],

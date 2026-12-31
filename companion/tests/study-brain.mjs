@@ -232,6 +232,13 @@ test("only complete world forecasts and reconciled held-out totals survive, inde
   const pending={...agreed,origins:0};
   assert.deepEqual(project(plan,pending).shadowAudit,pending);
   const ranked=learned(structuredClone(plan));
+  const blended=structuredClone(ranked);
+  blended.options[2].blend=[.56,.17,.27];
+  assert.deepEqual(project(blended).frames[0].shadow,blended);
+  for(const bad of [[.56,.17],[.56,.17,.22],[-.01,.6,.41],[.56,.17,.27,"private"],["private",0,1]]){
+    blended.options[2].blend=bad;
+    assert.deepEqual(project(blended).frames[0].shadow,ranked);
+  }
   const dirty=structuredClone(ranked);
   dirty.learned.path=dirty.options[4].forecast.others[0].name="private";
   dirty.options[4].forecast.weights=[1,2];

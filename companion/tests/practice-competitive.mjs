@@ -314,6 +314,24 @@ test("world forecasts expose only paired held-out comparisons and aggregate lear
   assert.deepEqual(project().replay,replay);
   assert.deepEqual(project().alternatives,alternatives);
   assert.equal(JSON.stringify(project()).includes("private"),false);
+  const noSamples={samples:0,ball:null,action:null,base:null};
+  const metric={samples:18,ball:110.5,action:137.9,base:121.7};
+  const ballForecast={version:1,updates:127,batches:4,horizons:[400,1000,2000].map(ms=>({
+    ms,flight:{...metric,ball:0},rebound:metric,self:metric,ally:noSamples,rival:metric,unknown:noSamples}))};
+  world.ballForecast={...ballForecast,weights:"private",horizons:ballForecast.horizons.map(h=>({
+    ...h,path:"private",self:{...metric,controls:"private"}})).reverse()};
+  assert.deepEqual(project().ballForecast,ballForecast);
+  for(const change of [{version:0},{updates:-1},{batches:65},{batches:0},{horizons:[]},
+    {horizons:ballForecast.horizons.map(h=>({...h,ms:400}))},
+    ...[{samples:0},{samples:1.25},{action:NaN},{ball:-1},{base:"private"}].map(bad=>({
+      horizons:ballForecast.horizons.map(h=>({...h,rival:{...metric,...bad}}))}))]){
+    world.ballForecast={...ballForecast,...change};
+    assert.equal(project().ballForecast,undefined);
+    assert.deepEqual(project().replay,replay);
+  }
+  world.ballForecast={version:1,updates:0,batches:0,horizons:[]};
+  assert.deepEqual(project().ballForecast,world.ballForecast);
+  delete world.ballForecast;
   const planner={version:1,updates:63,groups:400,ready:true,forecastUpdates:100,minUpdates:32,minGroups:256,
     calibration:[400,1000,2000].map(ms=>({ms,samples:20,ball:114,ballError:105,car:85,carError:75,
       others:32,other:130,otherError:120,otherBase:160}))};

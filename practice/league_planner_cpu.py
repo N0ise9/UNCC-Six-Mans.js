@@ -71,11 +71,18 @@ def _geometry(x, motion, delta, valid):
     return np.concatenate((relative.reshape(len(x), 15), near.reshape(len(x), 24)), 1)
 
 
-def forecast(weights, x, hidden, driver, seq, motion, logits, *, trace=None):
-    """Mirror the learned estimates for all options in a watched LAN frame."""
+def other_cars(weights, x, hidden, seq, *, trace=None):
+    """Share the same other-car forecast with the ball model and the planner."""
     from league_world_cars_cpu import predict
     car_weights = {k[5:]: v for k, v in weights.items() if k.startswith("cars.")}
-    delta, other_error, _ = predict(car_weights, x, hidden, seq, trace=trace)
+    return predict(car_weights, x, hidden, seq, trace=trace)[:2]
+
+
+def forecast(weights, x, hidden, driver, seq, motion, logits, *, trace=None, other=None):
+    """Mirror the learned estimates for all options in a watched LAN frame."""
+    if other is None:
+        other = other_cars(weights, x, hidden, seq, trace=trace)
+    delta, other_error = other
     valid = (x[:, ENTITIES[1:, PRESENT]] > .5) & (x[:, ENTITIES[1:, DEMO]] < .5)
     others = np.concatenate((delta.reshape(len(x), 5, 9)/2300., other_error/2300.,
                              valid[..., None]), -1)*valid[..., None]

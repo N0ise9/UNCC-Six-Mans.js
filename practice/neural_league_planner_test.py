@@ -5,6 +5,7 @@ from base64 import b64decode
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -175,11 +176,13 @@ class LearnedPlanner(TestCase):
     @torch.no_grad()
     def test_lan_and_gpu_path_agree_including_other_car_positions(self):
         self.world.learn(self.student, self.data, cars=self.labels)
+        self.world.blender.model[-1].weight.normal_(std=.15)
         self.p.groups, self.p.updates = 502, 50
         home = Path(self.enterContext(TemporaryDirectory()))
         self.assertTrue(lan.publish(home, self.student, self.world))
         path = home/"match"/lan.FILE
-        updates, _, _, weights, counts = lan._load(path)
+        updates, _, _, weights, counts, baseline, blender = lan._load(path)
+        self.assertTrue(baseline and blender)
         self.assertEqual(counts, self.p.counts())
         x, h, a = self.x[:1], self.h[:1], self.a[:1]
         predictor = shadow.predictor(self.world, x, h, capture=True)
@@ -193,7 +196,9 @@ class LearnedPlanner(TestCase):
             np.testing.assert_allclose(estimate, expected[0], atol=.002, rtol=1e-5)
         command = SimpleNamespace(throttle=0., steer=0., pitch=0., yaw=0., roll=0., jump=False,
                                   boost=False, handbrake=False)
-        result = lan.Observer(home/"match").frame(x[0].numpy(), self.data.past[0].numpy(), command, 1)
+        with patch.object(cpu, "other_cars", wraps=cpu.other_cars) as car_model:
+            result = lan.Observer(home/"match").frame(x[0].numpy(), self.data.past[0].numpy(), command, 1)
+            car_model.assert_called_once()
         expected, = shadow.frames(x.numpy(), a.numpy(), 1, updates, predictor)
         self.assertEqual(result["choice"], expected["choice"])
         for trace in (expected, result):
@@ -203,6 +208,9 @@ class LearnedPlanner(TestCase):
         np.testing.assert_allclose(np.frombuffer(b64decode(expected["network"]), np.int8),
                                    np.frombuffer(b64decode(result["network"]), np.int8), atol=1)
         for left, right in zip(result["options"], expected["options"], strict=True):
+            np.testing.assert_allclose(left["ball"], right["ball"], atol=1)
+            np.testing.assert_allclose(left["blend"], right["blend"], atol=2e-5)
+            self.assertAlmostEqual(sum(left["blend"]), 1., places=4)
             np.testing.assert_allclose(left["impact"]["touch"], right["impact"]["touch"], atol=2e-5)
             np.testing.assert_allclose(left["impact"]["velocity"], right["impact"]["velocity"], atol=1)
             self.assertEqual(left["impact"]["ms"], right["impact"]["ms"])
@@ -210,6 +218,16 @@ class LearnedPlanner(TestCase):
             self.assertAlmostEqual(left["forecast"]["gain"], right["forecast"]["gain"], places=4)
         with np.load(path, allow_pickle=False) as archive:
             content = dict(archive)
+        # Version 2 observers include the planner but predate the blend.
+        legacy = {k: v for k, v in content.items() if not k.startswith(("baseline.", "blender."))}
+        legacy["header"] = content["header"].copy()
+        legacy["header"][0] = 2
+        np.savez(path, **legacy)
+        old_updates, _, _, _, old_counts = lan._load(path)
+        self.assertEqual((old_updates, old_counts), (updates, counts))
+        old = lan.Observer(home/"match").frame(x[0].numpy(), self.data.past[0].numpy(), command, 1)
+        self.assertEqual(old["learned"], counts)
+        self.assertTrue(all("blend" not in option for option in old["options"]))
         content.pop("planner.generate.0.weight")
         np.savez(path, **content)
         with self.assertRaises(ValueError):

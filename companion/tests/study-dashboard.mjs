@@ -2444,7 +2444,7 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Planning confused attempts, held-out timing, simulation outcomes or opponent results");
       check(visible("leagueWorld")&&byId("leagueWorld").textContent.includes("Advisory")&&
-        !visible("leagueSequences")&&!visible("leagueAdaptive")&&
+        !visible("leagueSequences")&&!visible("leagueAdaptive")&&!visible("leagueBallResults")&&
         byId("leagueWorldTotals").textContent.includes("Warmup 0 / 64")&&
         byId("leagueWorldReplay").textContent.includes("Waiting")&&
         byId("leagueWorldSim").textContent.includes("Waiting")&&!byId("leagueWorldPairs").textContent,
@@ -2452,7 +2452,12 @@ async function verify(firstVisit, skills) {
       const horizons=[400,1000,2000].map(ms=>({ms,samples:128,ball:159.3,ballBase:201.1,car:100,carBase:95,
         touches:79,touch:.3264,touchBase:.4}));
       const replay={batches:4,pairs:0,correct:0,horizons};
+      const touchError={samples:14,ball:75.3,action:92.4,base:94.5};
+      const ballForecast={version:1,updates:91,batches:4,horizons:horizons.map(({ms})=>({
+        ms,flight:{samples:58,ball:ms/10,action:117.5,base:118},rebound:{...touchError,ball:0},
+        self:touchError,ally:touchError,rival:touchError,unknown:{samples:0,ball:null,action:null,base:null}}))};
       Object.assign(architecture.world,{updates:125,replaySamples:32768,simulationSamples:2048,trainingGroups:20,
+        ballForecast,
         impact:{matched:horizons.map(h=>({...h,hits:3,timing:80,timingBase:100,velocity:90,velocityBase:130,
           path:900,pathBase:950}))},
         planner:{version:1,updates:60,groups:500,ready:true,forecastUpdates:170,
@@ -2494,6 +2499,18 @@ async function verify(firstVisit, skills) {
         byId("leagueWorldPairs").textContent.includes("75% across 10 pairs")&&
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueWorld").textContent),
         "World model mixed forecast sources, invented missing scores, or confused pairs with game wins");
+      const ballResults=byId("leagueBallResults");
+      check(visible("leagueBallResults")&&!ballResults.open&&byId("leagueBallScope").textContent==="4 test batches · 91 blend updates"&&
+        byId("leagueWorldLegend").textContent.includes("Ball positions use the blend")&&
+        byId("leagueImpactLegend").textContent.includes("Ball positions use the blend"),
+        "Missing blended prediction labels or scope");
+      ballResults.querySelector("summary").click();
+      check(cells("leagueBallTable",0)==="Free flight|40 / 117.5 / 118 58 samples|100 / 117.5 / 118 58 samples|200 / 117.5 / 118 58 samples"&&
+        cells("leagueBallTable",1).startsWith("Surface bounce|0 / 92.4 / 94.5")&&
+        cells("leagueBallTable",4).includes("75.3 / 92.4 / 94.5 14 samples")&&
+        cells("leagueBallTable",5)==="Unclear contact|—|—|—","Incorrect ball forecasting comparisons");
+      layout();
+      ballResults.querySelector("summary").click();
       check(visible("leaguePlanner")&&byId("leagueRankTotals").textContent.includes("500 training starts")&&
         byId("leaguePlayLessons").textContent.includes("200 ms moves")&&
         byId("leaguePlayLessons").textContent.includes("6 driver updates from verified plays")&&
@@ -2531,12 +2548,15 @@ async function verify(firstVisit, skills) {
       architecture.world.alternatives=null;
       delete architecture.world.planner;
       delete architecture.world.adaptive;
+      delete architecture.world.ballForecast;
       Object.assign(architecture.world.sequences,{attack:0,defense:0,ticks:0,uses:0,trainedTicks:0,updates:0});
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>!byId("leagueWorldPairs").textContent&&byId("leagueWorldSim").textContent.includes("Waiting"),
         "Missing test data inherited earlier world model scores");
       check(!visible("leaguePlanner")&&!visible("leagueAdaptive"),"Legacy report retained ranking or adaptive practice data");
+      check(!visible("leagueBallResults")&&!byId("leagueWorldLegend").textContent.includes("blend"),
+        "Legacy report retained blended ball error");
       check(visible("leagueSequences")&&byId("leagueSequenceStats").textContent==="Waiting for the first qualifying play.",
         "Empty training data retained the previous sequence statistics");
       delete architecture.world;
@@ -3114,6 +3134,7 @@ async function verify(firstVisit, skills) {
       options:Array.from({length:8},(_,i)=>{
         const path=[[0,0,0],[i*200,0,0],[0,0,0]];
         return {kind:i?"learned":"driver",action:v2.action,score:i,ball:path,car:path,touch:[1,0,0,0],
+          blend:i===1?[.3,.5,.2]:i===2?[.65,.2,.15]:undefined,
           impact:{touch:[.1,.7,0,.2],ms:371,velocity:[0,1000,0]},
           forecast:{gain:0,sigma:.1,others:[{ally:false,start:[0,0,0],path,error:[20,30,40]}],
             ballError:[20,30,40],carError:[5,6,7]}};
@@ -3124,14 +3145,19 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(()=>visible("brainContext"),"Missing play memory");
     check(visible("brainWorldUnit")&&byId("brainWorldFlow").querySelectorAll("canvas").length===16&&
+      visible("brainBlendScope")&&byId("brainBlendScope").textContent.includes("451-parameter")&&
+      byId("brainBallMix").textContent==="Ball forecast at 1 s · With controls 30% · Without controls 50% · Physics 20%"&&
       byId("brainContactChance").textContent.includes("90%")&&byId("brainContactExit").textContent.includes("371 ms")&&
       byId("brainResponse").textContent.includes("200 uu"),"Missing live first hit, response or advisory activity");
     const worldCell=byId("brainWorldFlow").querySelector("canvas"),area=worldCell.getBoundingClientRect();
     worldCell.onpointermove({clientX:area.left+1,clientY:area.top+1});
     check(byId("brainWorldRead").textContent.includes("+1.016"),"World activation offset mismatch");
     byId("brainChoices").children[2].click();
-    check(byId("brainResponse").textContent.includes("400 uu")&&byId("brainWorldPick").textContent.includes("2 of 8"),
+    check(byId("brainBallMix").textContent.includes("With controls 65%")&&
+      byId("brainResponse").textContent.includes("400 uu")&&byId("brainWorldPick").textContent.includes("2 of 8"),
       "Preview changed the original model pick or lost rival response");
+    byId("brainChoices").children[0].click();
+    check(!visible("brainBallMix"),"Legacy play inherited another option’s blend");
     check(byId("brainParameterCount").textContent==="4,854,374" &&
       byId("brainContextAttention").textContent.includes("25 s · 100%") &&
       byId("brainContextFlow").querySelectorAll("canvas").length===4 &&

@@ -16,6 +16,7 @@ from league_play_lessons import PlayLessons
 from league_sequences import SequenceLessons
 from league_skill_schedule import SkillSchedule
 from league_world_data import HORIZONS, Samples
+from league_ball_blend import Blender
 
 
 WINDOW = 64
@@ -182,16 +183,39 @@ class World:
                 raise ValueError("Incompatible world model checkpoint")
             _restore(self.models, self.optimizer, saved)
             self.counts.update(saved["counts"])
-        self.replay = Validation(saved["replay"] if saved else ())
-        self.alternatives = Validation(saved["alternatives"] if saved else ())
+        self.blender = Blender(device, saved and saved.get("blender"))
+        # The old windows measured a single model. Archive them once so the
+        # first comparison of the new forecast contains only fresh results.
+        migrating = saved is not None and "blender" not in saved
+        unbounded = saved is not None and not migrating and not saved.get("boundedPaths")
+        self.before_blend = saved.get("beforeBlend") if saved else None
+        self.before_bounds = saved.get("beforeBounds") if saved else None
+        archive = None
+        if migrating or unbounded:
+            archive = {k: saved.get(k) for k in ("replay", "alternatives", "impact")}
+            if unbounded:
+                self.before_bounds = archive
+                archive["situations"] = list(self.blender.tests)
+                self.blender.tests.clear()
+            else:
+                self.before_blend = archive
+        current = saved if archive is None else None
+        self.replay = Validation(current["replay"] if current else ())
+        self.alternatives = Validation(current["alternatives"] if current else ())
         if saved and "previousShadow" in saved and "planner" not in saved:
             raise ValueError("Missing saved advisory model")
         self.planner = Planner(device, saved and saved.get("planner"))
+        if archive is not None:
+            archive["calibration"] = list(self.planner.calibration)
+            self.planner.calibration.clear()
+            if unbounded:
+                archive["responses"] = list(self.planner.responses)
+                self.planner.responses.clear()
         self.review = Review(saved and saved.get("review"))
         self.lessons = PlayLessons(saved and saved.get("lessons"))
         self.sequences = SequenceLessons(saved and saved.get("sequences"))
         self.adaptive = SkillSchedule(saved and saved.get("adaptive"))
-        self.impact = league_impact.Tests(saved and saved.get("impact"))
+        self.impact = league_impact.Tests(current.get("impact") if current else None)
         self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
         # Old comparisons used the hand-written ranking. Keep those results
         # separately, so they cannot affect the learned planner's record.
@@ -224,6 +248,8 @@ class World:
 
     def state(self):
         return dict(version=1, counts=dict(self.counts), models=self.models.state_dict(),
+                    blender=self.blender.state(), beforeBlend=self.before_blend,
+                    boundedPaths=True, beforeBounds=self.before_bounds,
                     optimizer=self.optimizer.state_dict(), replay=list(self.replay.rows),
                     alternatives=list(self.alternatives.rows), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.state(),
@@ -233,6 +259,7 @@ class World:
 
     def report(self):
         return dict(version=1, **self.counts, replay=self.replay.result(),
+                    ballForecast=self.blender.report(),
                     alternatives=self.alternatives.result(), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.report(),
                     review=self.review.state(), impact=self.impact.report(), lessons=self.lessons.counts.copy(),
@@ -244,23 +271,53 @@ class World:
         # the driver. Control labels are applied only during training.
         return student.model(batch.x, batch.past)[1]
 
-    def predict(self, hidden, batch, events=None):
+    def _raw(self, hidden, batch, events):
         outputs = []
         for model, commands in zip(self.models, (batch.actions, torch.zeros_like(batch.actions)), strict=True):
-            trace = {} if events is not None else None
+            trace = {}
             outputs.append(model(batch.x, hidden, commands, trace=trace))
-            if trace is not None:
-                events.append(trace["contact"])
+            events.append(trace["contact"])
         return tuple(outputs)
 
+    def _blend(self, x, hidden, commands, action, base, contact, *, trace=None, train=False,
+               other=None):
+        if other is None and self.planner.forecast_updates:
+            with torch.no_grad():
+                other = self.planner.model.cars(x, hidden, commands)[:2]
+        motion = self.blender.combine(x, action[0], base[0], contact, other, trace=trace, train=train)
+        output = motion, action[1]
+        # Fit to full errors even outside the arena. Evaluation and planning
+        # share the physically bounded path of each predictor.
+        return output if train else self.blender.project(x, output)
+
+    def forecast(self, x, hidden, commands, *, trace=None, other=None):
+        """Same ball estimate for proposals, matched planner fitting and Brain."""
+        trace = {} if trace is None else trace
+        action = self.models[0](x, hidden, commands, trace=trace)
+        base = self.models[1](x, hidden, torch.zeros_like(commands))
+        return self._blend(x, hidden, commands, action, base, trace["contact"], trace=trace, other=other)
+
+    def predict(self, hidden, batch, events=None):
+        if events is None:
+            events = []
+        action, base = self._raw(hidden, batch, events)
+        mixed = self._blend(batch.x, hidden, batch.actions, action, base, events[0])
+        return mixed, self.blender.project(batch.x, base)
+
     @torch.no_grad()
-    def validate(self, student, batch, *, grouped=False, cars=None, impact=None):
+    def validate(self, student, batch, *, grouped=False, cars=None, impact=None, rebound=None):
         if len(batch.x):
             hidden = self.embedding(student, batch)
             events = []
-            output = self.predict(hidden, batch, events)
+            action, base = self._raw(hidden, batch, events)
+            mixed = self._blend(batch.x, hidden, batch.actions, action, base, events[0])
+            base = self.blender.project(batch.x, base)
+            output = mixed, base
             if impact is not None and not grouped:
                 self.impact.observe(batch, impact, output, events)
+                if rebound is not None:
+                    action = self.blender.project(batch.x, action)
+                    self.blender.observe(batch, impact, rebound, mixed[0], action[0], base[0])
             (self.alternatives if grouped else self.replay).observe(output, batch, grouped)
             if self.planner.forecast_updates:
                 self.planner.validate(batch, hidden, output[0], cars)
@@ -280,7 +337,7 @@ class World:
 
     @torch.enable_grad()
     def learn(self, student, batch, *, simulation=False, grouped=False, cars=None, forecast_only=False,
-              impact=None):
+              impact=None, rebound=None):
         if not len(batch.x):
             return
         if grouped and (not simulation or len(batch.x) % COPIES):
@@ -293,18 +350,24 @@ class World:
             hidden = self.embedding(student, batch)
         self.optimizer.zero_grad(set_to_none=True)
         events = []
-        outputs = self.predict(hidden, batch, events)
+        outputs = self._raw(hidden, batch, events)
+        # Fit the mixture to the experts' pre-update errors. Never allow
+        # the action path to train the independent no-command comparison.
+        action = tuple(v.detach() for v in outputs[0])
+        mixed = self._blend(batch.x, hidden, batch.actions, action, outputs[1], events[0], train=True)
+        self.blender.learn(mixed[0], batch.motion, grouped)
+        with torch.no_grad():
+            mixed = self.blender.project(batch.x, mixed)
         losses = [objective(out, batch, grouped=grouped) for out in outputs]
         if impact is not None:
             losses.extend(league_impact.loss(event, out[0], batch.motion, impact, grouped)
                           for event, out in zip(events, outputs, strict=True))
         sum(losses).backward()
-        # Each network has its own clipping budget. The baseline cannot
-        # influence the learning signal or the controller.
+        # Clip each separately so neither expert changes the other's updates.
         for model in self.models:
             nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
         self.optimizer.step()
-        self.planner.learn(batch, hidden, outputs[0], cars, imitate=not forecast_only,
+        self.planner.learn(batch, hidden, mixed, cars, imitate=not forecast_only,
                            grouped=grouped, paired=forecast_only)
         self.counts["updates"] += 1
         self.counts["simulationSamples" if simulation else "replaySamples"] += count
@@ -332,6 +395,10 @@ class World:
         hidden = self.embedding(student, batch)
         model = self.models[0]
         frozen = {k: v.detach() for k, v in model.named_parameters()}
-        output = torch.func.functional_call(model, frozen, (batch.x, hidden, batch.actions))
+        trace = {}
+        action = torch.func.functional_call(model, frozen, (batch.x, hidden, batch.actions), {"trace": trace})
+        with torch.no_grad():
+            base = self.models[1](batch.x, hidden, torch.zeros_like(batch.actions))
+        output = self._blend(batch.x, hidden, batch.actions, action, base, trace["contact"])
         weight = .1*min(1., (updates-WARMUP)/(FULL-WARMUP))
         return weight*objective(output, batch, grouped=grouped)

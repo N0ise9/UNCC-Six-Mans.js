@@ -71,9 +71,9 @@ class Advisor(nn.Module):
         gaps = torch.cat((near[:, :5]*valid[..., None], near[:, 5:]), 1)
         return torch.cat((relative.flatten(1), gaps.flatten(1)), 1)
 
-    def features(self, x, hidden, driver, commands, predicted):
+    def features(self, x, hidden, driver, commands, predicted, *, other=None):
         errors, effect = self.estimates(x, hidden, commands, predicted)
-        delta, other_error, _ = self.cars(x, hidden, commands)
+        delta, other_error = self.cars(x, hidden, commands)[:2] if other is None else other
         valid = (x[:, self.present] > .5) & (x[:, self.demo] < .5)
         others = torch.cat((delta.flatten(2)/2300., other_error/2300., valid[..., None]), -1)
         inputs = torch.cat((x[:, :32], driver, effect, (errors/self.scales).flatten(1),
@@ -81,8 +81,8 @@ class Advisor(nn.Module):
                             self.geometry(x, predicted[0], delta, valid)), 1)
         return inputs, errors, delta, other_error
 
-    def forecast(self, x, hidden, driver, commands, predicted):
-        inputs, *paths = self.features(x, hidden, driver, commands, predicted)
+    def forecast(self, x, hidden, driver, commands, predicted, *, other=None):
+        inputs, *paths = self.features(x, hidden, driver, commands, predicted, other=other)
         value = self.quality(inputs)
         gain = GAIN_SCALE*value[:, 0]
         sigma = GAIN_SCALE*(.5*value[:, 1].clamp(-10., 10.)).exp()
@@ -231,7 +231,8 @@ class Planner:
         residual = (errors-actual.nan_to_num())/self.model.scales
         loss = residual.square().masked_fill(~valid, 0.).sum()/valid.sum().clamp_min(1)
         if labels is not None:
-            cars = self.model.cars(batch.x, hidden, batch.actions)
+            # Keep a learning signal for raw predictions beyond a wall.
+            cars = self.model.cars(batch.x, hidden, batch.actions, training_target=True)
             loss = loss+players.objective(cars, labels)
             if grouped:
                 # In the matched planner simulations, only the 200 ms prefix

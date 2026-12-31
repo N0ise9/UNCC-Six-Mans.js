@@ -17,6 +17,7 @@ from match_policy import BASE_WIDTH
 
 FILE = "brain-shadow.npz"
 VERSION = 1
+_BLENDED_VERSION = 3
 _MAX_BYTES = 24*1024*1024
 _SECONDS = np.array([.4, 1., 2.], np.float32).reshape(1, 3, 1)
 _SHAPES = {
@@ -35,6 +36,7 @@ _IMPACT = {
     "impact.path.0.weight": (64, 200), "impact.path.0.bias": (64,),
     "impact.path.2.weight": (6, 64), "impact.path.2.bias": (6,),
 }
+_BLENDER = {"0.weight": (16, 24), "0.bias": (16,), "2.weight": (3, 16), "2.bias": (3,)}
 
 
 def _validate(weights):
@@ -57,6 +59,16 @@ def _validate_planner(weights):
             value.dtype != np.float32 or value.shape != shapes[key] or not np.isfinite(value).all()
             for key, value in weights.items()):
         raise ValueError("Invalid planner weights")
+
+
+def _validate_blend(dynamics, baseline, blender):
+    _validate(baseline)
+    if not set(_IMPACT) <= dynamics.keys() or baseline.keys() != dynamics.keys():
+        raise ValueError("Blended projection requires two impact models")
+    if blender.keys() != _BLENDER.keys() or any(
+            value.dtype != np.float32 or value.shape != _BLENDER[key] or not np.isfinite(value).all()
+            for key, value in blender.items()):
+        raise ValueError("Invalid ball blender weights")
 
 
 def publish(home, student, world):
@@ -84,6 +96,14 @@ def publish(home, student, world):
             _validate_planner(weights)
             arrays.update({"planner."+k: v for k, v in weights.items()})
             header = np.asarray([2, packet["version"], updates, planner.updates, planner.groups], np.int64)
+        blender = getattr(world, "blender", None)
+        if blender is not None:
+            baseline = {k: v.detach().cpu().numpy() for k, v in world.models[1].state_dict().items()}
+            weights = {k: v.detach().cpu().numpy() for k, v in blender.model.state_dict().items()}
+            _validate_blend(dynamics, baseline, weights)
+            arrays.update({"baseline."+k: v for k, v in baseline.items()})
+            arrays.update({"blender."+k: v for k, v in weights.items()})
+            header[0] = _BLENDED_VERSION
         path.parent.mkdir(parents=True, exist_ok=True)
         handle = NamedTemporaryFile(dir=path.parent, delete=False)
         temporary = Path(handle.name)
@@ -131,21 +151,33 @@ def _load(path):
                     raise ValueError("Invalid observer array extent")
         header = archive["header"]
         if (header.dtype != np.int64 or header.shape not in ((3,), (5,))
-                or header[0] != (2 if len(header) == 5 else VERSION) or (header[3:] < 0).any()
+                or header[0] not in (2 if len(header) == 5 else VERSION, _BLENDED_VERSION)
+                or (header[3:] < 0).any()
                 or header[1] != 3 or header[2] <= 0):
             raise ValueError("Incompatible observer version")
         policy = {k[7:]: archive[k] for k in archive.files if k.startswith("policy.")}
         world = {k[6:]: archive[k] for k in archive.files if k.startswith("world.")}
         planner = {k[8:]: archive[k] for k in archive.files if k.startswith("planner.")}
+        baseline = {k[9:]: archive[k] for k in archive.files if k.startswith("baseline.")}
+        blender = {k[8:]: archive[k] for k in archive.files if k.startswith("blender.")}
         if len(header) == 5:
             _validate_planner(planner)
-        if bool(planner) != (len(header) == 5) or len(policy)+len(world)+len(planner)+1 != len(files):
+        _validate(world)
+        if header[0] == _BLENDED_VERSION:
+            _validate_blend(world, baseline, blender)
+        elif baseline or blender:
+            raise ValueError("Unexpected legacy blend weights")
+        fields = len(policy)+len(world)+len(planner)+len(baseline)+len(blender)+1
+        if bool(planner) != (len(header) == 5) or fields != len(files):
             raise ValueError("Unexpected observer field")
-    _validate(world)
-    for value in (*world.values(), *planner.values()):
+    for value in (*world.values(), *planner.values(), *baseline.values(), *blender.values()):
         value.flags.writeable = False
-    pair = int(header[2]), Policy(dict(name=Policy.name, version=int(header[1]), weights=policy)), world
-    return (*pair, planner, advisor.counts(*map(int, header[3:]))) if planner else pair
+    encoder = Policy(dict(name=Policy.name, version=int(header[1]), weights=policy))
+    counts = advisor.counts(*map(int, header[3:])) if planner else None
+    pair = int(header[2]), encoder, world
+    if blender:
+        return (*pair, planner or None, counts, baseline, blender)
+    return (*pair, planner, counts) if planner else pair
 
 
 def _sigmoid(x):
@@ -202,6 +234,23 @@ def _predict(weights, x, hidden, commands, *, trace=None):
     return y[None, ..., :13], y[None, ..., 13:]
 
 
+def _forecast(world, baseline, blender, x, hidden, commands, *, trace=None, other=None):
+    """Mirror World.forecast while keeping the action model's activity for Brain."""
+    if blender is None:
+        return _predict(world, x, hidden, commands, trace=trace)
+    from league_ball_flight import combine_numpy
+    if trace is None:
+        trace = {}
+    motion, logits = _predict(world, x, hidden, commands, trace=trace)
+    # Every proposal shares the same initial state and zero-input forecast.
+    base, _ = _predict(baseline, x, hidden, np.zeros_like(commands[:, :1]))
+    blended = combine_numpy(blender, x, motion[0], np.broadcast_to(base[0], motion[0].shape),
+                            trace["contact"], trace=trace, other=other).astype(np.float32, copy=False)
+    if blended.shape != motion[0].shape or not np.isfinite(blended).all():
+        raise ValueError("Invalid blended forecast")
+    return blended[None], logits
+
+
 class Observer:
     """Owned by one writer. Never fall back to an older pair after a replacement."""
 
@@ -232,24 +281,27 @@ class Observer:
             return None
         from league_shadow import frames
         updates, policy, world, *extra = self.pair
+        planner, counts = extra[:2] if extra else (None, None)
+        baseline, blender = extra[2:] if len(extra) == 4 else (None, None)
         # The watched champion may be many updates behind the learner. Its
         # hidden units are not interchangeable with the world's input space.
         hidden = policy.trace(x, history)[1]
         action = np.array([values(command)], np.float32)
-        trace = {} if extra and "impact.event.0.weight" in world else None
+        trace = {} if planner and "impact.event.0.weight" in world else None
         def predict(c):
-            outputs = _predict(world, x, hidden, c, trace=trace)
-            if not extra:
-                return outputs
+            if not planner:
+                return _forecast(world, baseline, blender, x, hidden, c)
             n = c.shape[1]
-            values = advisor.forecast(extra[0], np.repeat(x[None], n, axis=0),
-                                      np.repeat(hidden[None], n, axis=0),
-                                      np.repeat(action, n, axis=0), c[0], outputs[0][0], outputs[1][0], trace=trace)
+            sx, sh = np.repeat(x[None], n, axis=0), np.repeat(hidden[None], n, axis=0)
+            other = advisor.other_cars(planner, sx, sh, c[0], trace=trace)
+            outputs = _forecast(world, baseline, blender, x, hidden, c, trace=trace, other=other)
+            values = advisor.forecast(planner, sx, sh, np.repeat(action, n, axis=0), c[0],
+                                      outputs[0][0], outputs[1][0], trace=trace, other=other)
             return (*outputs, *(v[None] for v in values))
 
-        if extra:
-            predict.commands = advisor.generate(extra[0], x[None], hidden[None], trace=trace)
-            predict.counts = extra[1]
+        if planner:
+            predict.commands = advisor.generate(planner, x[None], hidden[None], trace=trace)
+            predict.counts = counts
             predict.trace = trace
         row, = frames(x[None], action, side, updates, predict)
         return row

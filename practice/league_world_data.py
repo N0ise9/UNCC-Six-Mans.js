@@ -94,6 +94,38 @@ def _other_cars(x, seat, seen, future, valid):
     return delta.masked_fill(~(unique[..., None] & valid[:, None])[..., None], torch.nan)
 
 
+def _replay_events(rows, cars):
+    """Separate likely car impulses, confirmed surface reversals and unknowns.
+
+    A large change in speed alone cannot identify a bounce. Require the ball
+    to turn back from a nearby arena surface, with no car near either frame.
+    Unexplained impulses stay ambiguous rather than counting as free flight.
+    """
+    gap = (cars[..., :3]-rows[:, None, 7:10]).norm(dim=-1)
+    hits, possible = impacts(rows, gap)
+    dt = rows[:, 0]-rows[:, 0].roll(1)
+    velocity = rows[:, 10:13]
+    previous = velocity.roll(1, 0)
+    change = velocity-previous
+    change[:, 2] += 650.*dt
+    impulse = (change.norm(dim=-1) > 200.) & (dt > 0.) & (dt <= .055)
+    pos = rows[:, 7:10]
+    # For each axis, the nearer of the two samples may already be some
+    # distance from the surface. Bound this by half the interval's travel.
+    slack = 30.+.5*dt[:, None]*torch.maximum(previous.abs(), velocity.abs())
+    walls = pos.new_tensor((4003., 5027., 1955.))
+    near = torch.maximum(pos.abs(), pos.roll(1, 0).abs()) >= walls-slack
+    # No flat end wall inside the goal opening.
+    near[:, 1] &= (pos[:, 0].abs() > 800.) | (pos[:, 2] > 550.)
+    normal = pos.sign()
+    reverse = (previous*normal > 100.) & (velocity*normal < -40.)
+    floor = ((torch.minimum(pos[:, 2], pos[:, 2].roll(1)) <= 93.+slack[:, 2])
+             & (previous[:, 2] < -100.) & (velocity[:, 2] > 40.))
+    clear = gap.amin(1) >= 325.
+    bounce = impulse & clear & clear.roll(1) & (floor | (near & reverse).any(1))
+    return hits, possible | (impulse & ~bounce), impulse, bounce
+
+
 @torch.no_grad()
 def replay(batch, frames, start, *, limit=512, capture=None):
     """Sample only inside this batch. Native controls have already been aligned."""
@@ -107,6 +139,7 @@ def replay(batch, frames, start, *, limit=512, capture=None):
         if capture is not None:
             capture["cars"] = x.new_empty(0, 5, len(HORIZONS), 3)
             capture["impact"] = x.new_empty(0, len(HORIZONS), 5)
+            capture["rebound"] = x.new_empty(0, len(HORIZONS), dtype=torch.bool)
         return Samples(x[:0], batch.history[:0], x.new_empty(0, 6, 8), x.new_empty(0, 3, 13),
                        x.new_empty(0, 3, dtype=torch.long))
     rows = torch.as_tensor(frames[offset:offset+n], dtype=x.dtype, device=x.device)
@@ -126,38 +159,47 @@ def replay(batch, frames, start, *, limit=512, capture=None):
     after = torch.searchsorted(clock, wanted).clamp_max(n-1)
     before = (after-1).clamp_min(0)
     later = clock[after]-wanted
-    chosen = torch.where(wanted-clock[before] < later, before, after)
-    # A partly recorded horizon must never masquerade as a completed one.
-    valid = (later[:, 6:] >= 0) & (later[:, 6:] <= 551)
+    slots = torch.where(wanted-clock[before] < later, before, after)[:, :6]
+    cars = rows[:, 16:].reshape(n, count, 21)
+    hits, possible, impulse, bounce = _replay_events(rows, cars)
+    # Target one exact deadline for motion and contact. If the native
+    # interval straddles an impulse its ordering is unknown. Mask only
+    # this horizon, retaining exact endpoint hits and all later evidence.
+    end, late = after[:, 6:], later[:, 6:]
+    valid = (late >= 0) & (late <= 551) & ~((late > 0) & impulse[end])
     selected = valid.any(1).nonzero().flatten()
     tick, seat, valid = tick[selected], seat[selected], valid[selected]
-    now, chosen = now[selected], chosen[selected]
-    slots, end = chosen[:, :6], chosen[:, 6:]
+    now, slots = now[selected], slots[selected]
+    end, late = end[selected], late[selected]
+    last = end-(late > 0).long()
+    fraction = (1.-late/(clock[end]-clock[last]).clamp_min(1)).clamp(0., 1.)[..., None]
     idx = tick*count+seat
     actions = batch.actions[slots*count+seat[:, None]]
     actions = _commands(actions).masked_fill((clock[slots] >= now[:, None]+2000)[..., None], torch.nan)
 
-    cars = rows[:, 16:].reshape(n, count, 21)
+    future = torch.lerp(cars[last, :, :14], cars[end, :, :14], fraction[..., None])
     if capture is not None:
         seen = x[:, BASE_WIDTH+19:BASE_WIDTH+22].reshape(n, count, 3)[tick]*5200.
-        capture["cars"] = _other_cars(x[idx], seat, seen, cars[end, :, :3], valid)
+        capture["cars"] = _other_cars(x[idx], seat, seen, future[..., :3], valid)
     actor = cars[tick, seat]
-    car_delta = cars[end, seat[:, None]]-actor[:, None]
-    ball_delta = rows[end, 7:13]-rows[tick, None, 7:13]
+    car_delta = future[torch.arange(len(idx), device=x.device), :, seat]-actor[:, None, :14]
+    ball_delta = torch.lerp(rows[last, 7:13], rows[end, 7:13], fraction)-rows[tick, None, 7:13]
     sign = 1.-2.*(seat >= count//2).float()
     side = torch.stack((sign, sign, torch.ones_like(sign)), -1).repeat(1, 2)[:, None]
     motion = torch.cat((car_delta[..., :6]*side/2300., car_delta[..., 13:14]/100.,
                         ball_delta*side/6000.), -1).masked_fill(~valid[..., None], torch.nan)
 
-    # A replay has no exact collision event. Demand a corroborating impulse
-    # and a unique nearby car. Never turn an unclear contest into a negative.
-    hits, possible = impacts(rows, (cars[..., :3]-rows[:, None, 7:10]).norm(dim=-1))
     first = torch.searchsorted(clock, now+2000, right=True)
-    last = after[selected, 6:]-(later[selected, 6:] > 0).long()
     touch = _touch(hits[:, None], possible[:, None], torch.zeros_like(seat), seat, first, last, valid)
+    # A hit across the prefix boundary is real but may belong to either
+    # side of it. Keep the full impact label and mask the post-prefix one.
+    uncertain = (clock[first-1] < now+2000) & possible[first.clamp_max(n-1)]
+    touch.masked_fill_(uncertain[:, None], -1)
     if capture is not None:
-        _touch(hits[:, None], possible[:, None], torch.zeros_like(seat), seat, tick+1,
-               torch.minimum(last, end), valid, impact=(capture, clock.float()/10000., rows[:, None, 10:13]))
+        who = _touch(hits[:, None], possible[:, None], torch.zeros_like(seat), seat, tick+1,
+                     last, valid, impact=(capture, clock.float()/10000., rows[:, None, 10:13]))
+        rebounds = bounce.long().cumsum(0)
+        capture["rebound"] = (who == 0) & (rebounds[last] > rebounds[tick, None])
     return Samples(x[idx], batch.history[idx], actions, motion, touch)
 
 

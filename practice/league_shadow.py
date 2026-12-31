@@ -234,6 +234,14 @@ def _activity(rows, trace, choice, sign):
         for j, play in enumerate(row["options"]):
             play["impact"] = dict(touch=p[i, j].astype(float).round(5).tolist(),
                                   ms=round(float(hit[i, j, 4])*1000), velocity=velocity[i][j])
+    if "blend" in trace:
+        weights = trace["blend"][:, 1]
+        if not isinstance(weights, np.ndarray):
+            weights = weights.detach().cpu().numpy()
+        weights = weights.reshape(len(rows), PLAYS, 3)
+        for row, values in zip(rows, weights.astype(float).round(5).tolist(), strict=True):
+            for option, blend in zip(row["options"], values, strict=True):
+                option["blend"] = blend
 
 
 def predictor(world, x, hidden, *, capture=False):
@@ -251,7 +259,6 @@ def predictor(world, x, hidden, *, capture=False):
     def predict(seq):
         commands = torch.as_tensor(seq, device=x.device).flatten(0, 1)
         sx, sh = x.repeat_interleave(PLAYS, 0), hidden.repeat_interleave(PLAYS, 0)
-        outputs = world.models[0](sx, sh, commands, trace=trace)
         if hasattr(predict, "commands"):
             driver = commands[::PLAYS, 0].repeat_interleave(PLAYS, 0)
             model = world.planner.model
@@ -262,10 +269,14 @@ def predictor(world, x, hidden, *, capture=False):
                         layer = model.get_submodule(key)
                         handles.append((layer[1] if key in ("errors", "quality") else layer)
                                        .register_forward_hook(observe(key)))
-                outputs += model.forecast(sx, sh, driver, commands, outputs)
+                other = model.cars(sx, sh, commands)[:2]
+                outputs = world.forecast(sx, sh, commands, trace=trace, other=other)
+                outputs += model.forecast(sx, sh, driver, commands, outputs, other=other)
             finally:
                 for handle in handles:
                     handle.remove()
+        else:
+            outputs = world.forecast(sx, sh, commands, trace=trace)
         return tuple(y.unflatten(0, (len(x), PLAYS)).cpu().numpy() for y in outputs)
     if world.planner.forecast_updates:
         with torch.no_grad():

@@ -579,6 +579,25 @@ function forecastRows(rows) {
   return ordered.every(record) ? ordered : [];
 }
 
+function ballForecast(row) {
+  if (row?.version !== 1 || !count(row.updates) || !count(row.batches) || row.batches > 64 ||
+      !Array.isArray(row.horizons)) return;
+  const horizons = [];
+  for (const h of forecastRows(row.horizons)) {
+    const result = { ms:h.ms };
+    for (const key of ["flight","rebound","self","ally","rival","unknown"]) {
+      const metric = h[key];
+      if (!record(metric) || !count(metric.samples) || (!row.batches && metric.samples)) return;
+      const { samples, ball, action, base } = metric;
+      if (![ball,action,base].every(n => n === null || (samples && points(n)))) return;
+      result[key] = { samples, ball, action, base };
+    }
+    horizons.push(result);
+  }
+  if (!horizons.length && (row.batches || row.horizons.length)) return;
+  return { version:1, updates:row.updates, batches:row.batches, horizons };
+}
+
 function calibrationScores(rows) {
   const scores = [];
   for (const h of forecastRows(rows)) {
@@ -672,6 +691,8 @@ function worldModel(row) {
   if (row?.version !== 1 || !keys.every(k => count(row[k])) || row.transfers > row.updates) return;
   const result = { version:1, ...Object.fromEntries(keys.map(k => [k,row[k]])),
     replay:worldValidation(row.replay,false), alternatives:worldValidation(row.alternatives,true) };
+  const ball = ballForecast(row.ballForecast);
+  if (ball) result.ballForecast = ball;
   if (record(row.impact))
     result.impact = { replay:contactScores(row.impact.replay), matched:contactScores(row.impact.matched) };
   const lessons = ["attack","defense","generated","updates","uses"];

@@ -311,7 +311,7 @@ class LeaguePractice:
         keep = capture["keep"]
         data, labels = self._matched(capture["rows"], keep, info, branches.COPIES)
         measured = world.lessons.collect(probe, capture, pairs)
-        world.planner.fit_pairs(world.models[0], measured)
+        world.planner.fit_pairs(world.forecast, measured)
         world.learn(student, data, simulation=True, grouped=True, forecast_only=True, **labels)
         kinds = info.kinds if getattr(probe, "warmup", None) is not None else info.review_kinds
         world.review.train(k for k, ok in zip(kinds, keep.tolist(), strict=True) if ok)

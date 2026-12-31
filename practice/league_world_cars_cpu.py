@@ -2,6 +2,7 @@
 import numpy as np
 
 from league_design_cpu import DEMO, ENTITIES, PRESENT, ROLES
+from league_ball_flight import car_displacement
 from league_large_cpu import WIDTH
 from match_policy import BASE_WIDTH
 
@@ -46,6 +47,6 @@ def predict(weights, x, hidden, commands, *, trace=None):
     # Midpoints receive one 30 Hz slot's worth of stale external poses.
     elapsed = SECONDS[None]+x[:, 193:194]/30.
     base = car[..., None, 26:29]*(2300.*elapsed[:, None, :, None])
-    delta = base+outputs[..., :3]*SCALE[:, None]
+    delta = car_displacement(pos*5200., base+outputs[..., :3]*SCALE[:, None], np)
     error = np.logaddexp(0., outputs[..., 3])*SCALE
     return delta, error, base

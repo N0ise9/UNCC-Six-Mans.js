@@ -12,6 +12,7 @@ from math import pi
 
 import torch
 
+from ball_flight import flight
 from gpu_plans import plans, routes
 from match_freedom import INPUTS
 from match_plans import PLAN_WIDTH
@@ -84,76 +85,8 @@ def spawn_role(cars):
     return (closer & (d[:, None] == d[..., None]) & (cars[:, None, :, 18] == 0)).sum(-1)
 
 
-def _floor_loss(ball, t, decay):
-    """Horizontal displacement and speed lost while a grounded ball slips."""
-    # The contact point slides at v + omega cross (0, 0, -radius).
-    # A solid sphere's spin removes another 5/2 of the sliding speed per
-    # unit of translational friction, until it reaches the 6 rad/s limit.
-    radius, friction = 91.25, .35*650.
-    vx, vy = ball[:, 3:4], ball[:, 4:5]
-    sx, sy = vx-radius*ball[:, 7:8], vy+radius*ball[:, 6:7]
-    slip = torch.sqrt(sx*sx+sy*sy).clamp_min(1e-5)
-    speed = torch.sqrt(vx*vx+vy*vy).clamp_min(1e-5)
-    rolling = ((ball[:, 2:3]-93.15).abs() <= 1.5) & (ball[:, 5:6].abs() <= 15.)
-    # Estimate when slip stops, including air drag. Above the roll speed
-    # cap, friction continues along the direction of travel.
-    ux, uy = sx/slip, sy/slip
-    settle = slip/(3.5*friction+.03*(ux*vx+uy*vy))
-    capped = (speed-6*radius)/(friction+.015*(speed+6*radius))
-    elapsed = torch.minimum(t, settle)*rolling
-    end = torch.maximum(elapsed, torch.minimum(t, capped)*rolling)
-
-    def loss(duration):
-        # Integrate friction with air drag analytically at all sample times.
-        # The same air drag keeps acting once sliding has stopped.
-        dv = (friction/.03)*torch.expm1(.03*duration)*decay
-        return (friction*duration-dv)/.03, dv
-
-    dist, slow = loss(elapsed)
-    total, full = loss(end)
-    extra_dist, extra_slow = (total-dist)/speed, (full-slow)/speed
-    return (ux*dist+vx*extra_dist, uy*dist+vy*extra_dist,
-            ux*slow+vx*extra_slow, uy*slow+vy*extra_slow)
-
-
 def _flight(ball, t):
-    """Project one shared path per field with drag and damped rebounds."""
-    x, y, z, vx, vy, vz = ball[:, None, :6].unbind(-1)
-    travel = -torch.expm1(-.03*t)/.03
-    decay = 1. - .03*travel
-    x, y = x + vx*travel, y + vy*travel
-    vx, vy = vx*decay, vy*decay
-    if ball.shape[1] >= 9:
-        dx, dy, dvx, dvy = _floor_loss(ball, t, decay)
-        x, y, vx, vy = x-dx, y-dy, vx-dvx, vy-dvy
-    # Solve impacts per field rather than reflecting below the floor on
-    # high-power ceiling shots. Project every requested sample in parallel.
-    height, speed, start = z.clamp(93, 1955), vz, 0.
-    for _ in range(5):
-        elapsed = t - start
-        z = torch.where(elapsed >= 0, height+(speed-325*elapsed)*elapsed, z)
-        vz = torch.where(elapsed >= 0, speed-650*elapsed, vz)
-        energy = speed.square()+1300*(height-1955)
-        ceiling = (speed > 0) & (energy > 0)
-        hit = torch.where(ceiling, energy.relu().sqrt(), -(energy+1300*(1955-93)).relu().sqrt())
-        start = start + (speed-hit)/650
-        height = torch.where(ceiling, 1955., 93.)
-        speed = torch.where(hit.abs() > 110, -.6*hit, 0.)
-    vz = torch.where((z < 93) | (z > 1955), 0., vz)
-    z = z.clamp(93., 1955.)
-    for _ in range(2):
-        xwall = (x.abs()-4003).relu()
-        x, vx = x - 1.6*x.sign()*xwall, torch.where(xwall > 0, -.6*vx, vx)
-    # Decide once at the crossing whether this is a goal or a rebound.
-    # A later sample crossing the mouth outside the arena cannot score.
-    first = (y.abs() >= 5027).int().argmax(-1, keepdim=True)
-    rebound = (x.abs() > 800) | (z > 550)
-    ywall = (y.abs()-5027).relu() * rebound.gather(-1, first)
-    y, vy = y - 1.6*y.sign()*ywall, torch.where(ywall > 0, -.6*vy, vy)
-    # Keep the crossing sample. Never show a trajectory returning from a goal.
-    scored = (y.abs() >= 5213).int()
-    valid = scored.cumsum(-1) == scored
-    return torch.stack((x, y, z, vx, vy, vz), -1), valid, scored.bool() & valid
+    return flight(ball, t, torch)
 
 
 def _facing(forward, norm):
