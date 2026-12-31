@@ -567,6 +567,68 @@ async function verify(firstVisit, skills) {
     await publish({championHistory:undefined},()=>!visible("leagueChampionHistory")&&!rows.length,
       "An older snapshot kept another learner's history");
   }
+  async function teamworkChecks(s) {
+    const panel = byId("leagueTeamwork"), skills = byId("leagueTeamSkills");
+    const details = byId("leagueTeamDetails"), tables = byId("leagueTeamChecks");
+    check(!visible("leagueTeamwork"),"Legacy network had teamwork results");
+    const run = (hit,n) => ({fields:64,counts:{rotation:[hit,n],cover:[0,13],spacing:[10,10],passing:[0,0],
+      receiving:[1,3],transition:[10,20],discipline:[12,18],aerial:[2,20]}});
+    const report = s.teamwork={version:1,practice:{batches:3,fields:192,optimized:10746,byMode:{2:64,3:128},
+      byPartner:{aggressive:64,passive:0,erratic:0,nexto:0,champion:128},aerials:{launches:124,high:87,frames:2480},
+      passes:{passes:23,frames:484}},history:[]};
+    async function publish(ready,reason) {
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(ready,reason);
+    }
+    await publish(()=>visible("leagueTeamwork"),"Missing team practice before first check");
+    check(!skills.childElementCount && !details.open && panel.innerText.includes("192 practice starts") &&
+      !visible("leagueTeamFilter"),"Empty team report claimed results");
+    const prior={aggressive:run(2,10),passive:run(3,10),erratic:run(3,10),nexto:run(2,10)};
+    const two={aggressive:run(7,10),passive:run(0,20),erratic:run(5,10),nexto:run(8,10)};
+    const three={aggressive:run(8,10),passive:run(10,10),erratic:run(10,10),nexto:run(2,10)};
+    const scripts={aggressive:run(1,10),passive:run(5,10),erratic:run(4,10)};
+    report.history=[{update:420,modes:{2:prior,3:prior}},{update:520,modes:{2:scripts,3:scripts}},
+      {update:620,modes:{2:two,3:three}}];
+    await publish(()=>skills.childElementCount===8,"Missing completed team check");
+    check(!details.open && panel.innerText.includes("No effect on promotion") &&
+      skills.children[0].textContent.includes("2v240%3v375%") && skills.children[1].textContent.includes("2v20%") &&
+      skills.children[3].textContent.includes("2v2—") && skills.children[7].textContent.includes("High aerials"),
+      "Incorrect eligible totals, team sizes, high aerials or missing opportunity");
+    details.querySelector("summary").click();
+    check(tables.innerText.includes("G420") && !tables.innerText.includes("G520") && tables.innerText.includes("+15 pp") &&
+      tables.innerText.includes("20 / 50") && panel.innerText.includes("Norm champions · 128") &&
+      panel.innerText.includes("2,480 decisions") && panel.innerText.includes("87 at 700+") &&
+      panel.innerText.includes("23 completed passes") && panel.innerText.includes("484 passer and receiver decisions"),
+      "Team comparison included different partners or mixed practice into results");
+    change("leagueTeamPartner","aggressive");
+    check(tables.innerText.includes("G520") && tables.innerText.includes("+60 pp") && visible("leagueTeamCaution") &&
+      skills.children[4].textContent.includes("33.3%*"),"Partner comparison ignored filter or overstated small samples");
+    const partner=byId("leagueTeamPartner");
+    partner.focus({preventScroll:true});
+    report.issue=true;
+    await publish(()=>visible("leagueTeamIssue"),"Missed teamwork error");
+    check(partner.value==="aggressive" && document.activeElement===partner && details.open && tables.innerText.includes("+60 pp"),
+      "Teamwork refresh reset details, filter, last good results or focus");
+    if(window.parent!==window) {
+      for(const width of [2560,1440,1139,700,420,360]) {
+        window.parent.postMessage({width},"*");
+        await until(()=>innerWidth===width,"Unable to resize teamwork");
+        layout();
+        check([panel,skills,tables,...skills.children,...tables.querySelectorAll("table")]
+          .every(el=>el.scrollWidth<=el.clientWidth+1),"Clipped teamwork results at "+width);
+      }
+    }
+    change("leagueTeamPartner","nexto");
+    report.history.push({update:720,modes:{2:scripts,3:scripts}});
+    report.issue=false;
+    await publish(()=>panel.innerText.includes("G720"),"No team check without Nexto");
+    check(!visible("leagueTeamIssue") && partner.value==="all" && partner.lastElementChild.disabled &&
+      !/NaN|undefined|Infinity|null/.test(panel.textContent),"Team check kept a missing partner");
+    details.querySelector("summary").click();
+    delete s.teamwork;
+    await publish(()=>!visible("leagueTeamwork"),"Stale teamwork report");
+  }
   async function learningInsights() {
     const ids = ["leagueTiming","leagueAnticipation","leagueAerial","leagueLearningOverview"];
     const breakout = byId("leagueBreakout");
@@ -2612,6 +2674,7 @@ async function verify(firstVisit, skills) {
       check(contest.innerText.includes("2 wins") && !contest.innerText.includes("15 / 72 games"),
         "Finished champion check lost the last result or kept the active progress bar");
       await independentBenchmark(architecture);
+      await teamworkChecks(architecture);
       await learningProgress(architecture);
       delete window.competitiveLesson.architecture;
     }

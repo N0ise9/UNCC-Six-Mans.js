@@ -466,7 +466,7 @@ class Practice:
 
     @torch.no_grad()
     def play(self, students, size, initial, seed, ticks, trace=None, *, prior=None, sources=None, previous=None,
-             review=None, scores=None, credits=None, trajectory=None):
+             review=None, scores=None, credits=None, trajectory=None, lineup=None, evaluation=False):
         caller = torch.cuda.current_stream()
         if self.stream is None:
             self.stream = torch.cuda.Stream(device=caller.device)
@@ -474,13 +474,13 @@ class Practice:
         with torch.cuda.stream(self.stream):
             try:
                 return self._play(students, size, initial, seed, ticks, trace, prior, sources, previous,
-                                  review, scores, credits, trajectory)
+                                  review, scores, credits, trajectory, lineup, evaluation)
             finally:
                 # All model updates and the reader run on the caller's stream.
                 self.stream.synchronize()
 
     def _play(self, students, size, initial, seed, ticks, trace, prior=None, sources=None, previous=None,
-              review=None, scores=None, credits=None, trajectory=None):
+              review=None, scores=None, credits=None, trajectory=None, lineup=None, evaluation=False):
         state, clock = initial
         seats = len(state)*size*2
         groups = {name: slice(i*seats, (i+1)*seats) for i, name in enumerate(students)}
@@ -495,19 +495,31 @@ class Practice:
             raise ValueError("Wrong replay sampling map for simulation seats")
         if review is not None and (sources is not None or len(groups) != 1):
             raise ValueError("Deterministic review requires one driver and no sampling map")
+        if evaluation and lineup is None:
+            raise ValueError("Missing evaluation lineup")
+        if lineup is not None and (sources is not None or review is not None or len(groups) != 1):
+            raise ValueError("Mixed teams require a single focal policy without review overrides")
+        held_out = review is not None or evaluation
         # Reuse the previous four-way probe's fields for smaller reviews,
         # even if the free-memory threshold changed since the probe.
-        batch = self.pool.get(size) if review is not None else None
+        batch = self.pool.get(size) if held_out else None
         if batch is None or batch.f.n < n:
             batch = self._batch(size, n, len(groups), seed)
         batch.load(state.repeat(len(groups), 1), clock.repeat(len(groups), 1), seed, previous, prior)
         # Keep the physics graphs. A held-out review must never create, replace
         # or replay a stochastic action graph, even on the midpoint calls.
-        sampler = None if review is not None else batch.sampler(students, history, self.tails,
-                                                                coupled=sources is not None)
+        sampler = None if held_out or lineup is not None else batch.sampler(
+            students, history, self.tails, coupled=sources is not None)
         draw_map = None
 
         def act(x):
+            nonlocal midpoint
+            if lineup is not None:
+                # Each half step observes the live field. Previous contains
+                # only the final command of the last complete decision.
+                a, p, v = lineup(x.flatten(0, 1), history, batch.f, batch.previous[:n], t, midpoint)
+                midpoint = True
+                return a.view(n, size*2, 8), p, v
             if review is not None:
                 a = review(x.flatten(0, 1), history)
                 empty = x.new_zeros(seats)
@@ -522,8 +534,9 @@ class Practice:
             return a.view(n, size*2, 8), p, v
 
         rollout, touches = [], []
-        batch.settlements = [] if review is None and "large" in students else None
+        batch.settlements = [] if not held_out and "large" in students else None
         for t in range(ticks):
+            midpoint = False
             if sources is not None and t in (0, EXPLORE_TICKS):
                 # Rebind both main and midpoint calls on each handoff and
                 # at the end of the intervention, even on cached graphs.
@@ -545,7 +558,7 @@ class Practice:
             # A post-step safety check needs the actual last state. Never use
             # this observation for training an extra, unexecuted command.
             trajectory.update(end=batch.x[:n].flatten(0, 1).clone(), touches=torch.stack(touches))
-        if review is not None:
+        if held_out:
             return rollout, {}  # No bootstrap for these evaluation-only rows.
         if batch.settlements:
             rollout = settle_demos(rollout, batch.settlements)

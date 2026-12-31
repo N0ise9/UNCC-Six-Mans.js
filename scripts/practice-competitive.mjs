@@ -845,6 +845,59 @@ function replayLearning(data, trained, learner) {
     modes:modes.map(k => r.modes[k]), count:c.count, latest:c.count ? c.latest : null, best};
 }
 
+// A team check has one outcome at most per skill and field. Never send the
+// scenarios, driver packets or the text of a trainer exception to the viewer.
+function teamworkSnapshot(data, learner) {
+  if (data?.version !== 1 || !count(learner) || !Array.isArray(data.history) ||
+      data.history.length > 12 || !record(data.practice)) return;
+  const styles = ["aggressive","passive","erratic"];
+  const skills = ["rotation","cover","spacing","passing","receiving","transition","discipline","aerial"];
+  const {batches,fields,optimized,byMode,byPartner} = data.practice;
+  const breakdown = (source, keys) => {
+    if (!record(source) || !keys.every(k => count(source[k] ?? 0)) ||
+        keys.reduce((sum,k) => sum + (source[k] ?? 0),0) !== fields) return;
+    return Object.fromEntries(keys.map(k => [k, source[k] ?? 0]));
+  };
+  const practice = {batches,fields,optimized,byMode:breakdown(byMode, ["2","3"]),
+    byPartner:breakdown(byPartner, [...styles,"nexto","champion"])};
+  if (![batches,fields,optimized].every(count) || !practice.byMode || !practice.byPartner) return;
+  if (record(data.practice.aerials)) {
+    const {launches,high,frames} = data.practice.aerials;
+    if ([launches,high,frames].every(count) && high <= launches) practice.aerials = {launches,high,frames};
+  }
+  if (record(data.practice.passes)) {
+    const {passes,frames} = data.practice.passes;
+    if ([passes,frames].every(count)) practice.passes = {passes,frames};
+  }
+  const history = [];
+  for (const check of data.history) {
+    if (!count(check?.update) || check.update > learner ||
+        check.update <= (history.at(-1)?.update ?? -1) || !record(check.modes)) return;
+    const modes = {2:{},3:{}};
+    const names = check.modes[2]?.nexto || check.modes[3]?.nexto ? [...styles,"nexto"] : styles;
+    for (const mode of [2,3]) {
+      for (const name of names) {
+        const result = check.modes[mode]?.[name];
+        if (!count(result?.fields) || !result.fields || !record(result.counts)) return;
+        const counts = {};
+        for (const skill of skills) {
+          const pair = result.counts[skill];
+          if (skill === "aerial" && pair === undefined) {
+            counts[skill] = [0,0];
+            continue;
+          }
+          if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(count) ||
+              pair[0] > pair[1] || pair[1] > result.fields) return;
+          counts[skill] = pair.slice();
+        }
+        modes[mode][name] = {fields:result.fields, counts};
+      }
+    }
+    history.push({update:check.update, modes});
+  }
+  return {version:1, practice, history, issue:!!data.issue};
+}
+
 function architectureSearch(row) {
   const large = row?.large === true;
   const keys = ["cycle", "rung", "rungs", "trained", "validation", "skipped", "index", "total",
@@ -866,6 +919,8 @@ function architectureSearch(row) {
     if (row.independentNexto !== true) output.comparison = designMatch(row.comparison);
     if (count(row.candidate)) output.candidate = row.candidate;
     if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;
+    const teamwork = teamworkSnapshot(row.teamwork, output.learner);
+    if (teamwork) output.teamwork = teamwork;
     const progress = learningProgress(row.progress, row.trained);
     if (progress && count(output.learner)) output.progress = progress;
     const learning = replayLearning(row.learning, row.trained, output.learner);

@@ -272,8 +272,12 @@ class Search:
         totals = {name: None for name in students}
         air = count = steps = 0
         size, = {student.batch_size for student in students.values()}
+        extra = {}
+        if not validation and s.get("teamwork"):
+            extra["aerials"] = s["teamwork"]["practice"]["aerials"]
+            extra["passes"] = s["teamwork"]["practice"]["passes"]
         for batch in batches(frames, "cuda", self.inverse, large=s.get("large", False),
-                             validation=validation):
+                             validation=validation, **extra):
             if self.world is not None:
                 self.observe_world(students["large"], frames, batch, count, validation)
             if validation:

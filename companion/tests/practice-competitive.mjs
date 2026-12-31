@@ -292,6 +292,51 @@ test("learning history projects only bounded aggregate scores and exact generati
   assert.equal(snapshot().progress, undefined);
 });
 
+test("teamwork keeps training fields separate from held-out partner counts and never exposes raw scenarios", () => {
+  const design = {name:"large", active:true, params:100, updates:22, examples:5401, simSteps:320};
+  const counts = {rotation:[10,30], cover:[9,10], spacing:[8,10], passing:[0,0], receiving:[2,4],
+    transition:[1,1], discipline:[5,5], aerial:[1,4], private:7};
+  const run = {fields:64, counts, replay:"private"};
+  const partners = {aggressive:run, passive:run, erratic:run, nexto:run, champion:run};
+  const practice = {batches:3, fields:192, optimized:14000, byMode:{2:64,3:128},
+    byPartner:{champion:64,erratic:64,nexto:64,private:2},aerials:{launches:271,high:80,frames:2411,file:"private"},
+    passes:{passes:18,frames:266,file:"private"}};
+  const teamwork = {version:1, practice, history:[{update:520,modes:{2:partners,3:partners}}], issue:"D:/private"};
+  const architecture = {version:1, large:true, stage:"practice", cycle:1, rung:1, rungs:1, trained:316,
+    validation:20, index:336, total:500, skipped:0, waves:5, target:512, champion:18, games:0, planned:0,
+    offset:300, designs:[design], teamwork};
+  const project = () => competitiveSnapshot({...leagueReport(),architecture}).metrics.architecture.teamwork;
+  const read = project();
+  assert.equal(read.issue,true);
+  assert.equal(read.practice.byPartner.champion,64);
+  assert.deepEqual(read.practice.aerials,{launches:271,high:80,frames:2411});
+  assert.deepEqual(read.practice.passes,{passes:18,frames:266});
+  assert.equal(read.history[0].modes[3].champion,undefined);
+  assert.deepEqual(read.history[0].modes[2].nexto.counts.aerial,[1,4]);
+  assert.deepEqual(read.history[0].modes[3].passive.counts.passing,[0,0]);
+  assert.equal(JSON.stringify(read).includes("private"),false);
+  delete partners.nexto;
+  delete counts.aerial;
+  practice.aerials.high=272;
+  assert.equal(project().practice.aerials,undefined);
+  assert.deepEqual(project().history[0].modes[2].passive.counts.aerial,[0,0]);
+  const saved = structuredClone(teamwork);
+  for (const bad of [[2,1],[0,65],[0,-1],[.2,1],[1,1,1],[0,"private"],null]){
+    counts.passing=bad;
+    assert.equal(project(),undefined);
+  }
+  for (const change of [
+    {history:[{...saved.history[0],update:617}]}, {history:[saved.history[0],saved.history[0]]},
+    {history:[{update:516,modes:{2:saved.history[0].modes[2]}}]},
+    {practice:{...saved.practice,fields:128}}, {history:Array(13).fill(saved.history[0])}
+  ]) {
+    architecture.teamwork={...saved,...change};
+    assert.equal(project(),undefined);
+  }
+  architecture.teamwork={...saved,history:[]};
+  assert.deepEqual(project().history,[]);
+});
+
 test("adaptive learning projects aggregate status without teacher packets or development inputs", () => {
   const learning = {version:1, rate:.00001, scale:1.05, next:400, mentored:9, keys:["private"],
     retention:{version:1, stored:460, reviewed:1800, rehearsals:12, modes:{1:200,2:110,3:150},banks:"private"},

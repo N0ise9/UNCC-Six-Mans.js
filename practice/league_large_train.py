@@ -24,6 +24,7 @@ from match_freedom import _parameters
 from league_large_accuracy import BUTTONS
 from league_progress import Progress
 from league_learning import Learning
+from league_teamwork import Teamwork
 
 FILE = "large-training.pt"
 ENABLED = "large.enabled"
@@ -173,6 +174,7 @@ class LargeTraining(Search):
         if "world" in s and (not saved or not saved.get("world")):
             raise ValueError("Missing trained world model")
         self.world = World(student.bias.device, saved and saved.get("world"))
+        self.teams = Teamwork(self.home, s, student.bias.device)
         s["world"] = self.world.report()
         s.update(regulationSeats=GROUP*SEATS, history=league_memory.SHORT,
                  memoryTimes=list(league_memory.TIMES), matchMemory=True)
@@ -294,6 +296,7 @@ class LargeTraining(Search):
             stats["regulation"], s["pendingRegulation"], viewer, planning=plan, handover=self.handover,
             world=self.world)
         self.handover = None
+        self.teams.tick(self.sim.handovers, students["large"], self.champion, s, frames, self.stopped)
         if mode is None:
             s["message"] = "Learning from replays and preparing the next GPU match batch"
             return

@@ -807,6 +807,31 @@ footer{margin:20px 3px;max-width:1030px}
 #leagueDrivingRows>div:first-child{border:0;padding-bottom:7px;font-size:12px;color:var(--muted)}
 #leagueDrivingRows span:first-child{text-align:left}
 #leagueDrivingRows svg{width:100%;height:24px;display:block}
+#leagueTeamwork .row{gap:5px 16px}
+#leagueTeamwork h2{font-size:18px}
+#leagueTeamPartner{min-height:32px;padding:4px 9px;font-size:13px}
+#leagueTeamSkills{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:8px clamp(10px,1vw,25px)}
+#leagueTeamSkills:not(:empty){margin-top:12px}
+#leagueTeamSkills>div{display:grid;gap:3px;border-top:1px solid var(--line);padding-top:8px}
+#leagueTeamSkills b{font-size:14px}
+#leagueTeamSkills span{display:flex;gap:6px;justify-content:space-between;align-items:baseline}
+#leagueTeamChecks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,445px),1fr));gap:14px 28px}
+#leagueTeamChecks small{display:block}
+#leagueTeamwork #leagueTeamChecks :is(th,td){padding:6px 3px;white-space:normal}
+#leagueTeamwork details summary{color:var(--blue);font-size:13px}
+#leagueTeamDefinitions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:10px 18px;margin-top:10px;font-size:13px}
+#leagueTeamPractice{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+#leagueTeamPractice .inline{font-size:13px;margin-top:6px}
+@media(max-width:1139px){
+  #leagueTeamSkills{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media(max-width:699px){
+  #leagueTeamSkills{grid-template-columns:1fr;gap:5px}
+  #leagueTeamSkills>div{grid-template-columns:minmax(0,1.55fr) 1fr 1fr;align-items:baseline;gap:8px;padding-top:5px}
+  #leagueTeamSkills :is(b,small){font-size:12px}
+  #leagueTeamSkills span{gap:2px}
+  #leagueTeamChecks small{font-size:11px}
+}
 #leagueBreakout{margin:0;border:0;padding:0}
 #leagueBreakout summary{color:var(--muted)}
 #leagueInsights{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:10px}
@@ -1766,6 +1791,30 @@ header>.right{max-width:490px}
                 <div id="leagueDrivingRows"></div>
               </article>
             </div>
+            <article id="leagueTeamwork" hidden aria-labelledby="leagueTeamTitle">
+              <div class="row">
+                <div class="inline"><h2 id="leagueTeamTitle">Teamwork</h2><small id="leagueTeamScope"></small></div>
+                <label class="inline" id="leagueTeamFilter">Teammate
+                  <select id="leagueTeamPartner">
+                    <option value="all">All partners</option>
+                    <option value="aggressive">Aggressive</option>
+                    <option value="passive">Passive</option>
+                    <option value="erratic">Unpredictable</option>
+                    <option value="nexto">Nexto</option>
+                  </select>
+                </label>
+              </div>
+              <p id="leagueTeamIssue" hidden class="amber">Some teamwork data could not be updated.</p>
+              <div id="leagueTeamSkills"></div>
+              <small class="amber" id="leagueTeamCaution" hidden>* Fewer than 10 opportunities</small>
+              <details id="leagueTeamDetails">
+                <summary>Compare checks and inspect practice</summary>
+                <p id="leagueTeamComparison"></p>
+                <div id="leagueTeamChecks"></div>
+                <details id="leagueTeamRules"><summary>What counts as a success</summary><dl id="leagueTeamDefinitions"></dl></details>
+                <div id="leagueTeamPractice"></div>
+              </details>
+            </article>
             <details id="leagueBreakout" open>
               <summary>Practice breakdown</summary>
               <div id="leagueInsights">
@@ -9269,6 +9318,91 @@ header>.right{max-width:490px}
     }
     if(p.drillIssue)grid.append(el('p','Latest driving test unavailable. Showing the last complete test.','amber'));
   }
+  const teamSkills=[
+    ['rotation','Rotate out','Leave the play when beaten and a teammate is ahead.'],
+    ['cover','Goal cover','Cover the last defensive lane or make the save.'],
+    ['spacing','Spacing','Stay in range behind a committed teammate.'],
+    ['passing','Passing','Set up controlled progress or a shot by a teammate.'],
+    ['receiving','Receiving','Make a productive touch on an incoming pass.'],
+    ['transition','Take over','Step in when a teammate leaves a playable ball.'],
+    ['discipline','Yield the play','Avoid a double commit when a teammate has priority.'],
+    ['aerial','High aerials','Launch from the ground, reach the ball first at 700+ units and advance, shoot, pass or save.']
+  ];
+  for(const [,name,description] of teamSkills){
+    const definition=el('div');
+    definition.append(el('dt',name),el('dd',description));
+    $('leagueTeamDefinitions').append(definition);
+  }
+  $('leagueTeamPartner').onchange=()=>overviewTeamwork(practiceSnapshot.practice.competitive.architecture.teamwork);
+  function overviewTeamwork(data){
+    $('leagueTeamwork').hidden=!data;
+    if(!data)return;
+    const latest=data.history.at(-1),practice=data.practice,filter=$('leagueTeamPartner');
+    $('leagueTeamIssue').hidden=!data.issue;
+    $('leagueTeamFilter').hidden=!latest;
+    $('leagueTeamRules').hidden=!latest;
+    const skills=list('leagueTeamSkills'),checks=list('leagueTeamChecks'),training=list('leagueTeamPractice');
+    const mix=el('div',null,'inline');
+    for(const [key,name] of [['champion','Norm champions'],['nexto','Nexto'],['aggressive','Aggressive'],
+      ['passive','Passive'],['erratic','Unpredictable']])mix.append(el('span',name+' · '+fmt(practice.byPartner[key])));
+    training.append(el('h3','Mixed-partner practice'),el('p',fmt(practice.batches)+' batches · '+
+      fmt(practice.byMode[2])+' starts in 2v2 · '+fmt(practice.byMode[3])+' in 3v3 · '+
+      fmt(practice.optimized)+' examples optimized'),mix);
+    const aerials=practice.aerials;
+    if(practice.passes)training.append(el('p','Passing replay practice · '+fmt(practice.passes.passes)+
+      ' completed passes · '+fmt(practice.passes.frames)+' passer and receiver decisions given extra weight'));
+    if(aerials)training.append(el('p','Aerial replay practice · '+fmt(aerials.launches)+' human aerials at 400+ units · '+
+      fmt(aerials.high)+' at 700+ · '+fmt(aerials.frames)+' decisions given extra weight'));
+    const scope=$('leagueTeamScope'),comparison=$('leagueTeamComparison');
+    $('leagueTeamCaution').hidden=true;
+    if(!latest){
+      scope.textContent=fmt(practice.fields)+' practice starts · Waiting for the first held-out check';
+      comparison.textContent='';
+      return;
+    }
+    const hasNexto=!!latest.modes[2].nexto;
+    filter.querySelector('[value="nexto"]').disabled=!hasNexto;
+    if(filter.value==='nexto'&&!hasNexto)filter.value='all';
+    const all=filter.value==='all',names=all?Object.keys(latest.modes[2]):[filter.value];
+    // Match the selected partner mix and number of test fields. An absent
+    // Nexto check must not turn a different mix into a performance change.
+    const prior=data.history.findLast(row=>row.update<latest.update&&[2,3].every(mode=>
+      (!all||Object.keys(row.modes[mode]).length===names.length)&&
+      names.every(k=>row.modes[mode][k]?.fields===latest.modes[mode][k].fields)));
+    scope.textContent='Held-out G'+fmt(latest.update)+' · No effect on promotion';
+    const total=(row,mode,key)=>[0,1].map(i=>sum(names,k=>row.modes[mode][k].counts[key][i]));
+    const tables={2:[],3:[]};
+    for(const [key,name,description] of teamSkills){
+      const line=el('div');
+      line.title=description;
+      line.append(el('b',name));
+      for(const mode of [2,3]){
+        const [hit,n]=total(latest,mode,key),[old,m]=prior?total(prior,mode,key):[0,0];
+        const metric=el('span'),rate=el('b',n&&n<10?pc(hit,n)+'*':pc(hit,n),n&&n<10?'amber':'');
+        if(n&&n<10)$('leagueTeamCaution').hidden=false;
+        metric.title=n?fmt(hit)+' / '+fmt(n)+' opportunities':'No opportunity';
+        metric.append(el('small',format(mode)),rate);
+        line.append(metric);
+        const cell=(h,d)=>{
+          const value=el('span',pc(h,d));
+          if(d)value.append(el('small',fmt(h)+' / '+fmt(d)));
+          return value;
+        };
+        const delta=n>=10&&m>=10?Math.round(1000*(hit/n-old/m))/10:null;
+        const change=delta===null?'—':el('b',signed(delta)+' pp',delta>0?'mint':delta<0?'amber':'sub');
+        tables[mode].push([name,cell(hit,n),...(prior?[cell(old,m),change]:[])]);
+      }
+      skills.append(line);
+    }
+    comparison.textContent='Each skill counts successes out of eligible opportunities. A dash in the score means no opportunity. '+
+      (prior?'Change requires at least 10 opportunities in both checks.':'Waiting for a second check with the same partners.');
+    for(const mode of [2,3]){
+      const panel=el('div'),heading=format(mode)+' · '+fmt(sum(names,k=>latest.modes[mode][k].fields))+' test starts';
+      panel.append(el('h3',heading),leagueGrid(heading,['Skill','G'+fmt(latest.update),
+        ...(prior?['G'+fmt(prior.update),'Change']:[])],tables[mode]));
+      checks.append(panel);
+    }
+  }
   function overviewInsights(s){
     const p=s.progress,latest=p?.rows.at(-1),plan=s.designs[0].validation?.planning;
     const practice=s.planning,d=s.learning;
@@ -9338,6 +9472,7 @@ header>.right{max-width:490px}
       overviewPace(c,s);
       overviewContest(s);
       overviewDriving(s);
+      overviewTeamwork(s.teamwork);
       overviewInsights(s);
     }
     const practicing=s.stage==='practice',complete=s.stage==='complete';

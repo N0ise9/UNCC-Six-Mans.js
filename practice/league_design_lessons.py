@@ -88,7 +88,7 @@ def spans(frames, stride):
 
 
 @torch.no_grad()
-def batches(frames, device, inverse=None, *, large=False, validation=False):
+def batches(frames, device, inverse=None, *, large=False, validation=False, aerials=None, passes=None):
     count = 2*int(frames[0, 1])
     carry = None
     # Context overlaps. Each seat at each scored timestamp occurs exactly once.
@@ -125,6 +125,12 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
             if validation:
                 plans = league_intent.targets(rows, actions)
             else:
+                if aerials is not None:
+                    from league_aerial_replay import emphasize
+                    emphasize(rows, actions, decisions, s, aerials)
+                if passes is not None:
+                    from league_team_replay import emphasize as emphasize_passes
+                    emphasize_passes(rows, actions, decisions, s, passes)
                 # Carry only the prior aligned buttons as supervision. No
                 # label can enter the observable state, even after shuffling.
                 prior = previous_actions(rows, actions[..., 5:])

@@ -10,7 +10,7 @@ from policy import HOME
 class Views:
     """Prepare fixed rosters before capture. Seats index flattened field-major cars."""
 
-    def __init__(self, fields, seats):
+    def __init__(self, fields, seats, *, folder=None):
         self.device = device = torch.device(fields.device)
         self.n, self.c = fields.n, fields.c
         if self.c not in (2, 4, 6):
@@ -35,7 +35,7 @@ class Views:
         local = torch.tensor(order, device=device).index_select(0, slot)
         self.order = (self.fields[:, None] * self.c + local).flatten()
 
-        module = _opponent(HOME / "sparring" / "nexto")[0]
+        module = _opponent(HOME / "sparring" / "nexto" if folder is None else folder)[0]
         builder = module.NextoObsBuilder()
         # Match nexto_source.pad_values even where the published
         # location is rounded differently from the native pad center.

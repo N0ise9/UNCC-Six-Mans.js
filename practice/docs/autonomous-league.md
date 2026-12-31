@@ -2,6 +2,18 @@
 
 [Start or resume training](../README.md)
 
+## Teamwork and aerials
+
+The **Teamwork** card separates doubles and standard. Pick a partner style or see all partners together. Expand the results to see successes and opportunities, changes since the previous comparable check and how much mixed practice Norm has completed. A dash means no eligible plays were observed. A small sample can swing sharply between checks.
+
+* **Mixed practice** adds a batch of 64 six-second situations every 12 training replays, except when a check is due. Norm plays alongside aggressive, passive and unpredictable scripts, current and older approved Norm drivers, and the verified local Nexto when available. The other cars react to the play. Only the focal car supplies policy updates. Legal starts from the current training replay can replace some generated ground starts. The regular full games continue.
+* **Team checks** run on the first training update and every 400 training replays thereafter. Each partner sees the same 64 held-out starts in each mode. The remaining cars use a consistent reactive script. No changing Norm champion is on the test roster. The dashboard retains 12 results. These short tests measure particular decisions, and the same opening can appear under several partners. They do not measure full-match win rate or change promotion, skill allocation or the learning rate.
+* **Rotation and support** measure yielding a contested lane, making space behind a committed teammate, getting back after losing priority, covering the defensive lane and taking over when a nearby teammate turns away. Each check counts at most one opportunity per situation for each skill. Short or ambiguous plays can leave a skill unmeasured.
+* **Passing and receiving** need a productive reception. An open teammate alone earns no credit. Replay training emphasizes both players’ approaches when an uninterrupted directed pass travels over 550 units to a different teammate who measurably improves the ball's forward travel.
+* **High aerials** start on the ground with an incoming high ball and the focal car first in the rotation. A successful car launches, climbs, reaches the ball first within two seconds at a ball height of at least 700 units and makes a productive play. A low hop, jump alone or teammate's hit cannot pass. Replay training separately emphasizes the setup, launch and flight leading to useful airborne contacts from 400 units, with more weight from 700. Replay counts refer to human examples. The success rates come from Norm’s own simulations.
+
+## Dashboard
+
 **Autonomous League** is the Study dashboard home once the league is active. **Learning progress** tracks the large learner between champion checks. **Play on LAN** controls the game, **Brain** shows individual decisions and **Academy** keeps the original 84 lessons and their results.
 
 **Champion history** lists the five latest completed checks, newest first. Each row shows the candidate update, the defending champion, the candidate’s wins, draws and losses across all modes, the rounds played and the decision. Active time excludes pauses. Older checks with shared or incomplete timers omit it. Nexto games stay in the separate benchmark.
