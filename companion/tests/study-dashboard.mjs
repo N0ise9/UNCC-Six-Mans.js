@@ -2444,7 +2444,7 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Planning confused attempts, held-out timing, simulation outcomes or opponent results");
       check(visible("leagueWorld")&&byId("leagueWorld").textContent.includes("Advisory")&&
-        !visible("leagueSequences")&&
+        !visible("leagueSequences")&&!visible("leagueAdaptive")&&
         byId("leagueWorldTotals").textContent.includes("Warmup 0 / 64")&&
         byId("leagueWorldReplay").textContent.includes("Waiting")&&
         byId("leagueWorldSim").textContent.includes("Waiting")&&!byId("leagueWorldPairs").textContent,
@@ -2463,6 +2463,13 @@ async function verify(firstVisit, skills) {
         lessons:{attack:23,defense:17,generated:30,updates:6,uses:72},
         sequences:{groups:80,attack:13,defense:7,ticks:750,updates:9,uses:27,trainedTicks:960,
           horizonMs:6400,maxMs:4000,hz:15},
+        adaptive:{version:1,batches:2,updates:5,defense:{controlled:15,emergency:7,rebound:6,miss:4},
+          skills:{defense:{slots:4,trials:32,hits:15,rate:.375,trend:-.025,stalled:true},
+            recovery:{slots:3,trials:16,hits:6,rate:.5,trend:.01,stalled:false},
+            boost:{slots:2,trials:16,hits:0,rate:0,trend:0,stalled:false},
+            powerslide:{slots:1,trials:0,hits:0,rate:null,trend:null,stalled:false},
+            aerial:{slots:2,trials:16,hits:6,rate:.5,trend:null,stalled:false},
+            attack:{slots:4,trials:48,hits:6,rate:.1,trend:.04,stalled:false}}},
         previousShadow:{version:1,origins:80,changed:42,won:12,lost:22,tied:8},
         review:{version:1,
           replayDefense:{training:6,origins:1,changed:1,won:1,lost:0,tied:0,rejected:6,better:0,equal:1,worse:5,missed:0,regret:0},
@@ -2498,6 +2505,17 @@ async function verify(firstVisit, skills) {
         byId("leagueSequenceScope").textContent==="80 replay starts · 6.4 s trials · up to 4 s per clip"&&
         byId("leagueSequenceStats").textContent==="20 selected (13 attack, 7 defense) · 2.5 s average · 27 uses including repeats · 9 driver updates",
         "Longer plays mixed selected clips with rehearsals or used the wrong duration");
+      const adaptive=[...byId("leagueAdaptiveSkills").children];
+      check(visible("leagueAdaptive")&&byId("leagueAdaptive").closest("details")===byId("leagueTechnical")&&
+        byId("leagueAdaptiveTotals").textContent==="2 batches · 5 driver updates"&&adaptive.length===6&&
+        adaptive[0].querySelector("dd").textContent==="37.5% -2.5 pts"&&
+        adaptive[0].lastElementChild.textContent==="4 starts · Stalled"&&
+        adaptive[1].querySelector("dd").textContent==="50% +1 pt"&&
+        adaptive[2].querySelector("dd").textContent==="0% 0 pts"&&
+        adaptive[3].querySelector("dd").textContent==="—"&&adaptive[3].lastElementChild.textContent==="1 start"&&
+        byId("leagueAdaptiveDefense").textContent===
+          "Defense overall · Controlled saves 15 · Emergency saves 7 · Dangerous rebounds 6 · Misses 4",
+        "Adaptive training confused next starts, recent success and all-time defensive outcomes");
       check(visible("leagueReview")&&!byId("leagueReview").open&&
         byId("leagueReviewSummary").textContent.includes("3 of 6 driver picks"),"Wrong scope for missed alternatives");
       byId("leagueReview").querySelector("summary").click();
@@ -2512,12 +2530,13 @@ async function verify(firstVisit, skills) {
       layout();
       architecture.world.alternatives=null;
       delete architecture.world.planner;
+      delete architecture.world.adaptive;
       Object.assign(architecture.world.sequences,{attack:0,defense:0,ticks:0,uses:0,trainedTicks:0,updates:0});
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>!byId("leagueWorldPairs").textContent&&byId("leagueWorldSim").textContent.includes("Waiting"),
         "Missing test data inherited earlier world model scores");
-      check(!visible("leaguePlanner"),"Legacy report retained learned ranking data");
+      check(!visible("leaguePlanner")&&!visible("leagueAdaptive"),"Legacy report retained ranking or adaptive practice data");
       check(visible("leagueSequences")&&byId("leagueSequenceStats").textContent==="Waiting for the first qualifying play.",
         "Empty training data retained the previous sequence statistics");
       delete architecture.world;
@@ -2892,6 +2911,11 @@ async function verify(firstVisit, skills) {
       const sample = url.split("?")[0].endsWith("/brain/training") ? training :
         { ...training, source: "lan", rival: "LAN", frames: [{ ...frame, reward: null }] };
       reads++;
+      if(sample.match){
+        if(url.endsWith("?after="+sample.updated))return {ok:true,status:204};
+        const packet=structuredClone({sample});
+        return {ok:true,json:()=>packet};
+      }
       return { ok: true, json: () => ({ sample: { ...sample, updated: Date.now() } }) };
     };
     byId("brainView").click();
@@ -3134,6 +3158,52 @@ async function verify(firstVisit, skills) {
     check(!visible("brainWorldUnit")&&!visible("brainShadow")&&!visible("brainContextChannels")&&!visible("brainContextAttention")&&
       byId("brainParameterCount").textContent==="4,784,038","Legacy driver retained v3 memory");
     byId("brainFirst").click();
+    const priorAuto=auto.checked, game=Date.now();
+    auto.checked=true;
+    const segment=async(id,start,before,score,done=false,extra={})=>{
+      const requests=reads;
+      training.leagueUpdate++;
+      training.updated=Date.now()+1;
+      training.match={id,start,score,done};
+      training.frames=Array.from({length:5},(_,tick)=>({...v2,tick,score:before,...extra}));
+      byId("refresh").click();
+      await until(()=>reads>requests,"Next simulated segment not requested");
+      await pause(50);
+      return "Practice update "+training.leagueUpdate;
+    };
+    const nowPlaying=()=>byId("brainGeneration").textContent;
+    const first=await segment(game,0,[0,0],[1,0]);
+    await until(()=>nowPlaying()===first,"Self-play match never began");
+    check(byId("brainHelp").textContent.includes("Live pace follows training")&&
+      !byId("brainRewardNote").textContent.includes("replay"),"Sticky match inherited old practice labels");
+    byId("brainPause").click();
+    const demo=await segment(game,5,[1,0],[1,1],false,{cars:[[0,0,0,0,0,1],frame.cars[1]]});
+    const overtime=await segment(game,10,[1,1],[1,2],true,{clock:0,overtime:true});
+    const nextGame=await segment(game+1,0,[0,0],[0,0]);
+    check(nowPlaying()===first&&byId("brainPause").textContent==="Resume","New match interrupted a paused segment");
+    byId("brainPause").click();
+    await until(()=>nowPlaying()===demo,"A goal interrupted self-play or dropped a queued segment");
+    check(byId("brainSituation").textContent==="Demolished"&&byId("brainUs").textContent==="1"&&
+      byId("brainNetworkTime").textContent.startsWith("Main decision "+(5+Number(byId("brainScrub").value))+" "),
+      "Demo or decision offset missing");
+    await until(()=>nowPlaying()===overtime,"Failed to continue through a demolition");
+    check(byId("brainClock").textContent==="OT","Overtime shown as game over");
+    await until(()=>byId("brainClock").textContent==="Final","Missing terminal scoreboard");
+    await pause(500);
+    check(nowPlaying()===overtime&&byId("brainUs").textContent==="1"&&byId("brainThem").textContent==="2"&&
+      byId("brainStatus").textContent==="Match complete","The last goal or final score was skipped");
+    await until(()=>nowPlaying()===nextGame,"No automatic handoff after the match ended");
+    await until(()=>byId("brainStatus").textContent==="Waiting for continuation","Stopped match was treated as complete");
+    check(byId("brainUs").textContent==="0"&&byId("brainThem").textContent==="0","New match inherited the prior score");
+    const jumped=await segment(game+1,15,[0,0],[0,0]);
+    await until(()=>nowPlaying()===jumped,"Could not rejoin a feed with missing frames");
+    check(byId("brainHelp").textContent.includes("gap"),"Missing frames silently treated as continuous");
+    const restarted=await segment(game+2,0,[0,0],[0,0]);
+    await until(()=>nowPlaying()===restarted,"Could not follow the new trainer session");
+    check(byId("brainHelp").textContent.includes("interrupted"),"Trainer restart claimed a completed match");
+    layout();
+    auto.checked=priorAuto;
+    delete training.match;
     training.frames=[frame];
     Object.assign(training,{architecture:"motion",hiddenWidth:128,leagueUpdate:71});
     change("brainSpeed","2");

@@ -17,7 +17,8 @@ from league_world import World
 from neural_sparring import available
 from league_inverse import Inverse
 from league_large_lessons import LargeStudent, Reference
-from league_large_play import LeaguePractice, Handover, GROUP, SEATS, block
+from league_large_play import LeaguePractice, Handover, GROUP, SEATS, block, branch_sources
+import league_skill_practice
 from league_search import CHECKPOINT, Corpus, Search, initial, restore
 from match_freedom import _parameters
 from league_large_accuracy import BUTTONS
@@ -288,6 +289,16 @@ class LargeTraining(Search):
         if mode is None:
             s["message"] = "Learning from replays and preparing the next GPU match batch"
             return
+        # Every fourth regulation batch rotates through all three team
+        # sizes. Keep the match, replay handovers and their exam split intact.
+        if report.get("regulation") and stats["regulation"] % 4 == 0:
+            began = monotonic()
+            extra = league_skill_practice.practice(self.sim.handovers, students["large"],
+                                                    self.world.adaptive, mode,
+                                                    7043911+s["trained"], branch_sources)
+            for name, count in zip(("decisions", "optimized", "steps"), extra, strict=True):
+                report[name] += count
+            seconds += monotonic()-began
         s["simulations"] += 1
         report[("duel", "doubles", "standard")[mode-1]] = 1
         for metric, value in report.items():

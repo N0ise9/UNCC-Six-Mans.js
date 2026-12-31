@@ -115,11 +115,46 @@ class Trace:
             return
 
 
+class MatchFeed:
+    """Follow one real training field and seat across interleaved PPO windows."""
+    def __init__(self):
+        self.mode = None
+        self.identity = 0
+
+    def select(self, viewer, mode, clock, scene):
+        if self.mode is not None and mode != self.mode:
+            return None
+        if viewer is None:
+            # This particular field advanced while nobody was watching.
+            # Never label a later sample as contiguous with the old one.
+            self.mode = None
+            return None
+        if self.mode is None:
+            # Join the game with the most regulation remaining. Once chosen,
+            # its identity survives goals, demolitions and sudden death.
+            self.mode = mode
+            self.field = int(clock.left.argmax())
+            self.car = (scene//3) % (2*mode)
+            self.identity = max(self.identity+1, time_ns()//1_000_000)
+            self.start = 0
+        trace = DesignTrace(viewer, "large", self.field, self.car//mode, mode, car=self.car)
+        trace.match = dict(id=self.identity, start=self.start)
+        return trace
+
+    def advance(self, trace):
+        if trace.match["done"]:
+            self.mode = None
+        else:
+            self.start += len(trace.states)
+
+
 class DesignTrace(Trace):
-    """Observe one actual seat through its first terminal event, before PPO updates."""
+    """Observe one actual seat before PPO updates, including match continuations."""
     def __init__(self, viewer, name, field, side, size, *, car=None):
         super().__init__(viewer.folder, viewer.base, viewer.update)
         self.world = getattr(viewer, "world", None)
+        self.match = None
+        self.overtime = []
         self.name, self.field, self.side, self.size = name, field, side, size
         self.car = size*side if car is None else car
         if self.car//size != side:
@@ -142,8 +177,11 @@ class DesignTrace(Trace):
         from match_freedom import _parameters
         def sample(key):
             return torch.stack([getattr(row, key)[self.seat] for row in rollout])
-        end = sample("terminal").nonzero()
-        length = int(end[0, 0])+1 if end.numel() else len(rollout)
+        length = len(rollout)
+        if self.match is None:
+            end = sample("terminal").nonzero()
+            if end.numel():
+                length = int(end[0, 0])+1
         states = torch.stack(self.states)[:length]
         x, h, actions = (sample(k)[:length] for k in ("x", "past", "a"))
         activity = {} if self.name == "large" else None
@@ -175,6 +213,11 @@ class DesignTrace(Trace):
                 packet["shadowReview"] = self.world.review.state()
                 self._shadow(packet["frames"], x, second, actions)
         packet.update(architecture=self.name, hiddenWidth=student.model.width, rival="self")
+        if self.match is not None:
+            packet["match"] = self.match.copy()
+            phases = torch.stack(self.overtime[:length]).tolist()
+            for frame, extra in zip(packet["frames"], phases, strict=True):
+                frame["overtime"] = extra
         return packet
 
     def _shadow(self, frames, x, hidden, actions):

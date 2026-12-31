@@ -9,6 +9,7 @@ import torch
 
 from gpu_fields import LIBRARY
 from gpu_match import SECONDS, HZ
+from league_brain import MatchFeed, Trace
 from league_large_lessons import LargeStudent
 from league_large_play import Regulation, GROUP, HANDOVER, SEATS, schedule, block
 from league_rewards import KEYS
@@ -18,6 +19,50 @@ import league_large_train as training
 
 @skipUnless(torch.cuda.is_available() and LIBRARY.is_file(), "Native CUDA physics required")
 class LongGames(TestCase):
+    @torch.no_grad()
+    def test_brain_follows_goals_and_shows_the_overtime_winner_before_reset(self):
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream), patch("league_brain.save_snapshot") as save:
+            game = Regulation(2, LargeStudent("cuda"), 817, seats=16)
+            self.addCleanup(game.close)
+            state, _ = scenes(2, 4, 46)
+            feed = MatchFeed()
+            viewer = Trace(Path("."), 55, 123)
+
+            def launch(extra, scene):
+                game.f.load_device(state, 817)
+                game.timer.scores.zero_()
+                game.timer.kickoff.zero_()
+                game.timer.left.fill_(0 if extra else 500)
+                game.timer.overtime.fill_(extra)
+                game.timer.last_ball.copy_(game.f.ball)
+                game.x.copy_(game.observe())
+                trace = feed.select(viewer, 2, game.timer, scene)
+                rows, _, _ = game.play(8, trace)
+                feed.advance(trace)
+                self.assertEqual(len(rows), 8)
+                return save.call_args.args[1]
+
+            regulation = launch(False, 0)
+            self.assertEqual(len(regulation["frames"]), 8)
+            self.assertEqual(regulation["frames"][0]["score"], [0, 0])
+            self.assertEqual(regulation["frames"][-1]["score"], [1, 0])
+            self.assertFalse(regulation["match"]["done"])
+            self.assertFalse(any(f["overtime"] for f in regulation["frames"]))
+            self.assertIsNone(feed.select(viewer, 3, game.timer, 1))
+            # Load a tied sudden-death position in the same seat. The same
+            # goal now ends the game and the simulator immediately resets.
+            overtime = launch(True, 3)
+            self.assertEqual(overtime["match"], dict(id=regulation["match"]["id"],
+                                                     start=8, done=True, score=[1, 0]))
+            self.assertLess(len(overtime["frames"]), 8)
+            self.assertTrue(all(f["overtime"] for f in overtime["frames"]))
+            self.assertEqual(overtime["frames"][-1]["score"], [0, 0])
+            self.assertFalse(game.f.scores[0].any())
+            self.assertIsNone(feed.mode)
+            stream.synchronize()
+
     @torch.no_grad()
     def test_regulation_and_overtime_goals_pay_once_on_both_teams(self):
         torch.manual_seed(817)
@@ -99,6 +144,32 @@ class LongGames(TestCase):
 
 
 class PlanningSchedule(TestCase):
+    def test_follow_one_mode_field_and_car_until_match_end_or_expired_watch(self):
+        clock = SimpleNamespace(left=torch.tensor([170, 230, 200]))
+        viewer = Trace(Path("."), 19, 70)
+        feed = MatchFeed()
+        first = feed.select(viewer, 3, clock, 11)
+        self.assertEqual((first.field, first.side, first.car), (1, 1, 3))
+        first.states = [None]*96
+        first.match["done"] = False
+        feed.advance(first)
+        self.assertIsNone(feed.select(viewer, 1, clock, 12))
+        self.assertIsNone(feed.select(None, 2, clock, 13))
+        clock.left[0] = 300
+        viewer.update += 9
+        following = feed.select(viewer, 3, clock, 14)
+        self.assertEqual(following.seat, first.seat)
+        self.assertEqual(following.match, dict(id=first.match["id"], start=96))
+        self.assertEqual(following.update, 79)
+        following.match["done"] = True
+        feed.advance(following)
+        next_match = feed.select(viewer, 1, clock, 15)
+        self.assertNotEqual(next_match.match["id"], first.match["id"])
+        self.assertEqual((next_match.match["start"], next_match.field), (0, 0))
+        self.assertIsNone(feed.select(None, 1, clock, 18))
+        back = feed.select(viewer, 1, clock, 21)
+        self.assertGreater(back.match["id"], next_match.match["id"])
+
     def test_each_starting_remainder_keeps_the_full_practice_mix(self):
         for remainder in range(GROUP):
             pending, matches = remainder, 0

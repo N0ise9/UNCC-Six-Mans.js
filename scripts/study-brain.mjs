@@ -144,9 +144,23 @@ function project(row, source) {
   const frames = [];
   const full = design && row.architecture === "large" && row.frames[0]?.network !== undefined;
   if (full && row.frames.length > (lan ? 6 : 96)) return null;
+  let match;
+  if (!lan && design && row.architecture === "large" && row.match !== undefined) {
+    const { id, start, done, score } = row.match ?? {};
+    if (!count(id) || !id || id > 8.64e15 || !count(start) || !count(start+row.frames.length) ||
+        typeof done !== "boolean" || !vector(score, 2, count) || row.frames.length > 96) return null;
+    match = { id, start, done, score };
+  }
   for (const raw of row.frames) {
     const sample = frame(raw, side, mode, lan);
     if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
+    if (match) {
+      if (sample.tick !== frames.length) return null;
+      if (typeof raw.overtime === "boolean") sample.overtime = raw.overtime;
+      const next = row.frames[sample.tick+1]?.score ?? match.score;
+      if (!vector(next,2,count) || next.some((v,i) => v < sample.score[i]) ||
+          next[0]-sample.score[0]+(next[1]-sample.score[1]) > 1) return null;
+    }
     if (full) {
       if (!validNetwork(raw.network)) return null;
       sample.network = raw.network;
@@ -180,6 +194,7 @@ function project(row, source) {
   const audit = full && !lan && shadowAudit(row.shadowAudit);
   const review = full && !lan && shadowReview(row.shadowReview);
   return { version, source, driver, generation, updated, rival, side, mode, frames,
+    ...(match ? { match } : {}),
     ...(audit ? { shadowAudit:audit } : {}),
     ...(review ? { shadowReview:review } : {}),
     ...(design ? { architecture:row.architecture, hiddenWidth:row.hiddenWidth } : {}),

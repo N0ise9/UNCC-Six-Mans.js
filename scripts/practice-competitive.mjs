@@ -640,6 +640,33 @@ function sequenceLessons(row) {
   return Object.fromEntries(keys.map(k => [k,row[k]]));
 }
 
+function adaptivePractice(row) {
+  if (row?.version !== 1 || !count(row.batches) || !count(row.updates) ||
+      !record(row.skills) || !record(row.defense)) return;
+  const skills = {}, defense = {};
+  let starts = 0, attempts = 0, outcomes = 0;
+  for (const key of ["defense","recovery","boost","powerslide","aerial","attack"]) {
+    const skill = row.skills[key];
+    if (!record(skill)) return;
+    const { slots, trials, hits, rate, trend, stalled } = skill;
+    if (![slots,trials,hits].every(count) || hits > trials || trials % 4 ||
+        !(rate === null || (trials && points(rate) && rate <= 1)) ||
+        !(trend === null || (rate !== null && Number.isFinite(trend) && Math.abs(trend) <= 1)) ||
+        typeof stalled !== "boolean") return;
+    skills[key] = { slots, trials, hits, rate, trend, stalled };
+    starts += slots;
+    attempts += trials;
+  }
+  for (const key of ["controlled","emergency","rebound","miss"]) {
+    if (!count(row.defense[key])) return;
+    defense[key] = row.defense[key];
+    outcomes += defense[key];
+  }
+  if (starts !== 16 || !count(attempts) || attempts !== 64*row.batches ||
+      outcomes !== skills.defense.trials || defense.controlled !== skills.defense.hits) return;
+  return { version:1, batches:row.batches, updates:row.updates, skills, defense };
+}
+
 function worldModel(row) {
   const keys = ["updates","replaySamples","simulationSamples","trainingGroups","transfers"];
   if (row?.version !== 1 || !keys.every(k => count(row[k])) || row.transfers > row.updates) return;
@@ -653,6 +680,8 @@ function worldModel(row) {
     result.lessons = Object.fromEntries(lessons.map(k => [k,row.lessons[k]]));
   const sequences = sequenceLessons(row.sequences);
   if (sequences) result.sequences = sequences;
+  const adaptive = adaptivePractice(row.adaptive);
+  if (adaptive) result.adaptive = adaptive;
   const p = row.planner, progress = rankingProgress(p);
   if (p?.version === 1 && progress && count(p.forecastUpdates)) {
     result.planner = { version:1, ...progress, forecastUpdates:p.forecastUpdates, calibration:calibrationScores(p.calibration) };

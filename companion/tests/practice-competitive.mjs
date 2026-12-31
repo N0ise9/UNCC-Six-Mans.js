@@ -371,6 +371,32 @@ test("world forecasts expose only paired held-out comparisons and aggregate lear
   }
 });
 
+test("adaptive practice projects only valid training totals and the next 16 starts", () => {
+  const world = { version:1, updates:50, replaySamples:180, simulationSamples:520, trainingGroups:6, transfers:3 };
+  const architecture = { version:1, large:true, stage:"practice", cycle:1, rung:1, rungs:1, trained:20, offset:360,
+    validation:4, index:24, total:500, skipped:0, waves:5, target:512, champion:18, games:0, planned:0,
+    designs:[{ name:"large", active:true, params:100, updates:22, examples:5401, simSteps:320 }], world };
+  const read = () => competitiveSnapshot({ ...leagueReport(), architecture }).metrics.architecture.world;
+  assert.equal(read().adaptive, undefined);
+  const skill = { slots:2, trials:16, hits:6, rate:.5, trend:0, stalled:false };
+  const skills = { defense:{...skill,slots:4,trials:32,hits:15,trend:-.18,stalled:true},
+    recovery:skill,boost:skill,powerslide:{...skill,trials:0,hits:0,rate:null,trend:null},
+    aerial:skill,attack:{...skill,slots:4,trials:48,trend:.5} };
+  const defense = { controlled:15, emergency:7, rebound:6, miss:4 };
+  const data = { version:1, batches:2, updates:5, skills, defense };
+  world.adaptive = { ...data, name:"private", defense:{...defense,replay:"private"},
+    skills:{...skills,extra:"private",attack:{...skills.attack,inputs:["private"]}} };
+  assert.deepEqual(read().adaptive, data);
+  for (const change of [{version:2},{batches:1},{updates:-1},{skills:null},{defense:{...defense,rebound:7}},
+    {defense:{...defense,controlled:16,emergency:6}},{skills:{...skills,attack:null}},
+    ...[{slots:1},{trials:4},{hits:17},{hits:-1},{rate:1.1},{trend:-1.1},{trend:NaN},{stalled:"private"}]
+      .map(bad => ({skills:{...skills,boost:{...skill,...bad}}}))]) {
+    world.adaptive = {...data,...change};
+    assert.equal(read().adaptive, undefined);
+    assert.equal(read().updates, 50);
+  }
+});
+
 test("planner impact keeps real replay threats, generated shots and paired goal counts distinct", () => {
   const blank = { training:0, origins:0, changed:0, won:0, lost:0, tied:0,
     rejected:0, better:0, equal:0, worse:0, missed:0, regret:0 };

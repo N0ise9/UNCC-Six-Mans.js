@@ -84,6 +84,38 @@ function learned(plan, mode = 1) {
   return plan;
 }
 
+test("training match windows preserve the score, demo, kickoff and overtime without exposing private fields", t => {
+  const { save, read } = home(t);
+  const bytes = Buffer.alloc(18262);
+  bytes.fill(255,0,4);
+  const row = { ...trace("training",96), architecture:"large", hiddenWidth:512, precision:true,
+    leagueUpdate:12, rival:"self" };
+  const match = { id:Date.now(), start:192, done:true, score:[2,3] };
+  row.frames.forEach((v,i) => {
+    v.network=bytes.toString("base64");
+    v.overtime=i>=60;
+    if(i>=60)v.score=[2,2];
+    if(i===60)v.read[5]=1;
+    if(i>=30&&i<55){
+      v.cars[0][5]=1;
+      v.read=[0,0,3,4,0,0,0];
+    }
+  });
+  save({...row,match:{...match,private:"secret"}});
+  assert.deepEqual(read("training").sample,{...row,match});
+  for(const invalid of [null,{...match,id:0},{...match,id:"player"},{...match,done:1},
+    {...match,start:-1},{...match,score:[0,0]},{...match,score:[2,5]}]){
+    save({...row,match:invalid});
+    assert.equal(read("training").sample,null);
+  }
+  row.frames[95].tick=96;
+  save({...row,match});
+  assert.equal(read("training").sample,null);
+  const lan = trace("lan");
+  save({...lan,match,frames:[{...lan.frames[0],overtime:true}]});
+  assert.deepEqual(read("lan").sample,lan);
+});
+
 test("all 96 decisions and six LAN frames can carry bounded large-network activity", async t => {
   const { save, read } = home(t);
   const server = await listenForTraining(assert.fail, null, null, null, read);

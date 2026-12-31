@@ -164,6 +164,14 @@ class LargeLive(TestCase):
             view.after(state, score, row.a[None])
             rows.append(row)
         clip = view.packet(student, rows)
+        # The same terminal flag can mean a demolition in a live game.
+        # Regulation supplies the real match boundary and keeps the respawn.
+        view.match = dict(id=12345, start=96, done=False, score=[0, 0])
+        view.overtime = [torch.tensor(False)]*3
+        watched = view.packet(student, rows)
+        self.assertEqual(len(watched["frames"]), 3)
+        self.assertEqual(watched["match"], view.match)
+        self.assertNotIn("match", clip)
         self.assertEqual((clip["architecture"], clip["hiddenWidth"]), ("large", 512))
         self.assertEqual(len(clip["frames"]), 2)
         first = clip["frames"][0]

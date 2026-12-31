@@ -9,7 +9,7 @@ import torch
 import gpu_observations as obs
 from gpu_fields import Fields
 from gpu_match import Clock, HZ, SECONDS
-from league_brain import DesignTrace
+from league_brain import MatchFeed
 import league_memory
 from league_design_sim import Practice, Step, distribution, starts
 from league_large_lessons import reinforce
@@ -144,7 +144,7 @@ class Regulation:
                           torch.maximum(controls[..., 5:], final[..., 5:])), -1)
         delta, winner, restart, done, events = t.advance(f)
         self.totals.add_(events.sum(0).long())
-        self.restart_flags = restart
+        self.match_done, self.goal_delta = done, delta
         self.events, self.cars = f.events.clone(), f.cars.clone()
         post = SimpleNamespace(n=f.n, c=f.c, cars=self.cars, ball=f.ball.clone(),
                                touched=f.touched.clone(), events=self.events,
@@ -175,12 +175,13 @@ class Regulation:
 
     @torch.no_grad()
     def play(self, ticks, trace):
-        rows, cuts = [], []
+        rows, cuts, scores = [], [], []
         totals = self.totals.clone()
         for _ in range(ticks):
             if trace:
                 i = trace.field
                 trace.states.append(torch.cat((self.f.scores[i], self.f.ball[i], self.f.cars[i].flatten())))
+                trace.overtime.append(self.timer.overtime[i].clone())
             if self.graph is None:
                 row = self.step()
             else:
@@ -188,13 +189,18 @@ class Regulation:
                 row = Step(*(v.clone() for v in self.output))
             if trace:
                 trace.after(self, self.reward, self.final)
-                cuts.append((self.restart_flags[trace.field] | row.terminal[trace.seat]).clone())
+                cuts.append(self.match_done[i].clone())
+                # Frame scores are pre-action. Preserve the final result
+                # even when a winning goal reset the scoreboard this tick.
+                scores.append(trace.states[-1][:2]+self.goal_delta[i])
             rows.append(row)
         bootstrap = self.student.model(self.x.flatten(0, 1), self.history)[0][:, -1]
         if trace:
             ends = torch.stack(cuts).nonzero()
-            # Keep the displayed play contiguous across a score.
+            # Only a true match end can truncate the displayed window.
+            # All later actions still contribute to the training rollout.
             n = int(ends[0, 0])+1 if len(ends) else ticks
+            trace.match.update(done=bool(len(ends)), score=scores[n-1].int().tolist())
             trace.publish(self.student, rows[:n])
         return rows, bootstrap, (self.totals-totals).tolist()
 
@@ -206,6 +212,7 @@ class Regulation:
 class LeaguePractice:
     def __init__(self):
         self.pool, self.stream, self.handovers = {}, None, Practice()
+        self.feed = MatchFeed()
 
     def close(self):
         self.handovers.close()
@@ -228,9 +235,11 @@ class LeaguePractice:
                         warnings.warn(f"Running ordinary GPU self-play after capture failed: {exc}")
                         self.pool[mode] = Regulation(mode, student, seed, seats=SEATS*GROUP, capture=False)
                 game = self.pool[mode]
-                cycle = scene//3
-                trace = DesignTrace(viewer, "large", cycle%game.f.n, cycle%2, mode) if viewer else None
-                return game.play(TICKS, trace)
+                trace = self.feed.select(viewer, mode, game.timer, scene)
+                result = game.play(TICKS, trace)
+                if trace:
+                    self.feed.advance(trace)
+                return result
             finally:
                 self.stream.synchronize()
 
@@ -335,11 +344,8 @@ class LeaguePractice:
                 planning["regulation"] += 1
         else:
             mode = int(frames[0, 1])
-            trace = None
-            if viewer:
-                field = scene%len(initial[0])
-                car = info.actors[field//branches.COPIES] if info else (scene//HANDOVER)%2*mode
-                trace = DesignTrace(viewer, "large", field, car//mode, mode, car=car)
+            # Replay-start practice and short interventions must never
+            # replace the ongoing regulation match in the Brain feed.
             prior, previous = handover.seats() if handover is not None else (None, None)
             sources = branch_sources(info, student.bias.device) if info is not None else None
             capture = {}
@@ -347,13 +353,11 @@ class LeaguePractice:
                 if handover.held_out is not False:
                     raise ValueError("Only training handovers may teach the driver")
                 capture = dict(scores=[], credits=[], trajectory={})
-            rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS, trace,
+            rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS,
                                              prior=prior, sources=sources, previous=previous, **capture)
             if capture:
                 world.sequences.collect(handover, rows, **capture)
                 del capture
-            if trace:
-                trace.publish(student, rows)
             bootstrap = ends["large"][1]
             stats = dict(handovers=1)
             if info is not None:
