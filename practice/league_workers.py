@@ -113,15 +113,30 @@ class Round:
         size, _, _, matchup = self.jobs[index]
         return size*(2 if matchup == "headToHead" else 1), -index
 
+    def _lane_limit(self):
+        # The trainer estimates capacity on a different thread. Windows
+        # commit can fall before the assessment actually opens new lanes.
+        # A declined expansion must not tear down healthy in-flight games.
+        existing = len(self.pool.lanes)
+        requested = min(self.workers, max(existing, len(self.remaining)))
+        for count in range(requested, existing, -1):
+            try:
+                self.pool.open_lanes(count)
+                return count
+            except MemoryPressure:
+                if count == 1:
+                    raise
+        if requested > existing:
+            league_capacity()  # Existing games must still be safe to run.
+        return min(requested, existing)
+
     def _play(self):
         pool = self.pool
         active, running = {}, {}
         pending = sorted(self.remaining, key=self._priority)
         while self.remaining:
-            limit = self.workers
             if not self.stop.is_set():
-                if limit > len(pool.lanes):
-                    pool.open_lanes(limit)
+                limit = self._lane_limit()
                 for lane in range(limit):
                     if lane in running:
                         continue

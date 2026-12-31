@@ -70,6 +70,25 @@ class PlayLessons(TestCase):
             self.assertTrue(future[15, 0, -3:].isnan().all())
             self.assertLess(future[15, 0, 9], 0.)  # actual ball displacement after 1 s
 
+    def test_declined_worker_growth_keeps_live_games_and_respects_memory_guards(self):
+        from league_workers import Round, MemoryPressure
+        pool = Mock(lanes=[object(), object()])
+        work = Round(pool, 8, list(range(4)), {}, None, None, 1, ())
+        with patch("league_workers.league_capacity") as capacity:
+            pool.open_lanes.side_effect = [MemoryPressure(), None]
+            self.assertEqual(work._lane_limit(), 3)
+            self.assertEqual([c.args[0] for c in pool.open_lanes.call_args_list], [4, 3])
+            pool.open_lanes.side_effect = MemoryPressure()
+            self.assertEqual(work._lane_limit(), 2)
+            capacity.assert_called_once_with()
+            capacity.side_effect = MemoryPressure()
+            with self.assertRaises(MemoryPressure):
+                work._lane_limit()
+            pool.lanes = []
+            with self.assertRaises(MemoryPressure):
+                work._lane_limit()
+            pool.close.assert_not_called()
+
     def test_memory_retry_respects_worker_budget_and_keeps_completed_games(self):
         from league_workers import Round, MemoryPressure
         pool = Mock(restarts=0)
