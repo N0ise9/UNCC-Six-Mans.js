@@ -45,16 +45,26 @@ def window(x, reset, main, owner=None, length=6, *, memory=None):
     return samples.contiguous() if memory is None else torch.cat((samples, memory), 2)
 
 
-def boost_history(x, rows, owner_ticks):
-    # The measured fuel already includes this interval's burn. With the
-    # *next* active flag as target, today's flag is the last executed action.
-    # Do not import commands across a cut or replace missing with "released".
-    boost = rows[:, 16:].view(len(rows), -1, 21)[..., 17]
-    valid = torch.zeros_like(boost, dtype=torch.bool)
-    valid[1:] = _links(rows) & ((boost[1:] == 0.) | (boost[1:] == 1.))
-    x[..., -11] = torch.where(valid, boost, 0.)
-    signed = torch.where(valid, 2*boost-1, 0.)
-    x[..., imitation.BASE_WIDTH+imitation.V3_WIDTH+6] = signed[owner_ticks]
+def button_history(x, rows, owner_ticks, *, large):
+    """Observed controls of the interval ending at this packet.
+
+    Fuel already reflects boost use. The large driver's steering and
+    powerslide flags also arrive together with the measured turn. Keep
+    that pair together even for a one-packet tap or an airborne pre-slide.
+    """
+    count = 2 if large else 1
+    buttons = rows[:, 16:].view(len(rows), -1, 21)[..., 17:17+count]
+    valid = torch.zeros_like(buttons, dtype=torch.bool)
+    valid[1:] = _links(rows)[..., None] & ((buttons[1:] == 0.) | (buttons[1:] == 1.))
+    # At a midpoint only the immediate command advances. The signed
+    # history still belongs to the preceding main tick. Zero means unknown
+    # there, while -1 indicates a verified release.
+    x[..., -11:-11+count] = torch.where(valid, buttons, 0.)
+    signed = torch.where(valid, 2*buttons-1, 0.)
+    start = imitation.BASE_WIDTH+imitation.V3_WIDTH+6
+    x[..., start:start+count] = signed[owner_ticks]
+    if large:
+        return buttons[..., 1].masked_fill(~valid[..., 1], torch.nan)
 
 
 def steering_history(x, observed, owner_ticks):
@@ -91,7 +101,7 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
         # Share the GPU's tick assignments between both history encodings.
         owner = torch.searchsorted(main, torch.arange(len(x), device=x.device), right=True)-1
         owner_ticks = main[owner]
-        boost_history(x, rows, owner_ticks)
+        slide = button_history(x, rows, owner_ticks, large=large)
         s = slice(i-first, stop-first)
         memory = None
         if large:
@@ -111,6 +121,7 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
             # the overlap, deriving future targets or measuring transitions.
             # The first interval is unknown so the final target is NaN.
             actions[..., 1] = steering.roll(-1, 0)
+            actions[..., 7] = slide.roll(-1, 0)
             if validation:
                 plans = league_intent.targets(rows, actions)
             else:
@@ -318,10 +329,7 @@ def teach(students, rows, source, teacher, examples, seconds=None):
         batch = Examples(*(v[idx] for v in rows))
         guided = any(examples[name]+start < TRANSFER_END for name in students)
         target = reference(teacher, batch.x, batch.actions) if guided else None
-        if len(idx) == size and students:
-            batch = batch._replace(x=perturb(students, batch.x))
-        else:
-            imitation.perturb_history(batch.x, probability=.35)
+        batch = batch._replace(x=perturb(students, batch.x))
         for name, student in students.items():
             if seconds is not None:
                 a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)

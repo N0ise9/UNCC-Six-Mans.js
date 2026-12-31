@@ -196,11 +196,13 @@ def known_controls(x):
     recent[:, 10] = recent[:, :10].any(1)
 
 
-def perturb_history(x, probability=.85, *, order=None):
-    """Train recovery from a different last command, including held buttons.
+def perturb_history(x, probability=.85, *, order=None, preserve_buttons=False):
+    """Train recovery from a different last command.
 
     Zeroing input alone creates a recognizable missing-data token. Swapping in
     another seat's actual command keeps the previous-control fields realistic.
+    During large-driver timing lessons, a held button must never appear to
+    start or stop just because the previous controls were perturbed.
     """
     i = torch.randperm(len(x), device=x.device) if order is None else order
     swap = torch.rand((len(x), 1), device=x.device) < probability
@@ -209,7 +211,14 @@ def perturb_history(x, probability=.85, *, order=None):
     previous = x[:, -17:-9]
     known = recent[:, :11].any(1, keepdim=True)
     replace = swap & known & known[i]
-    recent.copy_(torch.where(replace, recent[i], recent))
+    if preserve_buttons:
+        # Preserve the signed buttons and jump duration at the main tick,
+        # plus the distinct immediate button states at each midpoint.
+        recent[:, :2] = torch.where(replace, recent[i, :2], recent[:, :2])
+        recent[:, 8:10] = torch.where(replace, recent[i, 8:10], recent[:, 8:10])
+        previous = previous[:, :5]
+    else:
+        recent.copy_(torch.where(replace, recent[i], recent))
     # The old flag identified swapped commands exactly. Draw availability
     # and the synthetic axes independently of whether the history was swapped.
     # Include neutral air controls, common when driving on the ground.
@@ -219,7 +228,7 @@ def perturb_history(x, probability=.85, *, order=None):
 
     # At a tactical boundary these are two encodings of the same command.
     # A midpoint instead receives the newer command since that boundary.
-    command = torch.cat((recent[:, :5], recent[:, 5:8] > 0), 1)
+    command = recent[:, :5] if preserve_buttons else torch.cat((recent[:, :5], recent[:, 5:8] > 0), 1)
     midpoint = torch.where(swap, previous[i], previous)
     mid_air = torch.rand((len(x), 1), device=x.device) < .25
     midpoint[:, 2:5] = torch.where(mid_air, torch.rand_like(midpoint[:, 2:5])*2-1, 0.)

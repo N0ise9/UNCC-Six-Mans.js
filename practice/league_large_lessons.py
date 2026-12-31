@@ -13,7 +13,43 @@ from league_large_accuracy import LargeAccuracy
 from league_design_lessons import Student, control_loss, joint_raw
 from league_design_sim import Step, distribution, advantage
 from league_execution import transition_loss
+from league_fuel import DEMO
 from match_freedom import _parameters, PRESSES
+
+
+def initiation_loss(logits, x, previous, target):
+    """Rank a fresh press above tempting waits on the same surface.
+
+    Raising all scores for one button equally cannot improve its ranking.
+    Ground takeoffs get their own comparison so easy airborne second jumps
+    cannot stand in for them. Keep pre-landing slides in the airborne group.
+    """
+    floor = x[:, 11] > .5
+    active = (x[:, 13] < .5) & (x[:, DEMO] < .5)
+    usable = torch.stack((floor | (x[:, -9] > .5), x[:, 10] > 0, torch.ones_like(floor)), 1)
+    ready = active[:, None] & usable & (previous == 0.) & (x[:, -12:-9] == 0.)
+    groups = torch.stack((floor, ~floor), 1)[:, :, None] & ready[:, None, :]
+    press = groups & (target[:, None, :] == 1.)
+    wait = groups & (target[:, None, :] == 0.)
+
+    # Log-mean-exp concentrates the comparison on the most confusable
+    # waits without a pairwise matrix. Policy logits are bounded. Use FP32
+    # and finite reductions even on empty CUDA graph warmups and short tails.
+    score = logits.float()[:, None, :]
+    count = wait.sum(0)
+    negative = ((score.exp()*wait).sum(0)/count.clamp_min(1)).clamp_min(1e-12).log()
+    contrast = F.softplus(.55 + negative - score)
+    # At full batch size, taper groups with fewer than eight starts.
+    # Never train a comparison without both a real start and a real wait.
+    weight = (count > 0)/press.sum(0).clamp_min(8)
+    rank = ((contrast*press).sum(0)*weight).sum()
+    # Ordering alone permits both scores to stay below the press threshold.
+    # Give real starts a small margin above it. This stops at ~56% and
+    # supplements the ordinary loss on waits, releases and holds. A second
+    # jump already has a strong signal and gets no extra upward pressure.
+    shortfall = ((.25-score).relu()*press).sum(0)*weight
+    return (.0125*rank + .006*shortfall[0, 0] + .0125*shortfall[:, 1].sum()
+            + .020*shortfall[:, 2].sum())
 
 
 class Reference(nn.Module):
@@ -97,10 +133,9 @@ class LargeStudent(Student):
     def button_weights(self, x, previous, target):
         """Emphasize real transitions only when the presented prior agrees.
 
-        The input augmentation can substitute another seat's command. A
-        recorded press paired with a substituted held button still teaches
-        the ordinary control target, but cannot teach the onset. At a
-        midpoint the immediate command supersedes the main tick's copy.
+        Ordinary replay augmentation preserves buttons. A missing or
+        disputed prior still cannot teach a transition. At a midpoint
+        the immediate command supersedes the main tick's copy.
         """
         aligned = x[:, -12:-9] == previous
         start = aligned & (previous == 0.) & (target == 1.)
@@ -121,12 +156,15 @@ class LargeStudent(Student):
         boundary = play.LABELS+play.WIDTH+sequence.WIDTH
         planning = 0.
         execution = 0.
+        initiation = 0.
         if labels.shape[1] > boundary:
             import league_intent
             targets, previous = labels[:, boundary:].split((league_intent.WIDTH, 3), 1)
             planning = league_intent.objective(intent, targets)
             buttons_loss = (terms[:, 5:]*self.button_weights(x, previous, y[:, 5:])).sum(1)
             execution = transition_loss(raw, self.bias, x[:, -12:-9], y[:, 5:], previous)
+            logits = _parameters(raw, torch.tanh)[2]+self.bias
+            initiation = initiation_loss(logits, x, previous, y[:, 5:])
         else:
             buttons_loss = terms[:, 5:].sum(1)
         controls = terms[:, :2].sum(1)+.4*stick+.65*buttons_loss+.35*execution
@@ -144,7 +182,7 @@ class LargeStudent(Student):
         motion = F.smooth_l1_loss(future, z.nan_to_num(), beta=.2, reduction="none")*z.isfinite()
         anticipate = play.objective(tactical, labels[:, play.LABELS:play.LABELS+play.WIDTH])
         actions = sequence.objective(plan, labels[:, boundary-sequence.WIDTH:boundary])
-        return (loss+.25*motion.mean(1)+.08*anticipate+.35*actions+.55*planning).mean()
+        return (loss+.25*motion.mean(1)+.08*anticipate+.35*actions+.55*planning).mean()+initiation
 
 
 def _objective(student, x, mid, past, a, b, refined, old, advantage, returns):

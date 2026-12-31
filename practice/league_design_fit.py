@@ -1,4 +1,5 @@
 """CUDA graph for one fixed-size design imitation step, including fused AdamW."""
+
 import warnings
 
 import torch
@@ -11,7 +12,7 @@ import league_imitation as imitation
 class HistoryGraph:
     """One shared augmentation draw, before any design sees the batch."""
 
-    def __init__(self, x):
+    def __init__(self, x, *, preserve_buttons=False):
         self.x = torch.zeros_like(x)
         self.order = torch.zeros(len(x), dtype=torch.int64, device=x.device)
         self.owner = torch.cuda.current_stream(x.device)
@@ -21,11 +22,16 @@ class HistoryGraph:
             # Warmup must never consume random draws from the trainer. PyTorch
             # advances the same CUDA generator exactly once per real replay.
             with torch.random.fork_rng(devices=[x.device]), torch.cuda.stream(stream):
+                options = dict(
+                    probability=0.35,
+                    order=self.order,
+                    preserve_buttons=preserve_buttons,
+                )
                 for _ in range(3):
-                    imitation.perturb_history(self.x, probability=.35, order=self.order)
+                    imitation.perturb_history(self.x, **options)
                 self.graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(self.graph, stream=stream):
-                    imitation.perturb_history(self.x, probability=.35, order=self.order)
+                    imitation.perturb_history(self.x, **options)
         finally:
             self.owner.wait_stream(stream)
 
@@ -39,21 +45,25 @@ class HistoryGraph:
 
 
 def perturb(students, x):
-    """Used only for full minibatches. Tails always retain their exact shape."""
+    """Apply the same augmentation to full batches and exact-shape tails."""
     first = next(iter(students.values()))
-    if first.capture and first.history_graph is None:
+    preserve_buttons = first.model.name == "large"
+    capture = first.capture and len(x) == first.batch_size
+    if capture and first.history_graph is None:
         graph = False
-        if torch.cuda.mem_get_info(x.device)[0] >= 2*2**30:
+        if torch.cuda.mem_get_info(x.device)[0] >= 2 * 2**30:
             try:
-                graph = HistoryGraph(x)
+                graph = HistoryGraph(x, preserve_buttons=preserve_buttons)
             except (RuntimeError, NotImplementedError, MemoryError) as exc:
-                warnings.warn(f"Using ordinary history augmentation after capture failed: {exc}")
+                warnings.warn(
+                    f"Using ordinary history augmentation after capture failed: {exc}"
+                )
         for student in students.values():
             student.history_graph = graph
     graph = first.history_graph
-    if first.capture and graph and graph.owner == torch.cuda.current_stream(x.device):
+    if capture and graph and graph.owner == torch.cuda.current_stream(x.device):
         return graph.apply(x)
-    imitation.perturb_history(x, probability=.35)
+    imitation.perturb_history(x, probability=0.35, preserve_buttons=preserve_buttons)
     return x
 
 
@@ -62,16 +72,22 @@ class FitGraph:
 
     @classmethod
     def create(cls, student, batch, teacher):
-        group, = student.optimizer.param_groups
-        if (not group["fused"] or group["amsgrad"] or group["maximize"]
-                or torch.cuda.mem_get_info(batch.x.device)[0] < 2*2**30):
+        (group,) = student.optimizer.param_groups
+        if (
+            not group["fused"]
+            or group["amsgrad"]
+            or group["maximize"]
+            or torch.cuda.mem_get_info(batch.x.device)[0] < 2 * 2**30
+        ):
             return None
         try:
             return cls(student, batch, teacher)
         except (RuntimeError, NotImplementedError, MemoryError) as exc:
             # No real update has run. Once replay has been submitted, errors
             # must propagate rather than risk applying an update twice.
-            warnings.warn(f"Design {student.model.name} using ordinary AdamW after capture failed: {exc}")
+            warnings.warn(
+                f"Design {student.model.name} using ordinary AdamW after capture failed: {exc}"
+            )
             return None
 
     def __init__(self, student, batch, teacher):
@@ -91,8 +107,11 @@ class FitGraph:
         for p in student.params:
             state = student.optimizer.state[p]
             if not state:
-                state.update(step=torch.zeros((), device=device), exp_avg=torch.zeros_like(p),
-                             exp_avg_sq=torch.zeros_like(p))
+                state.update(
+                    step=torch.zeros((), device=device),
+                    exp_avg=torch.zeros_like(p),
+                    exp_avg_sq=torch.zeros_like(p),
+                )
             else:
                 state["step"] = state["step"].to(device)
         owner = torch.cuda.current_stream(device)
@@ -117,17 +136,30 @@ class FitGraph:
         loss = student.objective(self.data, self.target, self.guide)
         self.loss = loss.detach()
         loss.backward()
-        norm = nn.utils.clip_grad_norm_(student.params, 1.)
+        norm = nn.utils.clip_grad_norm_(student.params, 1.0)
         self.blocked.logical_or_(~(norm.isfinite() & self.loss.isfinite()))
-        group, = student.optimizer.param_groups
+        (group,) = student.optimizer.param_groups
         params = [p for p in student.params if p.grad is not None]
         states = [student.optimizer.state[p] for p in params]
         with torch.no_grad():
-            adamw(params, [p.grad for p in params], [v["exp_avg"] for v in states],
-                  [v["exp_avg_sq"] for v in states], [], [v["step"] for v in states],
-                  fused=True, capturable=True, found_inf=self.blocked, lr=self.rate,
-                  amsgrad=False, maximize=False, beta1=group["betas"][0], beta2=group["betas"][1],
-                  weight_decay=group["weight_decay"], eps=group["eps"])
+            adamw(
+                params,
+                [p.grad for p in params],
+                [v["exp_avg"] for v in states],
+                [v["exp_avg_sq"] for v in states],
+                [],
+                [v["step"] for v in states],
+                fused=True,
+                capturable=True,
+                found_inf=self.blocked,
+                lr=self.rate,
+                amsgrad=False,
+                maximize=False,
+                beta1=group["betas"][0],
+                beta2=group["betas"][1],
+                weight_decay=group["weight_decay"],
+                eps=group["eps"],
+            )
 
     def step(self, batch, teacher, guide, lr):
         for dest, source in zip(self.data, batch, strict=True):

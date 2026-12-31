@@ -34,6 +34,21 @@ def _without_legacy_steering(x, labels):
     return x, labels
 
 
+def _without_legacy_slide(x, labels):
+    # The packet after each isolated sample is unavailable. Remove only
+    # superseded slide history, labels and forecasts. The physical turn,
+    # steering and evidence about the other buttons are still useful.
+    x, labels = x.clone(), labels.clone()
+    x[:, [INPUTS-10, BASE_WIDTH+V3_WIDTH+7]] = 0.
+    labels[:, [7, -1]] = torch.nan  # target and previous button
+    start = 8 + FORECAST + play.LABELS + play.WIDTH
+    labels[:, start+7:start+8*len(sequence.HORIZONS):8] = torch.nan
+    plan = start + sequence.WIDTH
+    # Each intent horizon records three starts followed by three releases.
+    labels[:, plan+2:plan+intent.COMMANDS:3] = torch.nan
+    return x, labels
+
+
 def _picks(batch, rng):
     """Weighted draws without replacement. Small random keys survive across chunks."""
     controls = batch.actions
@@ -87,7 +102,7 @@ class Retention:
         self.cursor = self.reviewed = self.rehearsals = 0
         self.banks = {k: dict(recent=[], archive=[], older=0, credit=0) for k in _KEYS}
         if saved is not None:
-            if saved.get("version") not in (1, 2, 3, 4) or set(saved["banks"]) != set(_KEYS):
+            if saved.get("version") not in (1, 2, 3, 4, 5) or set(saved["banks"]) != set(_KEYS):
                 raise ValueError("Unknown retention checkpoint")
             self.rng.bit_generator.state = saved["rng"]
             self.cursor, self.reviewed, self.rehearsals = (saved[k] for k in ("cursor", "reviewed", "rehearsals"))
@@ -123,6 +138,8 @@ class Retention:
                         prior = labels[:, -3]
                         conflict = prior.isfinite() & (x[:, INPUTS-12] != prior)
                         labels[conflict, 5] = torch.nan
+                    if saved["version"] < 5:
+                        x, labels = _without_legacy_slide(x, labels)
                     checked.append((trained, (clocks, x, labels)))
                 self.banks[key] = dict(recent=checked[:len(recent)], archive=checked[len(recent):],
                                        older=older, credit=bank["credit"])
@@ -194,7 +211,7 @@ class Retention:
         return None
 
     def state(self):
-        return dict(version=4, rng=self.rng.bit_generator.state, cursor=self.cursor,
+        return dict(version=5, rng=self.rng.bit_generator.state, cursor=self.cursor,
                     rehearsals=self.rehearsals, reviewed=self.reviewed, banks=self.banks)
 
     def report(self):

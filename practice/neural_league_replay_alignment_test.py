@@ -176,3 +176,24 @@ class ReplayAlignment(TestCase):
         search["replayAlignment"] = VERSION+1
         with self.assertRaises(ValueError):
             migrate(saved)
+
+    def test_v3_preserves_shot_drill_and_older_panels_when_slide_clock_changes(self):
+        old = dict(alignment=2, rows=[dict(trained=7)], best={})
+        panel = dict(rows=[dict(trained=9, values=dict(positioning=17, handbrake=.7))],
+                     best=dict(positioning=17, handbrake=.7))
+        design = dict(name="large", drills=dict(positioning=17), validation=dict(buttons=.9))
+        search = dict(replayAlignment=3, trained=10, progress=panel, designs=[design],
+                      practiceTiming=[[1, 2, 3]]*3)
+        saved = dict(search=search, students=dict(large=dict(metrics=[[2]])),
+                     learning=dict(priorProgress=old))
+        migrate(saved)
+        archive = saved["learning"]["priorProgress"]
+        self.assertIs(archive["previous"], old)
+        self.assertEqual(archive["best"]["handbrake"], .7)
+        self.assertEqual(panel["best"], dict(positioning=17))
+        self.assertEqual(panel["rows"][0]["values"], design["drills"])
+        self.assertNotIn("practiceTiming", search)
+        self.assertEqual(panel["next"], 10)
+        self.assertIsNone(design["validation"])
+        migrate(saved)
+        self.assertIs(archive, saved["learning"]["priorProgress"])

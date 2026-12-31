@@ -3,21 +3,22 @@ from league_progress import DRILLS
 from league_stability import Stability
 
 
-VERSION = 3  # v2 aligned steering. v3 aligns jump history and measures midpoint coverage.
+# v2 aligned steering. v3 aligned jump history and added midpoint coverage.
+VERSION = 4  # Align powerslide with the steering interval.
 
 
 def migrate(saved):
     """Keep the exact games, weights, optimizer state and independent results.
 
     The previous command influences all replay predictions. Start a fresh
-    panel on the same games. Physical drills other than shot coverage still
-    compare like for like. Retention handles its own sample format separately.
+    panel on the same games. The shot coverage drill changed only in v3.
+    Retention handles its own sample format separately.
     """
     if saved is None:
         return
     search = saved["search"]
     version = search.get("replayAlignment", 1)
-    if type(version) is not int or version not in (1, 2, VERSION):
+    if type(version) is not int or not 1 <= version <= VERSION:
         raise ValueError("Unknown large-driver replay alignment")
     if version == VERSION:
         return
@@ -28,18 +29,19 @@ def migrate(saved):
         # Keep the retired measurements in the checkpoint, out of the live
         # trend lines. No replay bytes or additional weights are copied.
         old = search["progress"]
-        learning["priorProgress"] = dict(alignment=version, best=old["best"], rows=old["rows"])
+        learning["priorProgress"] = dict(alignment=version, best=old["best"], rows=old["rows"],
+                                         previous=learning.get("priorProgress"))
     saved["students"]["large"]["metrics"] = []
     for design in search["designs"]:
         if design["name"] == "large":
             design["validation"] = None
-            if design.get("drills"):
+            if version < 3 and design.get("drills"):
                 design["drills"].pop("positioning", None)
     search.pop("practiceTiming", None)
     panel = search.get("progress")
     if panel is not None:
         def drills(values):
-            return {k: v for k, v in values.items() if k in DRILLS and k != "positioning"}
+            return {k: v for k, v in values.items() if k in DRILLS and (version >= 3 or k != "positioning")}
         panel["rows"] = [dict(row, values=values) for row in panel["rows"]
                          if (values := drills(row["values"]))]
         panel["best"] = drills(panel["best"])

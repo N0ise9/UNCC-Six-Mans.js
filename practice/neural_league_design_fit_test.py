@@ -30,6 +30,33 @@ def sample(n, device):
 
 
 class FitTests(unittest.TestCase):
+    def test_large_teach_keeps_button_history_in_full_and_tail_batches(self):
+        from league_large_lessons import LargeStudent
+
+        student = LargeStudent("cpu")
+        n = student.batch_size + 257
+        data = sample(n, "cpu")
+        x = data.x
+        start = lessons.imitation.BASE_WIDTH + lessons.imitation.V3_WIDTH
+        x[:, 0] = torch.arange(n)
+        x[:, 193] = torch.arange(n) % 2
+        recent = x[:, start:start+12]
+        recent[:, 5:8] = recent[:, 5:8].round()*2-1
+        recent[:, 11] *= recent[:, 5]
+        # A refinement has a newer command than its main tick.
+        x[:, -12:-9] = (recent[:, 5:8] > 0).float()
+        x[1::2, -12:-9] = 1.-x[1::2, -12:-9]
+        x[::17, start+5:start+8] = 0.  # Missing signed history stays unknown.
+        with patch.object(student, "fit", return_value=0.) as fit:
+            lessons.teach({"large": student}, data, "ssl", None, {"large": lessons.TRANSFER_END})
+        batches = [call.args[0].x for call in fit.call_args_list]
+        self.assertEqual([len(a) for a in batches], [student.batch_size, 257])
+        for after in batches:
+            before = x[after[:, 0].long()]
+            for cols in (slice(start+5, start+8), start+11, slice(-12, -9)):
+                self.assertTrue(torch.equal(before[:, cols], after[:, cols]))
+            self.assertFalse(torch.equal(before[:, -17:-15], after[:, -17:-15]))
+
     def test_no_reference_after_transfer_ends_for_all_students(self):
         student = lessons.Student("baseline", "cpu")
         teacher = DirectLearner("cpu").model.requires_grad_(False)
@@ -105,6 +132,22 @@ class CudaFitTests(unittest.TestCase):
         del students
         gc.collect()
         self.assertIsNone(graph())
+
+    def test_large_button_history_matches_eager_on_capture_replay_and_tail(self):
+        from league_large_lessons import LargeStudent
+
+        student = LargeStudent("cuda")
+        for n in (student.batch_size, 37, student.batch_size):
+            x = sample(n, "cuda").x
+            initial = torch.cuda.get_rng_state()
+            expected = x.clone()
+            lessons.imitation.perturb_history(expected, probability=.35, preserve_buttons=True)
+            rng = torch.cuda.get_rng_state()
+            torch.cuda.set_rng_state(initial)
+            result = lessons.perturb({"large": student}, x)
+            self.assertTrue(student.history_graph)
+            self.assertTrue(torch.equal(torch.cuda.get_rng_state(), rng))
+            self.assertTrue(torch.equal(result, expected))
 
     def test_reloaded_optimizer_replaces_captured_state_and_releases_old_graph(self):
         student = lessons.Student("joint", "cuda")
