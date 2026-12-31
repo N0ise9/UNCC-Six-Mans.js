@@ -2,7 +2,7 @@
 // identities out of the dashboard, even if future writers add more fields.
 import fs from "node:fs";
 import path from "node:path";
-import { architectures, rankingProgress, shadowAudit } from "./practice-competitive.mjs";
+import { architectures, rankingProgress, shadowAudit, shadowReview } from "./practice-competitive.mjs";
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const bit = n => n === 0 || n === 1;
@@ -165,8 +165,10 @@ function project(row, source) {
     frames.push(sample);
   }
   const audit = full && !lan && shadowAudit(row.shadowAudit);
+  const review = full && !lan && shadowReview(row.shadowReview);
   return { version, source, driver, generation, updated, rival, side, mode, frames,
     ...(audit ? { shadowAudit:audit } : {}),
+    ...(review ? { shadowReview:review } : {}),
     ...(design ? { architecture:row.architecture, hiddenWidth:row.hiddenWidth } : {}),
     ...(typeof row.precision === "boolean" ? { precision: row.precision } : {}),
     ...(league !== undefined && row.contactCredit === true ? { contactCredit: true } : {}),

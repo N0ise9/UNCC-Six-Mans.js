@@ -172,6 +172,7 @@ class DesignTrace(Trace):
                     frame["planning"] = data
             if self.world is not None and self.world.counts["updates"]:
                 packet["shadowAudit"] = dict(self.world.shadow)
+                packet["shadowReview"] = self.world.review.state()
                 self._shadow(packet["frames"], x, second, actions)
         packet.update(architecture=self.name, hiddenWidth=student.model.width, rival="self")
         return packet

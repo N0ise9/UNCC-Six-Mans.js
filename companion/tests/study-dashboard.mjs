@@ -2444,6 +2444,10 @@ async function verify(firstVisit, skills) {
             others:298,other:102,otherError:114,otherBase:155}))},
         shadow:{version:1,origins:30,changed:20,won:12,lost:3,tied:5},
         previousShadow:{version:1,origins:80,changed:42,won:12,lost:22,tied:8},
+        review:{version:1,
+          ground:{training:150,origins:9,changed:6,won:4,lost:1,tied:1,rejected:57,better:5,equal:32,worse:20,missed:2,regret:.36},
+          aerial:{training:70,origins:3,changed:0,won:0,lost:0,tied:0,rejected:21,better:3,equal:16,worse:2,missed:1,regret:.6},
+          defense:{training:68,origins:0,changed:0,won:0,lost:0,tied:0,rejected:0,better:0,equal:0,worse:0,missed:0,regret:0}},
         transfers:61,replay,alternatives:{batches:1,pairs:10,correct:7.5,horizons:horizons.map(h=>
           h.ms===2000?{...h,samples:0,touches:0,car:null,carBase:null,ball:null,ballBase:null,touch:null,touchBase:null}:
           {...h,ball:41})}});
@@ -2465,6 +2469,12 @@ async function verify(firstVisit, skills) {
         byId("leagueRankHistory").textContent.includes("22 worse")&&
         cells("leagueCalibration",1).endsWith("159 / 210|135 / 111|102 / 114|298|155"),
         "Planner mixed old and new results or mislabeled calibration");
+      check(visible("leagueReview")&&!byId("leagueReview").open&&
+        byId("leagueReviewSummary").textContent.includes("3 of 6 driver picks"),"Wrong scope for missed alternatives");
+      byId("leagueReview").querySelector("summary").click();
+      check(visible("leagueReviewTable")&&cells("leagueReviewTable",0)==="Ground|150|9|6|4 · 1 · 1|2 / 3|57|5 · 32 · 20|0.04"&&
+        cells("leagueReviewTable",1)==="Aerial|70|3|0|—|1 / 3|21|3 · 16 · 2|0.2"&&
+        cells("leagueReviewTable",2)==="Defense|68|0|0|—|—|0|—|—","Mixed training, picks and rejected moves");
       layout();
       architecture.world.alternatives=null;
       delete architecture.world.planner;

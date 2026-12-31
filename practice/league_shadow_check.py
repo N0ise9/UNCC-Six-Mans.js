@@ -3,15 +3,37 @@ import torch
 
 from gpu_match import HZ
 from league_branches import COPIES
-from league_shadow import SLOTS
+from league_shadow import SLOTS, PLAYS
 from match_freedom import _parameters
 
 
-def _simulate(practice, student, probe, seed, copies, plan):
+def _qualified(rows, steps, ids, kinds):
+    """Reject a whole group if any twin failed to reach the required situation."""
+    if not steps:
+        return torch.ones(len(ids), dtype=torch.bool, device=ids.device)
+    # Warmup is real physics. A goal, demolition or early touch changes the
+    # question. Do not score it as a training failure or an easy success.
+    active = torch.stack([row.active for row in rows[:steps+1]]).all(0)
+    interrupted = torch.stack([row.terminal for row in rows[:steps]]).any(0)
+    touch = torch.stack([row.x[:, 14] > .5 for row in rows[1:steps+1]]).any(0)
+    valid = (active & ~interrupted & ~touch).view(len(ids), -1).all(1)
+    x = rows[steps].x[ids]
+    z = x[..., 2]*2050.
+    ball_z = z+x[..., 17]*2050.
+    aerial = (x[..., 11] < .5) & (z >= 140.) & (ball_z >= 310.)
+    # Feature 27 comes from the simulator's unchallenged goal forecast.
+    defense = (x[..., 27] > .5) & (x[..., 19] < 0.)
+    is_air = torch.tensor([kind == "aerial" for kind in kinds], device=ids.device)
+    return valid & torch.where(is_air[:, None], aerial, defense).all(1)
+
+
+def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=None, capture=False):
     """The first copy is a reactive driver. Only focal alternatives can change."""
     (state, clock), info = probe.prepared
-    count, cars = len(info.actors), info.mode*2
-    if (not count or len(state) != count*COPIES or len(clock) != len(state)
+    total, cars = len(info.actors), info.mode*2
+    stop = total if stop is None else stop
+    count = stop-start
+    if (not 0 <= start < stop <= total or len(state) != total*COPIES or len(clock) != len(state)
             or any(not 0 <= seat < cars for seat in info.actors)):
         raise ValueError("Expected one focal seat per replay group")
     device = state.device
@@ -19,14 +41,21 @@ def _simulate(practice, student, probe, seed, copies, plan):
     # for every car in each copy, including both teammates and opponents.
     prior, previous = probe.seats()
     groups = torch.arange(count, device=device)
-    origin = (groups*COPIES).repeat_interleave(copies)
+    origin = ((groups+start)*COPIES).repeat_interleave(copies)
     initial = state.index_select(0, origin), clock.index_select(0, origin)
     prior = prior.unflatten(0, (len(state), cars)).index_select(0, origin).flatten(0, 1)
     previous = previous.index_select(0, origin)
-    baseline = groups*(copies*cars)+torch.as_tensor(info.actors, device=device)
+    baseline = groups*(copies*cars)+torch.as_tensor(info.actors[start:stop], device=device)
     ids = baseline[:, None]+torch.arange(copies, device=device)*cars
     proposed = ids[:, 1:]
-    slot = 0
+    setup = getattr(probe, "warmup", None)
+    if setup is not None:
+        if (setup.shape != (total, 14, 8) or setup.device != device or
+                any(k not in ("aerial", "defense") for k in info.kinds)):
+            raise ValueError("Invalid planning setup")
+        setup = setup[start:stop]
+    steps = 0 if setup is None else setup.shape[1]//2
+    slot = -2*steps
     inputs = changed = commands = None
 
     def drive(x, history):
@@ -35,6 +64,10 @@ def _simulate(practice, student, probe, seed, copies, plan):
         raw, hidden = student.model(x, history)
         mean, _, shift = _parameters(raw, torch.tanh)
         action = torch.cat((mean.clamp(-1., 1.), (shift+student.bias >= 0).float()), -1)
+        if slot < 0:
+            action[ids] = setup[:, slot+2*steps, None, :]
+            slot += 1
+            return action
         if slot == 0:
             inputs = x[baseline], hidden[baseline], action[baseline]
             commands, changed = plan(*inputs)
@@ -50,8 +83,13 @@ def _simulate(practice, student, probe, seed, copies, plan):
         slot += 1
         return action
 
-    rows, _ = practice.play({"large": student}, info.mode, initial, seed, 2*HZ,
+    # The extra observation is needed only for the two-second motion label.
+    # Neither its reward nor the setup's rewards belong in the comparison.
+    rows, _ = practice.play({"large": student}, info.mode, initial, seed, steps+2*HZ+int(capture),
                             prior=prior, previous=previous, review=drive)
+    keep = _qualified(rows, steps, ids, info.kinds[start:stop] if steps else ())
+    samples = rows[steps:] if capture else None
+    rows = rows[steps:steps+2*HZ]
     earned = torch.stack([row.earned for row in rows])[:, ids]
     active = torch.stack([row.active for row in rows])[:, ids]
     terminal = torch.stack([row.terminal for row in rows])[:, ids]
@@ -59,16 +97,18 @@ def _simulate(practice, student, probe, seed, copies, plan):
     # resume credit, even when only one side of the comparison has ended.
     valid = active.clone()
     valid[1:] &= (terminal[:-1] | ~active[:-1]).cumsum(0) == 0
-    return inputs, commands, changed, earned.masked_fill(~valid, 0.).sum(0)
+    return inputs, commands, changed, earned.masked_fill(~valid, 0.).sum(0), keep, samples
 
 
 @torch.no_grad()
-def train_pairs(practice, student, handover, seed, propose):
+def train_pairs(practice, student, handover, seed, propose, *, capture=None):
     """Fit only from training handovers. Return three prefixes, four raw returns.
 
     No replay action after the reset participates. Copy zero drives freely on
     every slot. Each other copy returns to the same driver after 200 ms.
     """
+    if getattr(handover, "held_out", False):
+        raise ValueError("Held-out starts cannot supply planner training examples")
     if handover.prepared is None:
         return None
     device = handover.prepared[0][0].device
@@ -90,10 +130,52 @@ def train_pairs(practice, student, handover, seed, propose):
         if device.type == "cuda":
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(seed)
-        inputs, commands, _, totals = _simulate(practice, student, handover, seed, COPIES, alternatives)
+        inputs, commands, _, totals, keep, rows = _simulate(
+            practice, student, handover, seed, COPIES, alternatives, capture=capture is not None)
     if not totals.isfinite().all():
         raise ValueError("Invalid training simulation reward")
-    return (*inputs, commands, totals)
+    if capture is not None:
+        capture.update(rows=rows, keep=keep)
+    if getattr(handover, "warmup", None) is None:
+        return (*inputs, commands, totals)
+    selected = keep.nonzero().flatten()
+    if not len(selected):
+        return None
+    return tuple(t.index_select(0, selected) for t in (*inputs, commands, totals))
+
+
+@torch.no_grad()
+def evaluate_all(practice, student, probe, seed, rank):
+    """Run every unchosen option too, even when the planner retained the driver."""
+    if getattr(probe, "held_out", True) is False:
+        raise ValueError("Training starts cannot supply held-out comparisons")
+    info = probe.prepared[1]
+    kinds, picks, outcomes = [], [], []
+    choice = None
+
+    def decision(x, hidden, action):
+        nonlocal choice
+        choice, commands = rank(x, hidden, action)
+        if (choice.shape != (len(x),) or choice.dtype != torch.long or choice.device != x.device
+                or commands.shape != (len(x), PLAYS, SLOTS, 8) or commands.device != x.device):
+            raise ValueError("Expected a pick and all seven alternatives per start")
+        # Slot zero drives freely. Its displayed constant-input forecast is
+        # never substituted for its reactive controls.
+        return commands[:, 1:], None
+
+    # Respect the 64-field physics graph, even for 16 replay origins.
+    size = 64//PLAYS
+    for start in range(0, len(info.actors), size):
+        stop = min(len(info.actors), start+size)
+        _, _, _, totals, keep, _ = _simulate(practice, student, probe, seed, PLAYS,
+                                            decision, start=start, stop=stop)
+        labels = (info.kinds[start:stop] if getattr(probe, "warmup", None) is not None
+                  else ("ground",)*(stop-start))
+        selected = keep.nonzero().flatten()
+        kinds.extend(labels[i] for i in selected.tolist())
+        picks.append(choice.index_select(0, selected))
+        outcomes.append(totals.index_select(0, selected))
+    return kinds, torch.cat(picks), torch.cat(outcomes)
 
 
 @torch.no_grad()
@@ -109,7 +191,7 @@ def evaluate(practice, student, probe, seed, select):
             raise ValueError("Expected one choice and six controls per replay group")
         return commands[:, None], choice[:, None] != 0
 
-    _, _, changed, totals = _simulate(practice, student, probe, seed, 2, decision)
+    _, _, changed, totals, _, _ = _simulate(practice, student, probe, seed, 2, decision)
     changed = changed[:, 0]
     delta = totals[:, 1]-totals[:, 0]
     n, won, lost, invalid = torch.stack((changed.sum(), (changed & (delta > .001)).sum(),

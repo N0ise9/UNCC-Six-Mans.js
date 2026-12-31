@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from league_branches import COPIES
 from league_large_cpu import WIDTH
 from league_planner import Planner
+from league_planning_review import Review
 from league_world_data import HORIZONS, Samples
 
 
@@ -155,6 +156,7 @@ class World:
         if saved and "previousShadow" in saved and "planner" not in saved:
             raise ValueError("Missing saved advisory model")
         self.planner = Planner(device, saved and saved.get("planner"))
+        self.review = Review(saved and saved.get("review"))
         self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
         # Old comparisons used the hand-written ranking. Keep those results
         # separately, so they cannot affect the learned planner's record.
@@ -182,12 +184,14 @@ class World:
         return dict(version=1, counts=dict(self.counts), models=self.models.state_dict(),
                     optimizer=self.optimizer.state_dict(), replay=list(self.replay.rows),
                     alternatives=list(self.alternatives.rows), shadow=dict(self.shadow),
-                    previousShadow=dict(self.previous_shadow), planner=self.planner.state())
+                    previousShadow=dict(self.previous_shadow), planner=self.planner.state(),
+                    review=self.review.state())
 
     def report(self):
         return dict(version=1, **self.counts, replay=self.replay.result(),
                     alternatives=self.alternatives.result(), shadow=dict(self.shadow),
-                    previousShadow=dict(self.previous_shadow), planner=self.planner.report())
+                    previousShadow=dict(self.previous_shadow), planner=self.planner.report(),
+                    review=self.review.state())
 
     @staticmethod
     def embedding(student, batch):
@@ -209,7 +213,7 @@ class World:
                 self.planner.validate(batch, hidden, output[0], cars)
 
     @torch.enable_grad()
-    def learn(self, student, batch, *, simulation=False, grouped=False, cars=None):
+    def learn(self, student, batch, *, simulation=False, grouped=False, cars=None, forecast_only=False):
         if not len(batch.x):
             return
         if grouped and (not simulation or len(batch.x) % COPIES):
@@ -229,11 +233,15 @@ class World:
         for model in self.models:
             nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
         self.optimizer.step()
-        self.planner.learn(batch, hidden, outputs[0], cars)
+        self.planner.learn(batch, hidden, outputs[0], cars, imitate=not forecast_only)
         self.counts["updates"] += 1
         self.counts["simulationSamples" if simulation else "replaySamples"] += count
         if grouped:
             self.counts["trainingGroups"] += int(usable.view(-1, COPIES).any(1).sum())
+        # Forced alternatives can teach physics even when they lose. Preserve
+        # the original rehearsal sample and never imitate an unscored choice.
+        if forecast_only:
+            return
         # Only a bounded training sample survives until the same game's
         # rehearsal. Keep all four members of every selected alternative.
         self.pending = Samples(*(v[:256].detach().clone() for v in batch)), grouped

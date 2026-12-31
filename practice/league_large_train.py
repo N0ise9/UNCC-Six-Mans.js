@@ -205,6 +205,10 @@ class LargeTraining(Search):
         if self.world is not None:
             if self.world_probe is not None:
                 self.sim.validate_world(student, self.world_probe, self.world, 901022+self.s["validation"])
+                # Synthetic evaluation continues when this held-out replay
+                # does not contain any usable grounded reset positions.
+                if self.world.planner.ready:
+                    self.sim.check_scenarios(student, self.world, self.s["validation"]//4)
                 self.world_probe = None
             self.world.pending = None
             self.s["world"] = self.world.report()
@@ -222,7 +226,7 @@ class LargeTraining(Search):
         self.world.validate(student, data, cars=labels["cars"])
         if not count and self.s["validation"] % 4 == 0:
             self.world_probe = Handover(frames, 901023+self.s["validation"], student.bias.device,
-                                        "alternatives", None)
+                                        "alternatives", None, held_out=True)
         if self.world_probe is not None:
             self.world_probe.collect(batch.history, batch.x, count)
 
@@ -247,7 +251,7 @@ class LargeTraining(Search):
             plan["focus"] = rehearsal_focus(plan["targeted"], self.s["practiceTiming"])
             kind = block(plan["replay"], self.s["pendingRegulation"])
             self.handover = Handover(frames, 104322+self.s["trained"], student.bias.device,
-                                     kind, plan["focus"]) if kind else None
+                                     kind, plan["focus"], held_out=False) if kind else None
         if self.handover is not None:
             self.handover.collect(batch.history, batch.x, count)
 

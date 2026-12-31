@@ -217,13 +217,22 @@ test("only complete world forecasts and reconciled held-out totals survive, inde
     change(bad);
     assert.equal(project(bad).frames[0].shadow,undefined);
   }
-  const lan={...trace("lan"), driver:"autonomous", architecture:"large",hiddenWidth:512,shadowAudit:audit};
+  const group={training:12,origins:3,changed:2,won:1,tied:0,lost:1,rejected:19,better:3,equal:12,worse:4,missed:1,regret:.5};
+  const review={version:1,ground:group,aerial:group,defense:group};
+  save({...row,frames:[{...frame,shadow:ranked}],shadowAudit:audit,
+    shadowReview:{...review,user:"private",defense:{...group,name:"private"}}});
+  assert.deepEqual(read("training").sample.shadowReview,review);
+  save({...row,frames:[{...frame,shadow:ranked}],shadowAudit:audit,shadowReview:{...review,aerial:null}});
+  assert.equal(read("training").sample.shadowReview,undefined);
+  assert.deepEqual(read("training").sample.shadowAudit,audit);
+  const lan={...trace("lan"),driver:"autonomous",architecture:"large",hiddenWidth:512,shadowAudit:audit,shadowReview:review};
   Object.assign(lan.frames[0], {network:frame.network,shadow:plan});
   save(lan);
   assert.equal(read("lan").sample.shadowAudit,undefined);
+  assert.equal(read("lan").sample.shadowReview,undefined);
   assert.deepEqual(read("lan").sample.frames[0].shadow,plan);
   delete frame.network;
-  save({...row, frames:[{...frame,shadow:plan}], shadowAudit:audit});
+  save({...row, frames:[{...frame,shadow:plan}], shadowAudit:audit,shadowReview:review});
   assert.deepEqual(read("training").sample,row);
 });
 

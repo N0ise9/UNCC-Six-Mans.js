@@ -181,10 +181,17 @@ def predictor(world, x, hidden):
     return predict
 
 
-def select(world, x, hidden, actions):
-    """Return a proposal only to the independent physics comparison."""
+def rank(world, x, hidden, actions):
+    """Freeze the pick and every proposal before the simulation advances."""
     import torch
     choice, seq, *_ = compare(x.detach().cpu().numpy(), actions.detach().cpu().numpy(),
                               predictor(world, x, hidden))
     return (torch.as_tensor(choice, dtype=torch.long, device=x.device),
-            torch.as_tensor(seq[np.arange(len(x)), choice], device=x.device))
+            torch.as_tensor(seq, device=x.device))
+
+
+def select(world, x, hidden, actions):
+    """Return a proposal only to the independent physics comparison."""
+    import torch
+    choice, seq = rank(world, x, hidden, actions)
+    return choice, seq[torch.arange(len(x), device=x.device), choice]

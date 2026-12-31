@@ -323,6 +323,21 @@ test("world forecasts expose only paired held-out comparisons and aggregate lear
   assert.deepEqual(project().planner,planner);
   assert.deepEqual(project().shadow,audit);
   assert.deepEqual(project().previousShadow,audit);
+  const ground={training:14,origins:2,changed:1,won:1,tied:0,lost:0,rejected:13,better:4,equal:6,worse:3,missed:1,regret:.73};
+  const aerial={training:6,origins:1,changed:0,won:0,tied:0,lost:0,rejected:7,better:0,equal:2,worse:5,missed:0,regret:0};
+  const defense={training:6,origins:0,changed:0,won:0,tied:0,lost:0,rejected:0,better:0,equal:0,worse:0,missed:0,regret:0};
+  const review={version:1,ground,aerial,defense};
+  world.review={...review,unverified:"private",ground:{...ground,controller:"private"}};
+  assert.deepEqual(project().review,review);
+  for(const bad of [
+    {version:2},{ground:null},{defense:{...defense,regret:1}}, {aerial:{...aerial,missed:1}},
+    ...[{training:-1},{training:1.5},{won:0},{lost:1},{equal:7},{missed:2},{rejected:14,worse:4},
+       {regret:0},{regret:-.01},{regret:NaN},{regret:Infinity}].map(invalid=>({ground:{...ground,...invalid}})),
+  ]){
+    world.review={...review,...bad};
+    assert.equal(project().review,undefined);
+    assert.deepEqual(project().shadow,audit);
+  }
   world.shadow={...audit,won:0};
   assert.equal(project().shadow,undefined);
   world.planner.calibration[1].otherError=-1;

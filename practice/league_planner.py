@@ -138,7 +138,7 @@ class Planner:
         self.optimizer.step()
 
     @torch.enable_grad()
-    def learn(self, batch, hidden, output, labels):
+    def learn(self, batch, hidden, output, labels, *, imitate=True):
         # Train the error estimate on the miss *before* the dynamics update.
         predicted = tuple(v.detach() for v in output)
         errors, _ = self.model.estimates(batch.x, hidden, batch.actions, predicted)
@@ -149,7 +149,8 @@ class Planner:
         if labels is not None:
             cars = self.model.cars(batch.x, hidden, batch.actions)
             loss = loss+players.objective(cars, labels)
-        loss = loss+self.model.imitation(batch.x, hidden, batch.actions)
+        if imitate:
+            loss = loss+self.model.imitation(batch.x, hidden, batch.actions)
         self._step(loss)
         self.forecast_updates += 1
 

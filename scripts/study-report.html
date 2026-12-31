@@ -1753,11 +1753,17 @@ header>.right{max-width:490px}
               <div id="leaguePlanner" hidden>
                 <div class="row"><b id="leagueRankState"></b><small id="leagueRankTotals"></small></div>
                 <p id="leagueRankResult"></p>
+                <details id="leagueReview" hidden>
+                  <summary>Ground, aerial and defensive tests · <span id="leagueReviewSummary"></span></summary>
+                  <p>These totals start when Norm began testing all seven alternatives, including when he kept the driver’s move. Ground starts come from replays. Aerial and defensive starts are generated in simulation.</p>
+                  <div id="leagueReviewTable" class="leagueTable" tabindex="0" role="region" aria-label="Results by starting situation"></div>
+                  <p>A miss counts once when the planner kept the driver’s move and another play earned more. Each rejected alternative is compared with the planner’s pick. Average gap measures how much more reward the best available play earned per test.</p>
+                </details>
                 <details><summary>Forecast uncertainty and comparison details</summary>
                   <p>Held-out position errors in game units · measured / predicted. Closer numbers mean better uncertainty estimates. The final column continues each other car at its starting velocity.</p>
                   <div class="leagueTable" id="leagueCalibration" tabindex="0" role="region" aria-label="Measured and expected position errors"></div>
                   <p id="leagueRankHistory"></p>
-                  <p>Each check starts on a grounded approach. When the planner picks a different move, one car tries it for 0.2 seconds. Its twin follows the driver. We compare their rewards over two seconds, ending early on a goal or demolition. Tests stay separate from training.</p>
+                  <p>Each alternative tries a move for 0.2 seconds, then returns control to the driver. The reference car follows the driver throughout. We compare rewards over two seconds, ending early on a goal or demolition. Tests stay separate from training.</p>
                 </details>
               </div>
               <details><summary>How it’s measured</summary>
@@ -2038,6 +2044,7 @@ header>.right{max-width:490px}
             <div id="brainAudit" hidden>
               <div class="row"><b>Held-out tests · 2 s return</b><span id="brainAuditCount" class="sub"></span></div>
               <p id="brainAuditResults"></p>
+              <p id="brainReview" class="sub" hidden></p>
             </div>
             <div id="brainRead" class="brainRead">
               <div><span>Boost at start</span><b id="brainFuel"></b></div>
@@ -2794,6 +2801,14 @@ header>.right{max-width:490px}
   function rankingProgress(p){
     const count=(value,goal)=>fmt(value)+(!p.ready&&goal?' / '+fmt(goal):'');
     return count(p.updates,p.minUpdates)+' ranking updates · '+count(p.groups,p.minGroups)+' training starts';
+  }
+  const reviewTypes=[['ground','Ground'],['aerial','Aerial'],['defense','Defense']];
+  function missedChances(review){
+    const rows=reviewTypes.map(([key])=>review[key]);
+    const starts=sum(rows,r=>r.origins),kept=starts-sum(rows,r=>r.changed);
+    if(!starts)return 'Waiting for tests';
+    return kept?'Better play missed on '+fmt(sum(rows,r=>r.missed))+' of '+fmt(kept)+' driver picks':
+      'No driver picks in '+fmt(starts)+' tests';
   }
   const pc=(x,n)=>n>0&&number(x)?fmt(100*x/n,1)+'%':'—';
   const num=(x,unit,p=0)=>number(x)?fmt(x,p)+unit:'—';
@@ -6713,13 +6728,16 @@ header>.right{max-width:490px}
       follow.onclick=()=>{selected=null;if(current())pitch(current());};
       paths.onchange=others.onchange=()=>{if(current())pitch(current());};
       function draw(frame){
-        const plan=frame.shadow,audit=sample.shadowAudit;
-        $('brainAudit').hidden=!audit;
+        const plan=frame.shadow,audit=sample.shadowAudit,review=sample.shadowReview;
+        $('brainAudit').hidden=!audit&&!review;
+        $('brainReview').hidden=!review;
+        if(review)show('brainReview','All 7 alternatives · '+missedChances(review));
+        if(!audit){show('brainAuditCount','');show('brainAuditResults','');}
         if(audit){
           const {origins,changed,won,lost,tied}=audit;
           show('brainAuditCount',origins?fmt(changed)+' / '+fmt(origins)+' picks differed':'');
           show('brainAuditResults',!origins?'Waiting for the first simulated comparison.':
-            changed?'Grounded approaches · '+fmt(won)+' better · '+
+            changed?'Picks vs driver · '+fmt(won)+' better · '+
             fmt(tied)+' tied · '+fmt(lost)+' worse':'The model agreed with the driver on every test start.');
         }
         $('brainShadow').hidden=!plan;
@@ -8177,9 +8195,29 @@ header>.right{max-width:490px}
       return totals+' · '+fmt(v.won)+' better · '+fmt(v.tied)+' tied · '+fmt(v.lost)+' worse'+
         (decisive?' · '+pc(v.won,decisive)+' better excluding ties':'');
     };
-    $('leagueRankResult').textContent=world.shadow?.origins?'Held-out approaches · '+result(world.shadow):
+    $('leagueRankResult').textContent=world.shadow?.origins?'All picks vs driver · '+result(world.shadow):
       'Waiting for held-out comparisons of the learned ranking.';
     $('leagueRankHistory').textContent=world.previousShadow?.origins?'Previous scoring formula · '+result(world.previousShadow):'';
+    const review=world.review;
+    $('leagueReview').hidden=!review;
+    if(review){
+      $('leagueReviewSummary').textContent=missedChances(review);
+      const heading=(title,note)=>{
+        const h=el('span',title);
+        h.append(el('small',note));
+        return h;
+      };
+      const results=(n,...parts)=>n?parts.map(value=>fmt(value)).join(' · '):'—';
+      $('leagueReviewTable').replaceChildren(leagueGrid('Planner recommendations and unchosen alternatives',
+        ['Situation','Training starts','Tests','Changed',heading('Changes vs driver','Better · tied · worse'),
+          heading('Driver picks','Missed / kept'),'Rejected',heading('Rejected vs pick','Better · tied · worse'),
+          heading('Average gap','Reward per test')],reviewTypes.map(([key,label])=>{
+          const r=review[key],kept=r.origins-r.changed;
+          return [label,fmt(r.training),fmt(r.origins),fmt(r.changed),results(r.changed,r.won,r.tied,r.lost),
+            kept?fmt(r.missed)+' / '+fmt(kept):'—',fmt(r.rejected),results(r.rejected,r.better,r.equal,r.worse),
+            r.origins?fmt(r.regret/r.origins,4):'—'];
+        })));
+    }
     const panel=list('leagueCalibration');
     if(!planner.calibration?.length)panel.append(el('p','Waiting for forecast checks.'));
     else panel.append(leagueGrid('Measured and predicted error in game units',

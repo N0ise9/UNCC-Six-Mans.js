@@ -302,6 +302,8 @@ async function verifyPlans(trace) {
   }
   try {
     const training=window.traces.training=forecast("training",0);
+    const checks={training:90,origins:4,changed:2,won:2,tied:0,lost:0,rejected:26,better:3,equal:7,worse:16,missed:1,regret:.33};
+    training.shadowReview={version:1,ground:checks,aerial:checks,defense:checks};
     training.frames[1].shadow.choice=0;
     training.frames[1].shadow.options[1].score=-.1;
     training.frames[1].shadow.learned={ready:false,updates:7,groups:33,minUpdates:32,minGroups:256};
@@ -336,6 +338,8 @@ async function verifyPlans(trace) {
       $("brainTouchAlly").textContent==="30%"&&$("brainTouchRival").textContent==="40%","Touch classes swapped");
     check($("brainAuditCount").textContent.includes("9 / 16")&&$("brainAuditResults").textContent.includes("6 better · 2 tied · 1 worse"),
       "Held-out totals mislabeled");
+    check(visible("brainReview")&&$("brainReview").textContent.includes("All 7 alternatives")&&
+      $("brainReview").textContent.includes("3 of 6 driver picks"),"Rejected alternatives counted as separate starts");
     $("brainShadow").querySelector("summary").click();
     check(visible("brainErrors")&&$("brainDistances").textContent.includes("835")&&
       $("brainDistances").textContent.includes("T1")&&$("brainDistances").textContent.includes("R1"),
@@ -366,7 +370,7 @@ async function verifyPlans(trace) {
     check(!visible("brainShadow")&&visible("brainAudit")&&pixel(726,407)!==gold,"Frame inherited stale paths");
     $("brainLan").click();
     await until(()=>visible("brainShadow")&&$("brainRival").textContent.includes("Orange"),"Missing Orange LAN trace");
-    check(!visible("brainAudit")&&!visible("brainRewardBox")&&pixel(726,314)===gold&&pixel(726,500)===mint,
+    check(!visible("brainAudit")&&!visible("brainReview")&&!visible("brainRewardBox")&&pixel(726,314)===gold&&pixel(726,500)===mint,
       "LAN inherited training metrics or inverted the paths");
     check(pixel(261,234)===orange&&pixel(261,606)===blue,"Orange team car forecasts were not rotated");
     layout();

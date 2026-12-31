@@ -512,6 +512,27 @@ export function shadowAudit(row) {
       won+lost+tied === changed) return { version:1, origins, changed, won, lost, tied };
 }
 
+// A test scores the driver and all seven alternatives. Only a selected
+// alternative enters the pick record. Never treat a rejected play as a pick.
+export function shadowReview(row) {
+  if (row?.version !== 1) return;
+  const result = {version:1};
+  let starts = 0;
+  for (const key of ["ground","aerial","defense"]) {
+    const data = row[key];
+    if (!record(data)) return;
+    const {training,origins,changed,won,lost,tied,rejected,better,equal,worse,missed,regret} = data;
+    if (![training,origins,changed,won,lost,tied,rejected,better,equal,worse,missed].every(count)) return;
+    starts += origins;
+    if (!count(7*starts) || changed > origins || won+lost+tied !== changed ||
+        rejected !== 7*origins-changed || better+equal+worse !== rejected ||
+        missed > origins-changed || missed > better || better > 6*changed+7*missed ||
+        !points(regret) || (!origins && regret) || (!regret && (better || lost))) return;
+    result[key] = {training,origins,changed,won,lost,tied,rejected,better,equal,worse,missed,regret};
+  }
+  return result;
+}
+
 export function rankingProgress(row) {
   if (!count(row?.updates) || !count(row.groups) || typeof row.ready !== "boolean") return;
   const { updates, groups, ready, minUpdates, minGroups } = row;
@@ -552,6 +573,8 @@ function worldModel(row) {
       const audit = shadowAudit(row[kind]);
       if (audit) result[kind] = audit;
     }
+    const review = shadowReview(row.review);
+    if (review) result.review = review;
   }
   return result;
 }
