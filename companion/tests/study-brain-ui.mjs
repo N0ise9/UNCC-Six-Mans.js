@@ -196,8 +196,12 @@ async function verify(trace) {
     check(boost("Button off at midpoint") && boost("Boost used") && $("brainFuel").textContent === "0.3%" &&
       $("brainRewardNote").textContent.includes("Idle in net"), "Lost latched boost or legacy reward");
     seek(0);
-    const canvas = $("brainLayer1"), box = canvas.getBoundingClientRect();
-    canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: box.left + 3, clientY: box.top + 3 }));
+    const canvas = $("brainLayer1");
+    const hoverFirstUnit = () => {
+      const box = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: box.left + 3, clientY: box.top + 3 }));
+    };
+    hoverFirstUnit();
     check($("brainInspect").textContent.includes("-0.30"), "Wrong first hidden unit");
     canvas.click();
     canvas.dispatchEvent(new PointerEvent("pointerleave"));
@@ -207,8 +211,9 @@ async function verify(trace) {
       "Step lost the inspected unit");
     $("brainPrev").click();
     check(scrub.value === "0" && $("brainInspect").textContent.includes("-0.30"), "Failed to step back");
-    canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: box.left+3, clientY: box.top+3 }));
+    hoverFirstUnit();
     canvas.click();
+    check(!$("brainInspect").textContent.includes("Pinned"), "Could not release the inspected unit");
     const inputs = $("brainInputs").getBoundingClientRect();
     $("brainInputs").dispatchEvent(new PointerEvent("pointermove", { clientX: inputs.left+1, clientY: inputs.top+1 }));
     check($("brainInspect").textContent.includes("Car X"), "Missing input group label");
@@ -325,6 +330,10 @@ async function verifyPlans(trace) {
     data.mode=2;
     data.frames=data.frames.slice(0,3);
     data.frames.forEach((frame,i)=>{
+      // Vary the first attention head and history cell between decisions.
+      activity[0]=255-60*i;
+      activity[4]=60*i;
+      activity[288]=24*i;
       frame.network=btoa(String.fromCharCode(...activity));
       frame.planning=btoa(String.fromCharCode(...new Uint8Array(source==="training"?756:560)));
       if(source==="training")frame.memory=btoa(String.fromCharCode(...new Uint8Array(1296)));
@@ -371,6 +380,31 @@ async function verifyPlans(trace) {
     const gold="255,218,113", mint="121,233,196", blue="131,200,255",orange="255,180,113";
     const layout=()=>check(document.documentElement.scrollWidth<=innerWidth+1&&
       [...$("brainChoices").children].every(node=>node.scrollWidth<=node.clientWidth+1),"Play selector overflow at "+innerWidth);
+    const checkLayout=(reason,full=false)=>{
+      const controller=$("brainAxes").closest(".brainOutput");
+      const parts=[...controller.children].filter(n=>n.getClientRects().length).map(n=>n.getBoundingClientRect());
+      check(visible("brainAxes")&&visible("brainButtons")&&
+        parts.every((r,i)=>!i||(r.top>=parts[i-1].bottom&&r.top-parts[i-1].bottom<30))&&
+        controller.getBoundingClientRect().bottom-parts.at(-1).bottom<40,
+        reason+" · Controller stretched or overlapped at "+innerWidth+" px");
+      for(const id of ["brainInputs","brainHistory","brainAttention","brainEstimates"]){
+        if(full&&id==="brainEstimates"){
+          check(visible(id)&&$(id).closest(".brainAside"),reason+" · Lost the Full map estimates");
+          continue;
+        }
+        check(full?!visible(id):visible(id)&&!$(id).closest(".brainGrid"),
+          reason+" · Incorrect "+id+" placement at "+innerWidth+" px");
+      }
+      if(!full){
+        const linked=visible("brainLinked");
+        check($(linked?"brainLinked":"brainNetwork").contains($("brainEstimates")),
+          reason+" · Missing estimates by the network outputs");
+        const signals=$("brainSignals").getBoundingClientRect(),field=$("brainField").getBoundingClientRect();
+        check($("brainFirst").getAttribute("aria-pressed")==="true"?signals.bottom<=field.top:signals.top>=field.bottom,
+          reason+" · Signal maps did not follow the network");
+      }
+      layout();
+    };
     const fullMap=(extras,reason)=>{
       const count=882+18262+extras+8+8,block=$("brainBlock");
       check(visible("brainWhole")&&visible("brainBlock")&&!visible("brainLinked")&&!visible("brainNetwork")&&
@@ -380,13 +414,7 @@ async function verifyPlans(trace) {
       block.focus();
       block.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true,cancelable:true}));
       check($("brainBlockRead").textContent.includes("Powerslide"),reason+" · Last control was displaced");
-      const controller=$("brainAxes").closest(".brainOutput");
-      const parts=[...controller.children].filter(n=>n.getClientRects().length).map(n=>n.getBoundingClientRect());
-      check(visible("brainAxes")&&visible("brainButtons")&&
-        parts.every((r,i)=>!i||(r.top>=parts[i-1].bottom&&r.top-parts[i-1].bottom<30))&&
-        controller.getBoundingClientRect().bottom-parts.at(-1).bottom<40,
-        reason+" · Controller stretched or overlapped at "+innerWidth+" px");
-      layout();
+      checkLayout(reason,true);
     };
     seek(0);
     $("brainMaps").click();
@@ -420,7 +448,7 @@ async function verifyPlans(trace) {
     check(visible("brainPlayInputs")&&$("brainPlayInputs").textContent.includes("Jump on")&&
       $("brainPlayHeights").textContent.includes("100 → 300 → 700")&&$("brainWorldVersion").textContent.includes("818"),
       "Missing forecast details");
-    layout();
+    checkLayout("Activation Maps");
     const controls=$("brainAxes").textContent+$("brainButtons").textContent;
     $("brainChoices").children[7].click();
     check(!visible("brainInteractions")&&pixel(834,407)!==purple,"Preview retained conditional branch for a different pick");
@@ -433,6 +461,13 @@ async function verifyPlans(trace) {
     $("brainConnections").click();
     check(visible("brainLinked")&&visible("brainShadow")&&pressed()===1&&pixel(726,314)===gold&&
       $("brainScrub").value==="0","Network view reset preview or playback");
+    checkLayout("Connections");
+    const maps=[$("brainInputs"),$("brainHistory"),$("brainAttention").querySelector("canvas")];
+    const firstCell=canvas=>canvas.getContext("2d").getImageData(3,3,1,1).data.join(",");
+    const beforeStep=maps.map(firstCell);
+    seek(1);
+    check(maps.every((canvas,i)=>firstCell(canvas)!==beforeStep[i]),"Connections froze a live input map");
+    seek(0);
     $("brainPaths").click();
     check(pixel(726,314)!==gold&&pixel(726,500)!==mint,"Path toggle ineffective");
     $("brainPaths").click();
@@ -487,6 +522,7 @@ async function verifyPlans(trace) {
     $("brainMaps").click();
     check(!visible("brainWhole")&&visible("brainNetwork")&&visible("brainButtons")&&pixel(726,314)===gold,
       "Leaving full map lost the Orange LAN forecast");
+    checkLayout("LAN Activation Maps");
     rivalBranch.click();
     check(visible("brainInteractions")&&pixel(834,407)===purple,"Orange conditional path was not rotated");
     $("brainInteractions").querySelector("summary").click();

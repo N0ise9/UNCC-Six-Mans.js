@@ -1168,7 +1168,8 @@ footer{margin:20px 3px;max-width:1030px}
 #brainPanel section{padding:clamp(12px,1.55vw,21px)}
 #brainPanel h2{font-size:18px}
 #brainPanel .brainTop{padding-block:12px}
-.brainTop #brainHelp,#brainCommandHint{margin:7px 0 0}
+.brainTop #brainHelp{margin:7px 0 0}
+#brainCommandHint{margin:0}
 #brainStatus{font-size:14px}
 #brainStatus::before{content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;background:currentColor}
 .brainPlayback{display:flex;align-items:center;gap:7px;margin-top:11px}
@@ -1177,17 +1178,17 @@ footer{margin:20px 3px;max-width:1030px}
 #brainPrev,#brainNext{font-size:20px;line-height:1;min-width:32px}
 #brainTime{font-size:13px;min-width:88px;text-align:center}
 #brainScrub{accent-color:var(--mint);min-width:40px;flex:1;cursor:pointer;margin:0}
-.brainGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:14px}
+.brainGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:14px;margin-top:14px}
 .brainAside{display:flex;flex-direction:column;gap:14px;min-width:0}
 .brainPitch,.brainOutput{display:flex;flex-direction:column}
-.brainOutput{flex:1;justify-content:space-between;gap:10px}
+.brainOutput{gap:10px}
 .brainScore{margin:7px 0 12px;font-size:14px}
 #brainClock{font-size:16px}
 .brainScore #brainRival{color:var(--muted)}
 #brainField{background:#0a151e;display:block;width:100%;aspect-ratio:1080/814;border:1px solid #294453;border-radius:12px;margin:auto}
 .brainLegend{font-size:12px;gap:4px 13px;color:#d4e5f4}
 .brainPitch .brainLegend{margin-top:10px;justify-content:center}
-#brainShadow,#brainAudit{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;font-size:13px}
+#brainShadow,#brainAudit{font-size:13px}
 #brainShadow .row,#brainAudit .row{gap:4px 10px}
 #brainShadow h3{font-size:15px}
 #brainShadow .tag{font-size:12px;padding:2px 7px;color:var(--violet)}
@@ -1224,6 +1225,13 @@ footer{margin:20px 3px;max-width:1030px}
 .brainSituation{border-top:1px solid var(--line);padding-top:9px;margin-top:12px}
 .brainEstimates{grid-template-columns:repeat(2,1fr);margin-top:8px;padding-top:8px}
 .brainEstimates #brainRewardNote{grid-column:1/-1}
+#brainNetwork .brainEstimates{margin-bottom:18px}
+@media(min-width:961px){
+  #brainScene section .brainEstimates{grid-template-columns:auto auto 1fr;align-items:center;gap:clamp(20px,3vw,64px)}
+  #brainScene section #brainRewardNote{grid-column:auto}
+}
+.brainSignal{margin-top:14px}
+.brainSignal:not(.full) .brainLayers{max-width:1120px;margin-inline:auto}
 .brainScale{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted)}
 .brainScale i{background:linear-gradient(90deg,#b998ff,#263244,#77f4bf);height:7px;width:78px;border-radius:4px}
 .brainLayers{display:grid;grid-template-columns:minmax(0,3fr) repeat(2,minmax(0,1fr));gap:4%;margin-top:12px}
@@ -1231,7 +1239,8 @@ footer{margin:20px 3px;max-width:1030px}
 .brainLayers figure+figure::before{content:"›";color:#658195;font-size:18px;position:absolute;left:-11%;top:56%;transform:translate(-50%,-50%)}
 .brainLayers figcaption{font-size:12px;display:flex;justify-content:space-between;color:var(--muted);margin-bottom:5px}
 .brainLayers canvas{display:block;width:100%;height:auto;cursor:crosshair;background:#0a121e}
-#brainInspect{min-height:20px;margin-top:8px}
+#brainInspect{min-height:20px;margin-top:6px;color:var(--mint)}
+#brainWidthNote{margin:10px 0 0}
 .brainSignal.full .brainLayers{grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:16px}
 .brainSignal.full .brainLayers figure+figure::before{display:none}
 .brainSignal.full #brainInputs{aspect-ratio:2}
@@ -1239,6 +1248,14 @@ footer{margin:20px 3px;max-width:1030px}
 .brainSignal.full .brainLayers figcaption b{display:inline}
 #brainAttention{display:grid;grid-template-columns:1fr 1.15fr 1.15fr;gap:14px;margin-top:14px}
 @media(min-width:611px){#brainAttention.extended{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:1100px){
+  .brainSignal.full .brainSignalBody{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:clamp(16px,2vw,48px)}
+  .brainSignal.full .brainLayers canvas{height:clamp(162px,12vw,320px);image-rendering:pixelated}
+  .brainSignal #brainAttention{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));margin-top:12px;contain:size}
+  #brainAttention:not(.extended) figure:last-child{grid-column:1/-1}
+  #brainAttention figure{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+  #brainAttention figure canvas{height:100%}
+}
 @media(min-width:1100px){#brainPools.extended{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(min-width:841px) and (max-width:1099px){#brainPools.extended{grid-template-columns:repeat(2,minmax(0,1fr))}}
 #brainPools.extended .neuralPool:first-child:not(.expanded){grid-column:auto}
@@ -1296,28 +1313,23 @@ footer{margin:20px 3px;max-width:1030px}
 .neuralPool .row{margin-bottom:6px}
 .neuralPool .row h3{margin:0}
 #brainScene.networkFirst{display:flex;flex-direction:column}
-#brainScene.networkFirst #brainNetwork{order:-1}
-#brainScene.networkFirst #brainLinked{order:-1}
-#brainScene.networkFirst #brainWhole{order:-1}
-/* Full map already displays the layers. Use the space beside the pitch for
-   the controller and forecasts, keeping the controls together at every size. */
-#brainScene.ordered .brainGrid{align-items:start}
-#brainScene.ordered .brainOutput{flex:none;justify-content:flex-start}
-#brainScene.ordered #brainCommandHint{margin:0}
-#brainScene.ordered :is(#brainShadow,#brainAudit){
+#brainScene.networkFirst :is(#brainNetwork,#brainSignals,#brainLinked,#brainWhole){order:-1}
+/* Keep the controller at its natural height, independent of the pitch and forecasts. */
+.brainAside > :is(#brainShadow,#brainAudit,#brainEstimates){
   margin:0;min-width:0;padding:clamp(12px,1.55vw,21px);
   border:1px solid var(--line);border-radius:15px;background:var(--panel)}
 @media(min-width:1800px){
-  #brainScene.ordered .brainGrid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
+  .brainGrid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
 }
 @media(min-width:961px) and (max-width:1799px){
-  #brainScene.ordered .brainAside{display:contents}
-  #brainScene.ordered .brainPitch{grid-area:1/1/4/2}
-  #brainScene.ordered .brainSignal{grid-area:1/2}
-  #brainScene.ordered .brainOutput{grid-area:2/2}
-  #brainScene.ordered #brainAudit{grid-area:3/2}
-  #brainScene.ordered #brainShadow{grid-area:4/1/auto/-1}
-  #brainScene.ordered #brainChoices{grid-template-columns:repeat(8,minmax(0,1fr))}
+  .brainAside{display:contents}
+  .brainGrid{grid-template-rows:auto 1fr}
+  #brainScene.ordered .brainGrid{grid-template-rows:auto auto 1fr}
+  .brainPitch{grid-area:1/1/3/2}
+  #brainScene.ordered .brainPitch{grid-row-end:4}
+  .brainAside > :is(#brainEstimates,.brainOutput,#brainAudit){grid-column:2}
+  #brainShadow{order:1;grid-column:1/-1}
+  #brainChoices{grid-template-columns:repeat(8,minmax(0,1fr))}
 }
 #brainWhole{margin-top:14px;min-width:0}
 #brainWhole h2{margin:0}
@@ -1356,8 +1368,6 @@ footer{margin:20px 3px;max-width:1030px}
   #brainMode button{font-size:12px;padding-inline:5px}
 }
 #brainLinked{margin-top:14px;min-width:0}
-#brainScene.linked .brainSignal>:not(.brainEstimates){display:none}
-#brainScene.linked .brainEstimates{margin:0;padding:0;border:0}
 #brainMode{display:inline-flex;padding:3px;background:#0c1826;border:1px solid var(--line);border-radius:10px;gap:3px}
 #brainMode button{min-height:30px;font-size:13px;padding:5px 10px;border-radius:7px;border:1px solid transparent;background:none;color:var(--muted)}
 #brainMode button[aria-pressed=true]{background:#1a3743;color:var(--mint);border-color:#397465}
@@ -2157,6 +2167,22 @@ header>.right{max-width:490px}
             <div class="brainLegend inline">
               <b class="mint">▲ Norm</b><span id="brainTeam">▲ Team</span><span id="brainOpposition">▲ Rivals</span><span>● Ball</span><span>┄ No touch</span>
             </div>
+            <div id="brainRead" class="brainRead">
+              <div><span>Boost at start</span><b id="brainFuel"></b></div>
+              <div><span>Speed</span><b id="brainVelocity"></b></div>
+              <div><span>Norm to ball</span><b id="brainEta"></b></div>
+              <div><span>Rival to ball</span><b id="brainRivalEta"></b></div>
+            </div>
+            <div class="row brainSituation"><b id="brainSituation"></b><span id="brainHeight"></span></div>
+          </section>
+          <div class="brainAside">
+            <section class="brainOutput">
+              <div class="row"><h2>Controller</h2><div class="brainLegend inline"><span class="mint">━ Chosen</span><span>┃ Model</span></div></div>
+              <div id="brainAxes"></div>
+              <div id="brainButtons"></div>
+              <div id="brainBoost"><b id="brainBurn"></b><span id="brainBoostDetail"></span></div>
+              <p id="brainCommandHint"></p>
+            </section>
             <div id="brainShadow" hidden>
               <div class="row"><h3>World model</h3><span class="tag">Shadow only · Driver keeps control</span></div>
               <div id="brainLearned" class="sub" hidden></div>
@@ -2212,41 +2238,6 @@ header>.right{max-width:490px}
               <p id="brainReview" class="sub" hidden></p>
               <p id="brainImpactAudit" hidden></p>
             </div>
-            <div id="brainRead" class="brainRead">
-              <div><span>Boost at start</span><b id="brainFuel"></b></div>
-              <div><span>Speed</span><b id="brainVelocity"></b></div>
-              <div><span>Norm to ball</span><b id="brainEta"></b></div>
-              <div><span>Rival to ball</span><b id="brainRivalEta"></b></div>
-            </div>
-            <div class="row brainSituation"><b id="brainSituation"></b><span id="brainHeight"></span></div>
-          </section>
-          <div class="brainAside">
-            <section class="brainSignal">
-              <div class="row">
-                <h2>Neural activity</h2>
-                <div class="brainScale"><span>−1</span><i></i><span>+1</span></div>
-              </div>
-              <div class="brainLayers">
-                <figure><figcaption>Inputs <b>882</b></figcaption><canvas id="brainInputs" width="504" height="252" aria-label="882 normalized input values"></canvas></figure>
-                <figure id="brainMemory" hidden><figcaption>Motion history <b>32 × 32</b></figcaption><canvas id="brainHistory" aria-label="32 previous motion samples"></canvas></figure>
-                <figure><figcaption>Layer 1 <b id="brainWidth1">96</b></figcaption><canvas id="brainLayer1" width="168" height="252" aria-label="First hidden layer activations"></canvas></figure>
-                <figure><figcaption>Layer 2 <b id="brainWidth2">96</b></figcaption><canvas id="brainLayer2" width="168" height="252" aria-label="Second hidden layer activations"></canvas></figure>
-              </div>
-              <div id="brainAttention" hidden></div>
-              <p class="sub" id="brainWidthNote" hidden></p>
-              <div id="brainInspect" class="sub"></div>
-              <div class="brainEstimates" id="brainEstimates">
-                <div><span>Predicted return</span><b id="brainValue"></b></div>
-                <div id="brainRewardBox"><span id="brainRewardLabel">Decision reward</span><b id="brainReward"></b></div>
-              </div>
-            </section>
-            <section class="brainOutput">
-              <div class="row"><h2>Controller</h2><div class="brainLegend inline"><span class="mint">━ Chosen</span><span>┃ Model</span></div></div>
-              <div id="brainAxes"></div>
-              <div id="brainButtons"></div>
-              <div id="brainBoost"><b id="brainBurn"></b><span id="brainBoostDetail"></span></div>
-              <p id="brainCommandHint"></p>
-            </section>
           </div>
         </div>
         <section id="brainWhole" hidden aria-label="Full activation map">
@@ -2288,6 +2279,27 @@ header>.right{max-width:490px}
           <div id="brainGraphWrap"><svg id="brainGraph" role="group" aria-label="Neural activity by layer. Select a circle to inspect connections."></svg></div>
           <p id="brainLinkInspect"></p>
           <p class="sub" id="brainLinksHelp">Circles group related signals. Brighter centers show larger activity. Arrows show the direction of information flow. They don't measure individual weights or explain a decision.</p>
+        </section>
+        <section class="brainSignal" id="brainSignals">
+          <div class="row">
+            <h2 id="brainSignalsTitle">Neural activity</h2>
+            <div class="brainScale"><span>−1</span><i></i><span>+1</span></div>
+          </div>
+          <div class="brainSignalBody">
+            <div class="brainLayers">
+              <figure><figcaption>Inputs <b>882</b></figcaption><canvas id="brainInputs" width="504" height="252" aria-label="882 normalized input values"></canvas></figure>
+              <figure id="brainMemory" hidden><figcaption>Motion history <b>32 × 32</b></figcaption><canvas id="brainHistory" aria-label="32 previous motion samples"></canvas></figure>
+              <figure><figcaption>Layer 1 <b id="brainWidth1">96</b></figcaption><canvas id="brainLayer1" width="168" height="252" aria-label="First hidden layer activations"></canvas></figure>
+              <figure><figcaption>Layer 2 <b id="brainWidth2">96</b></figcaption><canvas id="brainLayer2" width="168" height="252" aria-label="Second hidden layer activations"></canvas></figure>
+            </div>
+            <div id="brainAttention" hidden></div>
+          </div>
+          <p class="sub" id="brainWidthNote" hidden></p>
+          <div id="brainInspect" class="sub"></div>
+          <div class="brainEstimates" id="brainEstimates">
+            <div><span>Predicted return</span><b id="brainValue"></b></div>
+            <div id="brainRewardBox"><span id="brainRewardLabel">Decision reward</span><b id="brainReward"></b></div>
+          </div>
         </section>
         <section id="brainNetwork" hidden aria-label="Full driving network">
           <div class="row">
@@ -7085,15 +7097,20 @@ header>.right{max-width:490px}
         $('brainConnections').setAttribute('aria-pressed',String(mode==='1'));
         $('brainMaps').setAttribute('aria-pressed',String(mode==='0'));
         $('brainOrdered').setAttribute('aria-pressed',String(mode==='full'));
-        $('brainScene').classList.toggle('linked',mode!=='0');
         $('brainScene').classList.toggle('ordered',mode==='full');
-        // Move the existing controls so open details and the selected
-        // proposal survive display changes without duplicate listeners.
-        const shadow=$('brainShadow'),audit=$('brainAudit');
-        if(mode==='full')$('brainScene').querySelector('.brainAside').append(shadow,audit);
-        else if(shadow.parentElement!==$('brainRead').parentElement)$('brainRead').before(shadow,audit);
+        $('brainSignals').hidden=mode==='full';
         $('brainLinked').hidden=mode!=='1';
         $('brainWhole').hidden=mode!=='full';
+      }
+      function placeEstimates(full){
+        // Keep one live readout next to the relevant output, including on older traces.
+        const estimates=$('brainEstimates');
+        if(mode==='full'){
+          if(!estimates.parentElement.classList.contains('brainAside'))$('brainScene').querySelector('.brainAside').prepend(estimates);
+          return;
+        }
+        const anchor=$(mode==='1'?'brainLinksHelp':full?'brainFlow':'brainInspect');
+        if(estimates.previousElementSibling!==anchor)anchor.after(estimates);
       }
       function switchView(next){
         if(next===mode)return;
@@ -7111,18 +7128,20 @@ header>.right{max-width:490px}
         $('brainScene').classList.add('networkFirst');
         $('brainFirst').setAttribute('aria-pressed','true');
       }
-      return {draw:r=>mode==='full'?whole.draw(r):draw(r),active:()=>mode!=='0'};
+      return {draw:r=>mode==='full'?whole.draw(r):draw(r),active:()=>mode!=='0',placeEstimates};
     })();
     function circuit(frame){
       const full=typeof frame.network==='string';
-      $('brainFirst').hidden=!full&&!links.active();
+      $('brainFirst').hidden=false;
       $('brainNetwork').hidden=!full||links.active();
+      links.placeEstimates(full);
       if(full!==lastFull){
         pin=focus=null;lastFull=full;
         if(full&&!neuralMaps.length)createCircuit();
         $('brainMemory').hidden=$('brainAttention').hidden=!full;
         $('brainLayer1').parentElement.hidden=$('brainLayer2').parentElement.hidden=full;
-        $('brainInputs').closest('.brainSignal').classList.toggle('full',full);
+        $('brainSignals').classList.toggle('full',full);
+        show('brainSignalsTitle',full?'Inputs and attention':'Neural activity');
       }
       if(!full){
         $('brainContextHelp').hidden=true;
@@ -7160,10 +7179,12 @@ header>.right{max-width:490px}
         $('brainPools').classList.toggle('extended',!!memory);
         show('brainParameterCount',parameterCount(frame));
       }
-      if(links.active()){links.draw(frame);return;}
+      if(links.active())links.draw(frame);
+      const signals=$('brainSignals');
+      if(signals.hidden)return;
       show('brainNetworkTime','Main decision '+fmt(decision(frame))+' · '+fmt(sample.leagueUpdate??sample.generation));
       for(const layer of neuralMaps){
-        if(layer.indices[0]>=bytes.length)continue;
+        if(layer.indices[0]>=bytes.length||(links.active()&&!signals.contains(layer.canvas)))continue;
         layer.draw();layer.summary?.();
       }
     }
@@ -7561,7 +7582,7 @@ header>.right{max-width:490px}
       const width=lastFull?fmt(s.hiddenWidth):fmt(r.h1.length)+(partial?' / '+fmt(s.hiddenWidth):'');
       show('brainWidth1',width);show('brainWidth2',width);
       $('brainWidthNote').hidden=!(partial||lastFull);
-      show('brainWidthNote',lastFull?'Blue shows attention by head. Labels show the largest share in each group. All four 512-unit blocks and their 1,024-unit expansions appear below.':
+      show('brainWidthNote',lastFull?'Blue shows attention by head. Labels show the largest share in each group.':
         partial?'Showing the first '+fmt(r.h1.length)+' of '+fmt(s.hiddenWidth)+' units in each displayed layer.':'');
       show('brainGeneration',designTrace(s)?'Practice update '+fmt(s.leagueUpdate):leagueTrace(s)?'League update '+fmt(s.leagueUpdate):'G'+fmt(s.generation));
       const matchup=s.teamSizes?s.teamSizes[0]+' Blue vs '+s.teamSizes[1]+' Orange':format(s.mode);
@@ -7582,7 +7603,7 @@ header>.right{max-width:490px}
       $('brainSituation').className=danger?'amber':'mint';
       pitch(r);
       for(const {canvas,key,cols} of layers){
-        if(links.active()||(lastFull&&key!=='inputs'))continue;
+        if($('brainSignals').hidden||(lastFull&&key!=='inputs'))continue;
         const ctx=canvas.getContext('2d'),w=canvas.width/cols,gap=cols===42?2:3;
         ctx.clearRect(0,0,canvas.width,canvas.height);
         r[key].forEach((n,i)=>{
