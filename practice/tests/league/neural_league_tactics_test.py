@@ -70,6 +70,23 @@ class TacticalTests(TestCase):
         after = model(b.x, hidden, commands, b.motion, torch.zeros(512, 3, 4))[0]
         self.assertTrue(after.isfinite().all() and not torch.equal(before, after))
 
+    def test_control_rewards_begin_a_new_review_only_once(self):
+        old = World("cpu").state()
+        old.pop("rewardVersion")
+        old["reviewSince"] = 90
+        old["beforeRewards"] = {"earlier": True}
+        history = [("sample",)]
+        w = World("cpu", old)
+        w.start_reward_review(100, history)
+        self.assertEqual(history, [])
+        self.assertEqual(w.before_rewards["rewardHistory"], [("sample",)])
+        self.assertTrue(w.before_rewards["previous"]["earlier"])
+        resumed = World("cpu", w.state())
+        history.append(("next",))
+        resumed.start_reward_review(150, history)
+        self.assertEqual(history, [("next",)])
+        self.assertEqual(resumed.review_since, 100)
+
     def test_checkpoint_migration_training_and_validation(self):
         student, b = LargeStudent("cpu"), examples()
         w = World("cpu")

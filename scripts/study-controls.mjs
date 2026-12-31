@@ -112,6 +112,18 @@ export function playCommands(status, run = promisify(execFile)) {
   };
 }
 
+// A recording request always names a numeric match and a decision offset.
+// Leave the two existing snapshot endpoints and their conditional reads intact.
+function brainRoute(url) {
+  const feed = /^\/brain\/(training|lan)(?:\?after=(\d{1,15}))?$/.exec(url);
+  if (feed) return { source: feed[1], after: feed[2] && Number(feed[2]) };
+  const list = /^\/brain\/training\?games(?:&watch=([1-9]\d{0,14}))?$/.exec(url);
+  if (list) return { source: "training", query: { games: true, watch: list[1] && Number(list[1]) } };
+  const part = /^\/brain\/training\?game=([1-9]\d{0,14})&start=(0|[1-9]\d{0,4})$/.exec(url);
+  if (part && Number(part[2]) < 15000)
+    return { source: "training", query: { game: Number(part[1]), start: Number(part[2]) } };
+}
+
 // The local file dashboard gets a new capability each time the watcher
 // starts. LAN catalog scans and saves serialize independently of training.
 export async function listenForTraining(command, watch = null, lan = null, play = null, brain = null, competitive = null,
@@ -125,7 +137,7 @@ export async function listenForTraining(command, watch = null, lan = null, play 
     const drill = watch && parseWatchRoute(req.url);
     const lineup = lan && parseLanRoute(req.url);
     const playing = play && ["/play/start", "/play/stop"].includes(req.url);
-    const reading = brain && /^\/brain\/(training|lan)(?:\?after=(\d{1,15}))?$/.exec(req.url);
+    const reading = brain && brainRoute(req.url);
     const hardware = req.url === "/resources";
     const competing = competitive && ["/competitive/start", "/competitive/stop"].includes(req.url);
     if (req.headers.host !== "127.0.0.1:" + port || req.headers.origin !== "null" ||
@@ -145,12 +157,12 @@ export async function listenForTraining(command, watch = null, lan = null, play 
     if (busy.has(group)) return end(409);
     if (group) busy.add(group);
     try {
-      const result = hardware ? resources() : reading ? await brain(reading[1]) :
+      const result = hardware ? resources() : reading ? await brain(reading.source, reading.query) :
         competing ? await competitive(req.url.slice("/competitive/".length)) :
         playing ? await play(req.url.slice("/play/".length)) :
         lineup ? await lan(lineup) : drill ? await watch(drill) : { state: await command(req.url.slice(1)) };
       if (lineup && result === null) return end(403);
-      if (reading && reading[2] && result?.sample?.updated === Number(reading[2])) return end(204);
+      if (reading?.after !== undefined && reading.after === result?.sample?.updated) return end(204);
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
     } catch {
       end(503);

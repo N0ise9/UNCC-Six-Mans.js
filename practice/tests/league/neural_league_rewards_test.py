@@ -199,6 +199,8 @@ class LeagueRewards(TestCase):
         p.pay(1)
         earnings = []
         for _ in range(155):
+            p.f.ball[:, 0] += 250./15
+            p.f.cars[:, 1, 0] += 250./15
             p.pay()
             payment = part(p, 'possession')[0]
             self.assertFalse(payment[[0, 2]].any())
@@ -209,7 +211,7 @@ class LeagueRewards(TestCase):
         self.assertEqual(earnings[-1], 0.)
         p.f.cars[0, 1, 0] = 3000.
         p.pay()
-        p.f.cars[0, 1, 0] = 120.
+        p.f.cars[0, 1, 0] = p.f.ball[0, 0]+120.
         p.pay(1)
         for _ in range(5):
             p.pay()
@@ -217,6 +219,51 @@ class LeagueRewards(TestCase):
         p.stop.fill_(True)
         p.pay()
         self.assertFalse(p.reward.paid.any())
+
+    def test_short_carry_requires_real_motion_and_cannot_farm_a_loop(self):
+        for seat, sign in ((0, 1), (1, -1)):
+            p = Play(1)
+            f = p.f
+            # Keep both directions off the goal line. An own-net threat
+            # breaks control and requires a new confirmed touch.
+            f.ball[:, 0] = f.cars[:, seat, 0] = 1800.
+            f.cars[:, seat, 1] = -120.*sign
+            f.cars[:, seat, 4] = f.ball[:, 4] = 600.*sign
+            p.pay(seat)
+            def travel(step, ticks):
+                result = 0.
+                for _ in range(ticks):
+                    f.ball[:, 1] += step*sign
+                    f.cars[:, seat, 1] += step*sign
+                    p.pay()
+                    result += float(part(p, "possession")[0, seat])
+                return result
+            self.assertEqual(travel(0., 5), 0.)
+            self.assertGreater(travel(40., 8), .015)
+            f.cars[:, seat, 4] = f.ball[:, 4] = -600.*sign
+            self.assertEqual(travel(-40., 8), 0.)
+            f.cars[:, seat, 4] = f.ball[:, 4] = 600.*sign
+            self.assertEqual(travel(40., 8), 0.)
+            self.assertGreater(travel(40., 1), 0.)
+            p.reward.reset()
+            self.assertFalse(p.reward.carry_best.any())
+            self.assertFalse(p.reward.carry_origin.any())
+
+    def test_tangential_motion_and_untouched_ball_do_not_count_as_carries(self):
+        p = Play(1, n=2)
+        f = p.f
+        f.cars[:, 0, 0] = 120.
+        f.ball[:, 4] = 300.
+        f.cars[0, 0, 3:5] = torch.tensor([300., 40.])
+        f.cars[1, 0, 4] = 300.
+        f.touched[0, 0] = 1.
+        for _ in range(6):
+            active = torch.ones_like(f.touched, dtype=torch.bool)
+            _, paid = p.reward.possession(f, p.stop, active, f.scores)
+            self.assertFalse(paid.any())
+            f.touched.zero_()
+            f.ball[:, 1] += 20.
+            f.cars[:, 0, 1] += 20.
 
     def test_pickup_and_demo_are_event_based_and_seat_specific(self):
         p = Play()

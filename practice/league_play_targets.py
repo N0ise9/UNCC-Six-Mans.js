@@ -48,6 +48,65 @@ def _masked(value, valid):
     return value.float().masked_fill(~valid, torch.nan)
 
 
+@torch.no_grad()
+def emphasize_control(rows, actions, decisions):
+    """Weight the approach and steering used in a proven moving possession."""
+    from league_reconstruction import _links
+    n, seats = actions.shape[:2]
+    if n < 3:
+        return
+    t = rows[:, 0].contiguous()
+    tick = torch.arange(n, device=rows.device)[:, None]
+    seat = torch.arange(seats, device=rows.device)
+    direction = 1.-2.*(seat >= seats//2).float()
+    cars = rows[:, 16:].reshape(n, seats, 21)
+    pos, velocity = cars[..., :3], cars[..., 3:6]
+    ball, flight = rows[:, None, 7:10], rows[:, None, 10:13]
+    dt = t-t.roll(1)
+    linked = torch.cat((torch.zeros_like(tick[:1], dtype=torch.bool), _links(rows)))
+    linked &= (ball-ball.roll(1, 0)).norm(dim=-1) <= 6100.*dt[:, None]+70.
+    linked = linked & ((pos-pos.roll(1, 0)).norm(dim=-1) <= 2450.*dt[:, None]+70.)
+
+    # Require one attributable impulse. Soft follow-up touches need no
+    # minimum force. An ambiguous impulse, another nearby car, a reset or
+    # losing proximity ends ownership until the next proven touch.
+    hit = decisions[..., COUNTERS.index("contacts")].bool()
+    incoming = flight.roll(1, 0)
+    impulse = flight-incoming
+    impulse[..., 2] += 650.*dt[:, None]
+    event = impulse.norm(dim=-1) > 200.
+    near = (pos-ball).norm(dim=-1) <= 290.
+    close = (near & (near.sum(-1, keepdim=True) == 1) & linked & (rows[:, 6:7] == 0.)
+             & pos.isfinite().all((1, 2))[:, None] & (flight[..., 1]*direction >= 0.)
+             & ((velocity-flight).norm(dim=-1) <= 750.) & (~event | hit))
+    # Do not teach a catch that diverts an existing shot on the other net.
+    crossing = (5120.-ball[..., 1]*direction)/(incoming[..., 1]*direction).clamp_min(1.)
+    shot = (crossing < 2.5) & ((ball[..., 0]+incoming[..., 0]*crossing).abs() < 920.)
+    close &= ~(hit & shot)
+    last = torch.where(hit, tick, -1).cummax(0).values
+    lost = torch.where(~close, tick, -1).cummax(0).values
+    owned = last > lost
+
+    # Require both car and ball to actually advance together for 350 ms.
+    # A parked car, a loop around the ball or a sideways flyby has no bonus.
+    end = torch.searchsorted(t, t+.35).clamp_max(n-1)
+    travel = ball[end, :, :2]-ball[..., :2]
+    movement = pos[end, :, :2]-pos[..., :2]
+    distance = torch.hypot((ball[..., 0].abs()-810.).relu(), 5120.-ball[..., 1]*direction)
+    gain = ((travel[..., 1]*direction >= 100.) & (movement[..., 1]*direction >= 80.)
+            & (distance-distance[end] >= 60.)
+            & ((travel*movement).sum(-1) > .8*travel.norm(dim=-1)*movement.norm(dim=-1)))
+    proven = owned & (lost[end] == lost) & ((t[end]-t >= .349)[:, None]) & gain
+    carrying = torch.where(proven, end[:, None], -1).cummax(0).values > tick
+    # Weight each action at most once. Include setup only if the next
+    # contact is this driver's verified catch, with no intervening event.
+    next_event = _next(event | ~linked, tick, n)
+    at = next_event.clamp_max(n-1)
+    setup = ((next_event < n) & (at > tick) & (t[at]-t[:, None] <= .4)
+             & hit[at, seat] & proven[at, seat])
+    decisions[..., PRIORITY].add_((1.5*carrying + .75*(setup & ~carrying))*actions.isfinite().any(-1))
+
+
 def targets(rows, cars, gap, direction, contact, possible, dt, soon, later):
     """One row per player, including off-ball play and the opposing team."""
     n, c = gap.shape
@@ -146,7 +205,9 @@ def targets(rows, cars, gap, direction, contact, possible, dt, soon, later):
     setup = soon & (dt > 0)
     positive = (outcome & ((swing > .2) | (danger & relieved))) | (contact & second[:, None] & next_team)
     priority = torch.where(fresh | active, 1., .45)
-    priority = priority + .35*edges.any(-1) + .35*feint*valid[:, None]
+    # Turning away is still an observed motion label. The geometry alone
+    # cannot tell a useful fake challenge from repeatedly missing the ball.
+    priority = priority + .35*edges.any(-1)
     priority = priority + setup*(.6+.8*(1.-dt.clamp(0., 1.))) + .4*contact
     priority = priority + .5*(own & positive[hit] & (delay[:, None] <= 1.))
     info = torch.stack((fresh, setup, contact, outcome, priority), -1)

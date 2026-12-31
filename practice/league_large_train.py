@@ -103,7 +103,7 @@ class LargeTraining(Search):
     def __init__(self, home, workers):
         super().__init__(home, workers)
         self.file = self.folder/FILE
-        self.sim = LeaguePractice()
+        self.sim = LeaguePractice(self.home / "match")
         self.handover = None
         self.world_probe = None
         self.progress = None
@@ -155,7 +155,6 @@ class LargeTraining(Search):
         self.students = {"large": student}
         self.s = s = saved["search"] if saved else initial(old, self.students)
         self.reward_history = (saved or {}).get("rewardHistory", [])[-diagnostics.WINDOWS:]
-        s["rewardDiagnostics"] = diagnostics.report(self.reward_history)
         s["replayAlignment"] = league_replay_alignment.VERSION
         self.rows = {r["name"]: r for r in s["designs"]}
         if not saved:
@@ -178,7 +177,8 @@ class LargeTraining(Search):
         if "world" in s and (not saved or not saved.get("world")):
             raise ValueError("Missing trained world model")
         self.world = World(student.bias.device, saved and saved.get("world"))
-        self.world.start_reward_review(s["offset"]+s["trained"])
+        self.world.start_reward_review(s["offset"]+s["trained"], self.reward_history)
+        s["rewardDiagnostics"] = diagnostics.report(self.reward_history)
         self.teams = Teamwork(self.home, s, student.bias.device)
         s["world"] = self.world.report()
         s.update(regulationSeats=GROUP*SEATS, history=league_memory.SHORT,
@@ -291,7 +291,7 @@ class LargeTraining(Search):
 
     def simulate(self, students, frames):
         s, row = self.s, self.rows["large"]
-        viewer = watch(self.home, self.report["parentGeneration"], s["offset"]+s["trained"])
+        viewer = watch(self.home, self.report["parentGeneration"], s["offset"]+s["trained"], record=True)
         if viewer is not None:
             viewer.world = self.world
         stats = s["simStats"]

@@ -324,21 +324,27 @@ class World:
         # at demos, and it sampled no attacking or pre-shot replay starts.
         self.prior_review = saved.get("priorReview") if saved else None
         self.review_since = saved.get("reviewSince") if saved else None
+        self.reward_version = saved.get("rewardVersion", 1) if saved else 1
         self.before_rewards = saved.get("beforeRewards") if saved else None
         if saved and "review" in saved and "lessons" not in saved:
             self.prior_review = dict(review=self.review.state(), shadow=self.shadow.copy())
             self.review = Review()
             self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
 
-    def start_reward_review(self, update):
+    def start_reward_review(self, update, history=None):
         # Old two-second deltas include superseded reward weights. Retain
         # the entire audit without presenting it as a new-policy comparison.
-        if self.review_since is None:
-            self.before_rewards = dict(review=self.review.state(), shadow=self.shadow.copy())
+        if self.review_since is None or self.reward_version < 2:
+            self.before_rewards = dict(review=self.review.state(), shadow=self.shadow.copy(),
+                                       since=self.review_since, previous=self.before_rewards)
+            if history is not None:
+                self.before_rewards["rewardHistory"] = list(history)
+                history.clear()
             self.review = Review()
             self.shadow = dict.fromkeys(self.shadow, 0)
             self.shadow["version"] = 1
             self.review_since = update
+            self.reward_version = 2
 
     def record_shadow(self, result):
         keys = ("origins", "changed", "won", "lost", "tied")
@@ -355,7 +361,7 @@ class World:
                     exposure=self.exposure.copy(),
                     blender=self.blender.state(), beforeBlend=self.before_blend,
                     interactions=self.interactions.state(), tactics=self.tactics.state(),
-                    reviewSince=self.review_since, beforeRewards=self.before_rewards,
+                    reviewSince=self.review_since, beforeRewards=self.before_rewards, rewardVersion=self.reward_version,
                     boundedPaths=True, beforeBounds=self.before_bounds,
                     optimizer=self.optimizer.state_dict(), replay=list(self.replay.rows),
                     alternatives=list(self.alternatives.rows), shadow=dict(self.shadow),

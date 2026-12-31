@@ -7,6 +7,7 @@ from gpu_observations import _flight
 from league_contact import PlayCredit
 from league_attack import Attack
 from league_contests import Contests
+from league_interference import Interference
 from league_mechanics import Mechanics
 from league_passing import Passing
 from league_rotation import Rotation
@@ -70,6 +71,9 @@ class Reward:
         self.offset = f.ball.new_tensor([8200., 10400., 2050.])
         self.position = f.ball.new_tensor([4100., 5200., 2050.])
         self.paid = torch.zeros_like(f.scores)
+        self.carry_origin = torch.zeros_like(f.ball[:, :3])
+        self.carry_last = torch.zeros_like(self.carry_origin)
+        self.carry_best = torch.zeros_like(f.scores)
         self.fault = torch.zeros_like(self.control)
         self.block = torch.zeros_like(self.control)
         self.plays = PlayCredit(f)
@@ -77,6 +81,7 @@ class Reward:
         self.rotation = Rotation(f)
         self.mechanics = Mechanics(f)
         self.attack = Attack(f)
+        self.interference = Interference(f)
         self.passing = Passing(f)
         self.cut_bonuses = f.ball.new_tensor(
             [k in ("touch", "boost", "speed", "demo", "pickup", "movement", "mechanic",
@@ -85,9 +90,11 @@ class Reward:
     def reset(self):
         # Discard CUDA graph warmup, never reset at optimizer boundaries.
         for buf in (self.control, self.owner, self.incoming, self.prior_target, self.prior_danger,
-                    self.history_valid, self.paid, self.fault, self.block):
+                    self.history_valid, self.paid, self.carry_origin, self.carry_last,
+                    self.carry_best, self.fault, self.block):
             buf.zero_()
-        for module in (self.plays, self.contests, self.rotation, self.mechanics, self.attack, self.passing):
+        for module in (self.plays, self.contests, self.rotation, self.mechanics, self.attack,
+                       self.interference, self.passing):
             module.reset()
 
     def seats(self, team):
@@ -108,15 +115,28 @@ class Reward:
         self.held = (self.control.view(f.n, 2, self.size) >= 3).any(-1)
         takeover = self.held & ~self.owner
         self.owner.logical_or_(takeover).logical_and_(~(takeover.flip(-1) | restart[:, None]))
-        # Sustained control ramps over two seconds. A drop and recatch, or
-        # passing back and forth, cannot refill a team's budget.
-        self.paid.masked_fill_(takeover.any(-1, keepdim=True) | restart[:, None], 0.)
-        # Stopping with the ball is allowed. Neither team accrues points
-        # over time simply because the last toucher parked next to it.
+        # Keep a single displacement record for a possession, even if the
+        # team drops and recatches the ball or changes the controlling car.
+        reset = takeover.any(-1, keepdim=True) | restart[:, None]
+        self.paid.masked_fill_(reset, 0.)
+        pos = f.ball[:, :3]
+        self.carry_origin.copy_(torch.where(reset, pos, self.carry_origin))
+        dx, dy, dz = (pos-self.carry_origin).split(1, -1)
+        reach = (dx.square()+(dy*self.direction).relu().square()+dz.relu().square()).sqrt()
+        self.carry_best.masked_fill_(reset, 0.)
+        gain = (reach-self.carry_best).relu()
+        self.carry_best.copy_(torch.maximum(self.carry_best, reach))
+        # Don't cash in a free flight on a later pickup. Count only the
+        # distance traveled on this decision with matched motion.
+        step = (pos-self.carry_last).norm(dim=-1, keepdim=True)
+        self.carry_last.copy_(pos)
         car_v, ball_v = f.cars[..., 3:6], f.ball[:, None, 3:6]
-        moving = ((ball_v.norm(dim=-1) >= 100.) & (car_v.norm(dim=-1) >= 100.)
-                  & ((ball_v*car_v).sum(-1) > 0.))
-        rate = (self.control-3).clamp(0, 2*HZ)*(.015/(2*HZ*HZ))*moving
+        car_speed, ball_speed = car_v.norm(dim=-1), ball_v.norm(dim=-1)
+        moving = ((self.control > 3) & (ball_speed >= 100.) & (car_speed >= 100.)
+                  & ((ball_v*car_v).sum(-1) >= .75*car_speed*ball_speed))
+        distance = self.seats(torch.minimum(gain, step)).clamp_max(2300./HZ)
+        ramp = (self.control-3).clamp(0, 2*HZ)/(2*HZ)
+        rate = distance*(.00005+.00002*ramp)*moving
         earned = torch.minimum(rate, self.seats((.12-self.paid).relu()))
         total = earned.view(f.n, 2, self.size).sum(-1)
         self.paid.add_(total)
@@ -190,6 +210,7 @@ class Reward:
         gap = delta_car.norm(dim=-1)
         velocity = x[..., 3:6]*2300.
         geometry = (delta_car, gap, velocity, (delta_car*velocity).sum(-1)/gap.clamp_min(1.))
+        initial_crossing = None
         if next_fields is None:
             # Standalone replays may open mid-play. Older sparse recordings
             # lack positions and have only a velocity on the first frame.
@@ -199,7 +220,10 @@ class Reward:
             # before it reaches the net even while its velocity points in.
             prior_ball = torch.cat((initial, coast[:, 3:]), -1)
             first, prior_line = self.paths(prior_ball)
-            pre_goal, pre_soon = self.projected(_flight(prior_ball, self.attack.t))
+            initial_path = _flight(prior_ball, self.attack.t)
+            pre_goal, pre_soon = self.projected(initial_path)
+            initial_crossing = torch.where(self.history_valid, self.interference.crossing,
+                                           self.interference.arrival(initial_path, self.attack.t))
             first = first & pre_goal
             previous = torch.where(self.history_valid, self.prior_target, first)
             prior = torch.where(self.history_valid, self.incoming, (prior_line | pre_goal).flip(-1))
@@ -226,18 +250,21 @@ class Reward:
         self.history_valid.fill_(True)
         paused = stopped | x[:, 0, 13].bool()
         active = ~(paused[:, None] | f.cars[..., 18].bool())
-        takeover, possession = self.possession(f, restart, active, danger)
+        events = getattr(f, "events", None)
+        if events is None:  # Recorded CPU fixtures without physics event data.
+            events = f.cars.new_zeros(f.n, f.c, 7)
+        given, taken, bump, picked = events[..., :4].unbind(-1)
+        collision = (given+bump) > 0
+        interfering, spoiled = self.interference.step(
+            f, x, active, collision, gap, previous, would_score, projected | directed, coast,
+            self.attack.forecast, self.attack.t, initial_crossing)
+        takeover, possession = self.possession(f, restart, active & ~interfering, danger)
         shared = (GOAL*delta - CONCEDE*delta.flip(-1) + RESULT*winner
                   - OPPONENT*takeover.flip(-1))
         self_created, own_goal = self.defense(f, x, already_incoming, danger, goals, restart)
         self.impact, self.preparation, self.speed = self.plays.step(
             x, f, before, danger, paused, self.control == 3, goals, self_created)
         save = self.saves(f, before, danger, restart)
-        events = getattr(f, "events", None)
-        if events is None:  # Recorded CPU fixtures without physics event data.
-            events = f.cars.new_zeros(f.n, f.c, 7)
-        given, taken, bump, picked = events[..., :4].unbind(-1)
-        collision = (given+bump) > 0
         demo = demolition(x, given, taken, gap, already_incoming, paused)
         pickup = .000025*picked.clamp(0., 60.)*active
         if controls is None:
@@ -268,7 +295,7 @@ class Reward:
         bonus = .5*(factor-1.)*(self.impact+self.preparation+self.speed+challenge.relu()+fifty+save+skill)
         personal = torch.stack((self.impact, self.preparation, self.speed, demo, pickup,
                                 travel, skill, wrong, rotation, spacing, challenge, fifty,
-                                possession, save, own_goal, bonus, shot, forced, beat, completed,
+                                possession, save, own_goal, bonus, shot+spoiled, forced, beat, completed,
                                 assist, rebound, pressure, chance, self.rotation.net_idle, waste), -1)
         # A missed save cannot be offset by incidental positive activity.
         # A bystander also cannot cash a pad while a teammate makes the save.

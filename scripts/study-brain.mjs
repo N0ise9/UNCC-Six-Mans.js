@@ -1,7 +1,9 @@
-// A single, bounded policy trace. Keep weights, filenames, process and player
+// Bounded policy traces. Keep weights, filenames, process and player
 // identities out of the dashboard, even if future writers add more fields.
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 import { architectures, rankingProgress, shadowAudit, shadowReview } from "./practice-competitive.mjs";
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
@@ -287,28 +289,135 @@ function project(row, source) {
     ...(league === undefined ? {} : { leagueUpdate: league }) };
 }
 
+// Only manifests are polled. Large recordings stay on disk and the browser
+// requests a single rollout at a time, even when seeking into overtime.
+const unzip = promisify(gunzip);
+const maxChunkBytes = 16 * 1024 * 1024;
+const isFolder = file => fs.lstatSync(file, { throwIfNoEntry:false })?.isDirectory();
+
+function manifest(folder, id) {
+  const dir = path.join(folder, String(id));
+  const file = path.join(dir, "manifest.json");
+  try {
+    if (!isFolder(dir)) return;
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || !stat.size || stat.size > 16384) return;
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const { mode, side, updated, length, score, done, starts } = data;
+    if (data.version !== 1 || data.id !== id || ![1,2,3].includes(mode) || !bit(side) ||
+        !count(updated) || updated > 8.64e15 || !count(length) || !length || length > 15000 ||
+        !vector(score, 2, count) || typeof done !== "boolean" ||
+        !Array.isArray(starts) || starts.length > 1024 || starts[0] !== 0) return;
+    for (const [i, start] of starts.entries()) {
+      const size = (starts[i+1] ?? length) - start;
+      if (!count(start) || size < 1 || size > 96) return;
+    }
+    return { id, mode, side, updated, length, score, done, starts };
+  } catch { /* The rolling recorder may have just retired this directory. */ }
+}
+
+function recordings(folder) {
+  const games = [];
+  const dir = fs.opendirSync(folder);
+  try {
+    // A healthy cache has only a handful of games. Bound enumeration even
+    // if something else starts writing files in the recording directory.
+    for (let i=0; i<32; i++) {
+      const entry = dir.readSync();
+      if (!entry) break;
+      if (!entry.isDirectory() || !/^[1-9]\d{0,14}$/.test(entry.name)) continue;
+      const game = manifest(folder, Number(entry.name));
+      if (game) games.push(game);
+    }
+  } finally {
+    dir.closeSync();
+  }
+  return games.sort((a,b) => b.done-a.done || b.updated-a.updated || b.id-a.id);
+}
+
+async function readChunk(file, size) {
+  try {
+    const bytes = await fs.promises.readFile(file);
+    if (bytes.length !== size) return null;
+    const raw = await unzip(bytes, { maxOutputLength:maxChunkBytes });
+    return project(JSON.parse(raw.toString("utf8")), "training");
+  } catch {
+    return null;
+  }
+}
+
+function archiveReader(folder, pulse) {
+  const root = path.join(folder, "brain-games");
+  // A second reader of the same rollout can share an in-flight decode.
+  // Do not accumulate a full match worth of activations in the watcher.
+  const chunks = new Map();
+  return async query => {
+    const missing = query.games ? { games:[] } : { sample:null };
+    const lease = id => pulse(path.join(root, String(id), "watch"));
+    try {
+      if (!isFolder(folder) || !isFolder(root)) return missing;
+      if (query.games) {
+        const games = recordings(root);
+        if (games.some(g => g.done && g.id === query.watch)) lease(query.watch);
+        return { games };
+      }
+      const { game:id, start } = query;
+      if (!count(id) || !id || !count(start)) return missing;
+      const game = manifest(root, id);
+      if (!game?.done) return missing;
+      const index = game.starts.indexOf(start);
+      if (index < 0) return missing;
+      const end = game.starts[index+1] ?? game.length;
+      const final = end === game.length;
+      const file = path.join(root, String(id), start+".json.gz");
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || !stat.size || stat.size > maxChunkBytes) return missing;
+      lease(id);
+      const key = [id, start, stat.ino, stat.size, stat.mtimeMs].join("/");
+      if (!chunks.has(key)) {
+        if (chunks.size >= 2) chunks.delete(chunks.keys().next().value);
+        chunks.set(key, readChunk(file, stat.size));
+      }
+      const sample = await chunks.get(key);
+      const match = sample?.match;
+      if (match?.id !== id || match.start !== start || match.done !== final ||
+          sample.mode !== game.mode || sample.side !== game.side || sample.frames.length !== end-start ||
+          !sample.frames[0].network || !count(sample.frames[0].leagueUpdate) ||
+          match.score.some((v, i) => final ? v !== game.score[i] : v > game.score[i])) return missing;
+      return { sample };
+    } catch {
+      return missing;
+    }
+  };
+}
+
 export function brainReader(home) {
   const folder = path.join(home, "match");
   const cache = new Map();
   const nextPulse = new Map();
 
-  // Only a valid request can opt into its own feed. Stop writing as soon
-  // as the tab stops polling. Never start a match or create a trainer home.
-  function pulse(source) {
+  // Short previews and LAN snapshots opt in separately. Reading a finished
+  // game only renews its lease, avoiding a duplicate live preview export.
+  function pulse(marker) {
     const now = Date.now();
-    if (now < nextPulse.get(source)) return;
-    nextPulse.set(source, now + 3000);
-    const marker = path.join(folder, source === "lan" ? "brain-watch" : "brain-training-watch");
+    if (now < nextPulse.get(marker)) return;
+    if (nextPulse.size >= 16) {
+      for (const [name, expiry] of nextPulse) if (expiry <= now) nextPulse.delete(name);
+    }
+    nextPulse.set(marker, now + 3000);
     try {
+      if (!isFolder(folder)) return;
       const stat = fs.lstatSync(marker, { throwIfNoEntry: false });
       if (!stat) fs.writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
-      else if (stat.isFile()) fs.utimesSync(marker, now/1000, now/1000);
+      else if (stat.isFile() && stat.nlink === 1) fs.utimesSync(marker, now/1000, now/1000);
     } catch { /* Read-only locations can still show the most recent sample. */ }
   }
 
-  return source => {
+  const archive = archiveReader(folder, pulse);
+  return (source, query) => {
     if (source !== "training" && source !== "lan") return { sample: null };
-    pulse(source);
+    if (source === "training" && query) return archive(query);
+    pulse(path.join(folder, source === "lan" ? "brain-watch" : "brain-training-watch"));
     const file = path.join(folder, source === "lan" ? "brain-lan.json" : "brain-training.json");
     try {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });

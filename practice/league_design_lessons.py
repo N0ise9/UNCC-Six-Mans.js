@@ -125,6 +125,7 @@ def batches(frames, device, inverse=None, *, large=False, validation=False, aeri
             if validation:
                 plans = league_intent.targets(rows, actions)
             else:
+                play.emphasize_control(rows, actions, decisions)
                 if aerials is not None:
                     from league_aerial_replay import emphasize
                     emphasize(rows, actions, decisions, s, aerials)

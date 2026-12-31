@@ -2254,6 +2254,10 @@ header>.right{max-width:490px}
           <div class="inline" role="group" aria-label="Brain source">
             <button id="brainTraining" type="button" aria-pressed="true">Training</button>
             <button id="brainLan" type="button" aria-pressed="false">LAN</button>
+            <select id="brainReplayMode" aria-label="Self-play replay length" hidden>
+              <option value="full">Full matches</option>
+              <option value="clips">15-second clips</option>
+            </select>
             <div id="brainMode" role="group" aria-label="Network display">
               <button id="brainMaps" type="button" aria-pressed="true">Activation maps</button>
               <button id="brainOrdered" type="button" aria-pressed="false" aria-controls="brainWhole">Full map</button>
@@ -6425,6 +6429,23 @@ header>.right{max-width:490px}
     // Keep just the newest complete clip in reserve. Neither a fast trainer
     // nor a long pause should accumulate a queue of full network snapshots.
     let upcoming=null,repeating=false;
+    // Retain a small catalog and at most one prefetched neural window. Never
+    // materialize a full game (hundreds of megabytes) in the dashboard.
+    const replayMode=$('brainReplayMode');
+    try{if(localStorage.getItem('norm.brain.replay')==='clips')replayMode.value='clips';}catch{}
+    let movie=null,games=[],prefetch=null,request=0,buffering=false,gameNotice='',seekTimer;
+    const unavailable=new Set();
+    const played=new Map();
+    const fullPlayback=()=>source==='training'&&replayMode.value==='full'&&
+      (league?.architecture?.large||sample?.architecture==='large'||!!movie);
+    const position=()=>movie?sample.match.start+index:index;
+    const length=()=>movie?.length??sample.frames.length;
+    const nextGame=()=>games.find(g=>g.done&&!played.has(g.id))??
+      games.filter(g=>g.done).sort((a,b)=>played.get(a.id)-played.get(b.id))[0];
+    function clearGames(){
+      request++;clearTimeout(seekTimer);
+      movie=prefetch=null;buffering=false;games=[];played.clear();unavailable.clear();gameNotice='';
+    }
     const latest=()=>upcoming??sample;
     const decision=frame=>(sample.match?.start??0)+frame.tick;
     const frameUpdate=frame=>frame.leagueUpdate??sample.leagueUpdate??sample.generation;
@@ -6440,15 +6461,20 @@ header>.right{max-width:490px}
     };
     const current=()=>sample?.frames[index];
     const live=()=>open&&!document.hidden;
-    const ageMs=()=>Math.max(0,Date.now()-sample.updated);
+    const ageMs=()=>Math.max(0,Date.now()-(movie??sample).updated);
     const leagueTrace=s=>s?.source==='training'&&Number.isSafeInteger(s.leagueUpdate)&&s.leagueUpdate>=0;
     const designTrace=s=>leagueTrace(s)&&s.rival==='self'&&!!s.architecture;
     const samePractice=(s,search)=>designTrace(s)&&(!search||!!search.large===(s.architecture==='large'));
-    const stale=()=>sample&&(missing||Date.now()-latest().updated>(source==='lan'?1000:40000)||sample.updated>Date.now()+2000||
+    const stale=()=>!movie&&sample&&(missing||Date.now()-latest().updated>(source==='lan'?1000:40000)||sample.updated>Date.now()+2000||
       (source==='training'&&league&&(!league.running||league.stopping||
         (league.architecture? !samePractice(sample,league.architecture)||(league.architecture.stage!=='practice'&&!league.architecture.parallel):designTrace(sample)))));
     const automatic=()=>$('autoRefresh').checked;
     function designFeed(old){
+      if(movie)return {
+        state:buffering?'Buffering':atFinal()?'Match complete':'Full match',
+        help:'Full match · '+format(movie.mode)+' self-play'+(speed.value==='live'?' · 1× game speed':'')+
+          (automatic()?' · Next match after the final score.':' · Auto-refresh is off.')
+      };
       const search=league?.architecture,previous=sample&&!samePractice(sample,search);
       const large=search?search.large:sample?.architecture==='large';
       const playing=search&&league.running&&!league.stopping&&!league.paused;
@@ -6489,7 +6515,7 @@ header>.right{max-width:490px}
       show('brainStatus',text);
       $('brainStatus').className=offline||old?'amber':paused||!sample||!automatic()?'':'mint';
       const ms=sample&&ageMs();
-      show('brainAge',!sample?'':lan&&ms<1000?ms+' ms ago':ms<60000?Math.floor(ms/1000)+'s ago':date(sample.updated));
+      show('brainAge',!sample?'':lan&&ms<1000?ms+' ms ago':ms<60000?Math.floor(ms/1000)+'s ago':date((movie??sample).updated));
       const full=!!current()?.network;
       show('brainHelp',offline?'The study watcher is unavailable. Reopen the dashboard from the practice launcher.':
         lan?(!sample||old?'Waiting for Norm to drive in a LAN match. Human players can join either team.':
@@ -6508,6 +6534,14 @@ header>.right{max-width:490px}
       $('brainPause').textContent=paused?'Resume':'Pause';
       $('brainCameraPause').textContent=paused?'Resume':'Pause';
       $('brainSpeed').hidden=lan;
+      replayMode.hidden=lan||!(league?.architecture?.large||sample?.architecture==='large');
+      if(!offline&&fullPlayback()&&!movie){
+        const building=games.filter(g=>!g.done).sort((a,b)=>b.length-a.length)[0];
+        if(gameNotice)show('brainHelp',gameNotice);
+        else if(nextGame())show('brainHelp',sample?'Full match queued after this clip.':'Loading full match…');
+        else if(building)show('brainHelp','Recording from kickoff · '+format(building.mode)+' · '+
+          elapsed(building.length/15*1000)+' captured. Playing clips until the first final score.');
+      }
     }
     const palette=Array.from({length:201},(_,i)=>{
       const color=i<100?[191,151,255]:[110,247,192],v=Math.sqrt(Math.abs(i-100)/100);
@@ -7825,7 +7859,8 @@ header>.right{max-width:490px}
         stop(){instance?.stop();lastFrame=lastSample=null;},
         paint(r,preview){
           const continuous=!paused&&lastFrame&&(source==='lan'?
-            sample.updated-lastSample.updated<200:sample===lastSample&&r.tick===lastFrame.tick+1);
+            sample.updated-lastSample.updated<200:movie?sample.match.id===lastSample.match?.id&&
+              decision(r)===lastSample.match.start+lastFrame.tick+1:sample===lastSample&&r.tick===lastFrame.tick+1);
           const duration=source==='lan'?33:1000/15/(speed.value==='live'?1:Number(speed.value));
           try{instance.draw(r,preview,sample.side,duration,continuous);}
           catch{fail();return false;}
@@ -7834,9 +7869,9 @@ header>.right{max-width:490px}
           show('brainHudBlue',score[0]);show('brainHudOrange',score[1]);
           show('brainHudClock',$('brainClock').textContent);
           $('brainCameraTransport').hidden=source==='lan';
-          $('brainCameraScrub').max=sample.frames.length-1;
-          $('brainCameraScrub').value=index;
-          show('brainCameraTime',((r.tick-sample.frames[0].tick)/15).toFixed(1)+' s');
+          $('brainCameraScrub').max=length()-1;
+          $('brainCameraScrub').value=position();
+          show('brainCameraTime',((movie?position():r.tick-sample.frames[0].tick)/15).toFixed(1)+' s');
           return true;
         }
       };
@@ -7941,7 +7976,7 @@ header>.right{max-width:490px}
         (spectator.visible?'':' · '+(s.side?'Orange':'Blue')+' attacks →'));
       // The last sampled input precedes physics. The window result includes
       // the goal on that decision even when the next frame is a new match.
-      const score=s.match&&r===last?s.match.score:r.score;
+      const score=s.match&&r===last&&(!movie||atFinal())?s.match.score:r.score;
       show('brainUs',score[s.side]);show('brainThem',score[1-s.side]);
       $('brainUs').className=$('brainTeam').className=s.side?'amber':'blue';
       $('brainThem').className=$('brainOpposition').className=s.side?'blue':'amber';
@@ -7988,7 +8023,9 @@ header>.right{max-width:490px}
       if(note.parentNode!==place)place.append(note);
       show('brainRewardLabel',contactCredit?'Team + individual reward':leagueTrace(s)&&!designTrace(s)?'Team reward':'Decision reward');
       if(credits){
-        const parts=r.credits.flatMap((value,i)=>value?[creditNames[i]+' '+signed(value,5)]:[]);
+        const parts=r.credits.flatMap((value,i)=>value?[
+          (value<0&&creditNames[i]===rewardNames.shot?'Clear shot knocked off target':creditNames[i])+
+          ' '+signed(value,5)]:[]);
         show('brainRewardNote',(parts.length?parts.join(' · ')+'.':'No reward on this decision.')+
           ' The map shows the play before the decision. The reward reflects its result.'+
           (r.credits.length>4?' Some points settle here for earlier actions.':''));
@@ -8004,11 +8041,13 @@ header>.right{max-width:490px}
         show('brainReward',signed(r.reward,credits?5:4));
         $('brainReward').className=r.reward<0?'amber':r.reward>0?'mint':'';
       }
-      scrub.max=s.frames.length-1;scrub.value=index;
-      $('brainPrev').disabled=index===0;$('brainNext').disabled=index===s.frames.length-1;
+      scrub.max=length()-1;scrub.value=position();
+      $('brainPrev').disabled=position()===0;$('brainNext').disabled=position()===length()-1;
       const sec=t=>((t-first.tick)/15).toFixed(1);
-      show('brainTime',sec(r.tick)+' / '+sec(last.tick+(s.match?1:0))+'s');
-      scrub.setAttribute('aria-valuetext',s.match?'Match decision '+decision(r)+', sample '+(index+1)+' in this segment':
+      show('brainTime',movie?(position()/15).toFixed(1)+' / '+(length()/15).toFixed(1)+'s':
+        sec(r.tick)+' / '+sec(last.tick+(s.match?1:0))+'s');
+      scrub.setAttribute('aria-valuetext',movie?'Match decision '+position()+' of '+length():
+        s.match?'Match decision '+decision(r)+', sample '+(index+1)+' in this segment':
         sec(r.tick)+' seconds, sample '+(index+1));
     }
     function display(next){
@@ -8029,10 +8068,72 @@ header>.right{max-width:490px}
       if(!sample||(finished&&!paused)){display(next);return;}
       upcoming=next;
     }
+    function windowAt(game,at){
+      const start=game.starts.findLast(s=>s<=at);
+      if(movie?.id===game.id&&sample?.match.start===start)return Promise.resolve(sample);
+      if(prefetch?.id===game.id&&prefetch.start===start)return prefetch.promise;
+      const promise=localPost('brain/training?game='+game.id+'&start='+start,7000,lanEndpoint)
+        .then(async response=>{
+          if(!response.ok)throw Error();
+          const part=(await response.json()).sample;
+          const end=game.starts[game.starts.indexOf(start)+1]??game.length;
+          if(part?.match?.id!==game.id||part.match.start!==start||!leagueTrace(part)||
+             part.frames.length!==end-start||part.match.done!==(end===game.length))return null;
+          return part;
+        }).catch(()=>undefined);
+      prefetch={id:game.id,start,promise};
+      return promise;
+    }
+    async function showGame(game,at=0){
+      clearTimeout(advance);
+      const key=++request;
+      buffering=true;
+      let part=await windowAt(game,at);
+      if(key!==request)return;
+      if(part===undefined){
+        // The watcher can rotate its port and token across a restart.
+        lanEndpoint=prefetch=null;
+        part=await windowAt(game,at);
+        if(key!==request)return;
+      }
+      buffering=false;
+      if(!part){
+        prefetch=null;
+        if(part===undefined){
+          offline=true;
+          if(live())advance=setTimeout(()=>{if(key===request)showGame(game,at);},1500);
+        }else{
+          // A suspended tab can outlive its cache lease. Never splice
+          // another game's frames into the same timeline.
+          unavailable.add(game.id);
+          games=games.filter(g=>g.id!==game.id);
+          if(movie?.id===game.id){
+            movie=sample=null;paused=false;
+            $('brainScene').hidden=$('brainPlayback').hidden=true;
+          }
+          gameNotice='Recording unavailable. Waiting for the next complete match.';
+          if(live()){
+            if(sample&&!movie&&!paused)play();
+            poll();
+          }
+        }
+        status();return;
+      }
+      if(movie?.id!==game.id||!at){
+        played.set(game.id,Date.now());
+        nextDecision=0;
+      }
+      movie=game;sample=part;index=at-part.match.start;
+      upcoming=prefetch=null;finished=offline=missing=repeating=false;gameNotice='';
+      $('brainScene').hidden=$('brainPlayback').hidden=false;
+      if(live()){render();status();play();schedulePoll();}
+    }
     function play(replay=false){
       clearTimeout(advance);
-      if(!sample||!live()||paused||source==='lan'||finished)return;
+      if(!sample||!live()||paused||source==='lan'||finished||buffering)return;
       const frames=sample.frames,last=index===frames.length-1;
+      if(movie&&!sample.match.done&&frames.length-index<=24)
+        windowAt(movie,sample.match.start+frames.length);
       // Hold the final frame for one sample interval so it gets displayed.
       const ticks=last?(index?current().tick-frames[index-1].tick:1):frames[index+1].tick-current().tick;
       // Keep self-play on the 15 Hz game clock regardless of training speed.
@@ -8044,6 +8145,13 @@ header>.right{max-width:490px}
       nextDecision=Math.max(now-50,nextDecision||now)+interval;
       advance=setTimeout(()=>{
         if(!last){index++;render();play();if(atFinal())status();return;}
+        if(movie&&!atFinal()){showGame(movie,position()+1);return;}
+        if(fullPlayback()&&automatic()&&nextGame()){showGame(nextGame());return;}
+        if(movie){
+          if(replay===true||automatic())showGame(movie);
+          else {finished=true;status();}
+          return;
+        }
         if(upcoming){const next=upcoming;upcoming=null;display(next);status();}
         else if(replay===true||(sample.match&&automatic())){display(sample);status();}
         else {finished=true;status();}
@@ -8052,9 +8160,9 @@ header>.right{max-width:490px}
     function schedulePoll(){
       clearTimeout(wake);
       // Check twice per 67 ms decision while live. Slow down between games.
-      const delay=offline?1000:source==='lan'?(!sample||stale()?240:30):sample?.match?500:
+      const delay=offline?1000:movie?2500:source==='lan'?(!sample||stale()?240:30):sample?.match?500:
         sample?.frames[0].network&&speed.value==='live'?180:1000;
-      if(live()&&automatic()&&(!paused||sample?.match))wake=setTimeout(poll,delay);
+      if(live()&&(movie||automatic())&&(!paused||sample?.match))wake=setTimeout(poll,delay);
     }
     async function poll(){
       if(loading||(paused&&!sample?.match)||!live())return;
@@ -8067,6 +8175,24 @@ header>.right{max-width:490px}
           const endpoint=await trainingEndpoint();
           if(id!==session||!live())return;
           lanEndpoint=endpoint;
+        }
+        if(fullPlayback()){
+          const url='brain/training?games'+(movie?'&watch='+movie.id:'');
+          const listing=await localPost(url,3500,lanEndpoint);
+          if(id!==session||!live())return;
+          if(listing.ok){
+            const result=await listing.json();
+            if(id!==session||!live())return;
+            const catalog=Array.isArray(result.games)?result.games:[];
+            for(const failed of unavailable)if(!catalog.some(g=>g.id===failed))unavailable.delete(failed);
+            games=catalog.filter(g=>!unavailable.has(g.id));
+            for(const playedId of played.keys())if(!games.some(g=>g.id===playedId))played.delete(playedId);
+            offline=false;
+            if(!buffering&&!paused&&(!sample||finished)&&nextGame()){
+              await showGame(nextGame());return;
+            }
+            if(movie||nextGame())return;
+          }else if(movie)throw Error();
         }
         const newest=latest();
         const after=newest?.frames[0].network||newest?.match?'?after='+newest.updated:'';
@@ -8107,10 +8233,25 @@ header>.right{max-width:490px}
     }
     function seek(n){
       if(!sample)return;
-      pause(true);index=Math.max(0,Math.min(n,sample.frames.length-1));render();status();
+      pause(true);
+      const at=Math.max(0,Math.min(n,length()-1));
+      if(movie){
+        request++;clearTimeout(seekTimer);
+        const local=at-sample.match.start;
+        if(local<0||local>=sample.frames.length){
+          // Coalesce long scrollbar drags before reading another window.
+          buffering=true;status();
+          seekTimer=setTimeout(()=>showGame(movie,at),45);
+          return;
+        }
+        buffering=false;
+        index=local;
+      }else index=at;
+      render();status();
     }
-    function choose(name){
-      if(source===name)return;
+    function choose(name,force=false){
+      if(source===name&&!force)return;
+      clearGames();
       spectator.stop();
       shadowView.reset();
       source=name;sample=focus=pin=lanEndpoint=null;offline=finished=false;index=0;
@@ -8130,14 +8271,18 @@ header>.right{max-width:490px}
       if(live()){status();play();poll();}
     }
     $('brainTraining').onclick=()=>choose('training');
+    replayMode.onchange=()=>{
+      try{localStorage.setItem('norm.brain.replay',replayMode.value);}catch{}
+      choose('training',true);
+    };
     $('brainFirst').onclick=()=>{
       const enabled=$('brainScene').classList.toggle('networkFirst');
       $('brainFirst').setAttribute('aria-pressed',String(enabled));
     };
     $('brainLan').onclick=()=>choose('lan');
     $('brainPause').onclick=()=>pause(!paused);
-    $('brainNext').onclick=()=>seek(index+1);
-    $('brainPrev').onclick=()=>seek(index-1);
+    $('brainNext').onclick=()=>seek(position()+1);
+    $('brainPrev').onclick=()=>seek(position()-1);
     speed.onchange=()=>{nextDecision=0;play();status();schedulePoll();};
     scrub.oninput=()=>seek(Number(scrub.value));
     document.addEventListener('visibilitychange',visibility);
@@ -8147,6 +8292,7 @@ header>.right{max-width:490px}
         league=training;
         show('brainTraining',league?.architecture?'GPU self-play':league?'League training':'Training');
         if(changed){
+          clearGames();
           sample=focus=pin=upcoming=null;
           paused=offline=missing=finished=false;
           $('brainScene').hidden=$('brainPlayback').hidden=$('brainFirst').hidden=true;
@@ -8163,7 +8309,10 @@ header>.right{max-width:490px}
       preference(){
         if(!automatic())upcoming=null;
         if(open){
-          if(automatic()&&finished&&sample?.match&&!paused)display(sample);
+          if(automatic()&&finished&&sample?.match&&!paused){
+            if(movie)showGame(nextGame()??movie);
+            else display(sample);
+          }
           status();schedulePoll();
         }
       }
@@ -9751,7 +9900,8 @@ header>.right{max-width:490px}
       const total=sum(personal,k=>totals[k][field]);
       if(!total)return desc(title,'—','No personal points');
       const key=personal.reduce((a,b)=>totals[a][field]>=totals[b][field]?a:b);
-      return desc(title,rewardNames[key],pc(totals[key][field],total)+' of '+points(total)+' personal points',css);
+      const name=key==='shot'&&field==='cost'?'Clear shot knocked off target':rewardNames[key];
+      return desc(title,name,pc(totals[key][field],total)+' of '+points(total)+' personal points',css);
     };
     $('leagueRewardSample').textContent=fmt(decisions)+' learner car decisions in regulation · Last '+
       fmt(windows)+(windows===1?' batch':' batches')+' since G'+fmt(since);
@@ -9774,6 +9924,7 @@ header>.right{max-width:490px}
       cells.badge.textContent=key==='team'||!rare(key)?'':positive+negative?'Rare':'No triggers';
       update(cells.earned,earned,positive,'mint');
       update(cells.cost,cost,negative,'amber');
+      if(key==='shot'&&negative)cells.cost.rate.textContent+=' · Knocked off target';
     }
   }
   function overviewInsights(s){

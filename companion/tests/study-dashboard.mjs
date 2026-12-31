@@ -3088,9 +3088,23 @@ async function verify(firstVisit, skills, checkSpectator) {
     };
     const training = { version:1, generation: 123, mode: 1, driver: "autonomous", side: 0,
       source: "training", rival: "Nexto", frames: [frame] };
-    let reads = 0;
+    let reads = 0, games = [];
+    const chunks = [];
     window.fetch = async url => {
-      const sample = url.split("?")[0].endsWith("/brain/training") ? training :
+      const {pathname,searchParams}=new URL(url);
+      const isTraining=pathname==="/brain/training";
+      if(isTraining&&searchParams.has("games")){
+        const listing=games.map(({manifest})=>manifest);
+        return {ok:true,json:()=>({games:structuredClone(listing)})};
+      }
+      if(isTraining&&searchParams.has("game")){
+        const id=Number(searchParams.get("game")),start=Number(searchParams.get("start"));
+        const recording=games.find(g=>g.manifest.id===id&&g.manifest.done);
+        const sample=recording?.chunk(start)??null;
+        chunks.push({id,start,valid:!!sample});
+        return {ok:true,json:()=>({sample:structuredClone(sample)})};
+      }
+      const sample = isTraining ? training :
         { ...training, source: "lan", rival: "LAN", frames: [{ ...frame, reward: null }] };
       reads++;
       if(sample.match){
@@ -3462,6 +3476,63 @@ async function verify(firstVisit, skills, checkSpectator) {
     const nextGame=await segment(game+3,0,[0,0],[0,0]);
     await until(()=>nowPlaying()===nextGame,"No automatic handoff after the match ended");
     check(byId("brainUs").textContent==="0"&&byId("brainThem").textContent==="0","New match inherited the prior score");
+    // Build only the requested window of a full five-minute recording with
+    // a second of overtime. The first batch starts partway through a rollout.
+    function recording(id,update){
+      const length=4515,starts=[0];
+      for(let i=31;i<length;i+=96)starts.push(i);
+      const manifest={id,mode:1,side:0,updated:Date.now(),length,score:[1,2],done:true,starts};
+      const scoreAt=i=>i===length?[1,2]:i>=4500?[1,1]:i>=31?[1,0]:[0,0];
+      return {manifest,chunk(start){
+        const part=starts.indexOf(start);
+        if(part<0)return null;
+        const end=starts[part+1]??length,leagueUpdate=update+part;
+        return {...training,leagueUpdate,generation:123+leagueUpdate,
+          updated:manifest.updated-(starts.length-1-part)*1000,
+          match:{id,start,score:scoreAt(end),done:end===length},
+          frames:Array.from({length:end-start},(_,tick)=>({...v2,tick,leagueUpdate,
+            clock:Math.max(0,300-(start+tick)/15),overtime:start+tick>=4500,score:scoreAt(start+tick)}))};
+      }};
+    }
+    check(visible("brainReplayMode")&&byId("brainReplayMode").value==="full",
+      "Full matches should be the default for GPU self-play");
+    const movie=recording(game+4,700),building=recording(game+5,800);
+    Object.assign(building.manifest,{length:31,starts:[0],score:[1,0],done:false});
+    games=[movie,building];
+    byId("refresh").click();
+    const timeline=byId("brainScrub");
+    await until(()=>timeline.max==="4514"&&nowPlaying()==="Practice update 700",
+      "Available full match did not replace the clip after playback");
+    breakdown(28);
+    check(byId("brainTime").textContent==="1.9 / 301.0s"&&/full match/i.test(byId("brainHelp").textContent)&&
+      byId("brainUs").textContent==="0"&&byId("brainNetworkTime").textContent.startsWith("Main decision 28 "),
+      "Full-game controls showed a chunk length, a future goal or a local decision");
+    const replacement=recording(game+6,900);
+    games.unshift(replacement);
+    byId("refresh").click();
+    await pause(600);
+    check(timeline.value==="28"&&nowPlaying()==="Practice update 700"&&byId("brainPause").textContent==="Resume",
+      "A newer recording interrupted a paused match");
+    byId("brainPause").click();
+    await until(()=>nowPlaying()==="Practice update 701","Autoplay did not cross the first recording boundary");
+    check(Number(timeline.value)>=31&&byId("brainUs").textContent==="1"&&
+      byId("brainNetworkTime").textContent.startsWith("Main decision "+timeline.value+" "),
+      "Crossing a batch lost the goal or reset the match clock");
+    breakdown(4508);
+    await until(()=>byId("brainClock").textContent==="OT"&&
+      byId("brainNetworkTime").textContent.startsWith("Main decision "+(4508).toLocaleString()+" "),"Could not seek to overtime");
+    check(byId("brainTime").textContent==="300.5 / 301.0s"&&byId("brainThem").textContent==="1"&&
+      byId("brainPause").textContent==="Resume","A cross-chunk seek resumed play or revealed the winner early");
+    check(chunks.every(c=>c.valid)&&new Set(chunks.map(c=>c.start)).size<10,
+      "Viewer requested an incomplete game, invalid chunk or the entire recording");
+    byId("brainPause").click();
+    await until(()=>byId("brainClock").textContent==="Final","Full match skipped the overtime result");
+    check(timeline.value==="4514"&&byId("brainUs").textContent==="1"&&byId("brainThem").textContent==="2",
+      "Final decision or winning score did not survive a full match");
+    await until(()=>nowPlaying()==="Practice update 900","Next completed game did not autoplay after the final");
+    check(byId("brainUs").textContent==="0"&&byId("brainThem").textContent==="0",
+      "Next recording inherited the previous winner");
+    games=[];
     layout();
     auto.checked=priorAuto;
     delete training.match;

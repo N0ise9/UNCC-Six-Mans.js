@@ -1,4 +1,4 @@
-"""Opt-in clips from the learner's actual GPU rollouts."""
+"""Rolling full matches and on-demand clips from the learner's GPU rollouts."""
 from dataclasses import dataclass, field
 from math import atan2, hypot
 from time import time, time_ns
@@ -6,7 +6,7 @@ from time import time, time_ns
 import numpy as np
 import torch
 
-from gpu_match import HZ
+from gpu_match import HZ, SECONDS
 from gpu_observations import _constants, _flight
 from match_brain import _activity, _attitude, _axes
 from match_moves import Decision, STATE, center
@@ -18,14 +18,18 @@ from policy import save_snapshot
 GPU_HITBOX = (120.50738, 86.69941, 38.659073, 13.87566, 0., 20.754988)
 
 
-def watch(home, generation, update):
+def watch(home, generation, update, *, record=False):
     folder = home / "match"
+    visible = False
     try:
         age = time_ns() - (folder / "brain-training-watch").stat().st_mtime_ns
-        if 0 <= age < 12_000_000_000:
-            return Trace(folder, generation, update)
+        visible = 0 <= age < 12_000_000_000
     except OSError:
         pass
+    if visible or record:
+        viewer = Trace(folder, generation, update)
+        viewer.previewing = visible
+        return viewer
 
 
 class Trace:
@@ -159,31 +163,93 @@ class MatchClip:
         return packet
 
 
+@dataclass
+class Recording:
+    """A fixed seat on a single field. Never retain the neural frames here."""
+    arena: int
+    car: int
+    identity: int | None
+    start: int = 0
+
+    def record(self, store, packet, end, final_score, new_id):
+        # A game can finish halfway through a training rollout. The next
+        # decision is already a fresh kickoff, even if the scores are 0-0.
+        frames = packet["frames"]
+        def append(rows, score, done):
+            if self.identity is None or not rows:
+                return
+            local = [dict(row, tick=i, leagueUpdate=packet["leagueUpdate"]) for i, row in enumerate(rows)]
+            match = dict(id=self.identity, start=self.start, done=done, score=score)
+            if store.append(dict(packet, match=match, frames=local)):
+                self.start += len(rows)
+            else:
+                self.identity = None
+
+        if end is not None:
+            append(frames[:end], packet["match"]["score"], True)
+            self.identity, self.start = new_id(), 0
+            frames = frames[end:]
+        append(frames, final_score, False)
+
+
 class MatchFeed:
-    """Collect independent clips from interleaved 1v1, 2v2 and 3v3 fields."""
-    def __init__(self):
+    """Keep one seat per mode continuous across interleaved training batches."""
+    def __init__(self, folder=None):
+        self.folder, self.store = folder, None
+        self.recordings = {}
         self.clips = {}
         self.identity = 0
+        self.preview = True
+
+    def new_id(self):
+        self.identity = max(self.identity+1, time_ns()//1_000_000)
+        return self.identity
+
+    def close(self):
+        if self.store is not None:
+            self.store.close()
+            self.store = None
+        self.recordings.clear()
+        self.clips.clear()
         self.preview = True
 
     def select(self, viewer, mode, clock, scene, *, exploring=None):
         if viewer is None:
             self.clips.clear()
+            self.recordings.clear()
             self.preview = True
             return None
+        recording = None
+        if self.folder is not None:
+            from league_brain_store import GameStore
+            if self.store is None:
+                self.store = GameStore(self.folder)
+            if mode not in self.recordings:
+                arena = (scene//3) % len(clock.left[:exploring])
+                # When attaching to an existing field, wait for a real reset.
+                fresh = bool((clock.left[arena] == SECONDS*HZ) & (clock.paused[arena] == 0)
+                             & clock.kickoff[arena] & (clock.scores[arena] == 0).all())
+                self.recordings[mode] = Recording(arena, scene % (2*mode), self.new_id() if fresh else None)
+            recording = self.recordings[mode]
+        visible = getattr(viewer, "previewing", True)
+        if not visible:
+            self.clips.clear()
+            self.preview = True
         clip = self.clips.get(mode)
         if clip is None:
-            # Rotate through fields with exploring cars on both teams. Prefer
-            # a field with enough regulation left to show a full clip.
-            left = clock.left[:exploring]
-            # Three batches per mode make one clip. Rotate the seat even in
-            # 3v3, where stepping by three would only select two of six cars.
-            candidate = (scene//9) % len(left)
-            arena = int(torch.where(left[candidate] >= CLIP_DECISIONS, candidate, left.argmax()))
-            self.identity = max(self.identity+1, time_ns()//1_000_000)
-            clip = MatchClip(self.identity, arena, (scene//9) % (2*mode))
+            if recording:
+                arena, car = recording.arena, recording.car
+            else:
+                left = clock.left[:exploring]
+                candidate = (scene//9) % len(left)
+                arena = int(torch.where(left[candidate] >= CLIP_DECISIONS, candidate, left.argmax()))
+                car = (scene//9) % (2*mode)
+            clip = MatchClip(self.new_id(), arena, car)
             self.clips[mode] = clip
         trace = DesignTrace(viewer, "large", clip.arena, clip.car//mode, mode, car=clip.car)
+        if recording:
+            trace.recording, trace.store, trace.new_id = recording, self.store, self.new_id
+        trace.previewing = visible
         trace.match = dict(id=clip.identity, start=len(clip.frames))
         # Show the first window immediately while the longer clips warm up.
         if not self.preview:
@@ -191,7 +257,10 @@ class MatchFeed:
         return trace
 
     def advance(self, trace):
-        self.preview = False
+        self.preview = not trace.previewing
+        if trace.recording and not trace.recorded:
+            # One missing batch invalidates every later frame until a reset.
+            trace.recording.identity = None
         # A published clip, failed capture or game end releases the seat.
         # A missed batch must never be spliced into the next one.
         if trace.match["done"] or len(self.clips[trace.size].frames) != trace.match["start"]+len(trace.states):
@@ -205,6 +274,9 @@ class DesignTrace(Trace):
         self.world = getattr(viewer, "world", None)
         self.match = None
         self.clip = None
+        self.recording = None
+        self.recorded = False
+        self.previewing = True
         self.overtime = []
         self.name, self.field, self.side, self.size = name, field, side, size
         self.car = size*side if car is None else car
@@ -269,6 +341,13 @@ class DesignTrace(Trace):
             phases = torch.stack(self.overtime[:length]).tolist()
             for frame, extra in zip(packet["frames"], phases, strict=True):
                 frame["overtime"] = extra
+            if self.recording:
+                self.recording.record(self.store, packet, self.end, self.final_score, self.new_id)
+                self.recorded = True
+                if not self.previewing:
+                    return None
+                if self.end is not None:
+                    packet["frames"] = packet["frames"][:self.end]
             if self.clip is not None:
                 return self.clip.collect(packet)
         return packet

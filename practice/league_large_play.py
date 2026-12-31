@@ -239,7 +239,10 @@ class Regulation:
             # All later actions still contribute to the training rollout.
             n = int(ends[0, 0])+1 if len(ends) else ticks
             trace.match.update(done=bool(len(ends)), score=scores[n-1].int().tolist())
-            trace.publish(self.student, rows[:n])
+            if trace.recording:
+                trace.end = n if len(ends) else None
+                trace.final_score = scores[-1].int().tolist()
+            trace.publish(self.student, rows if trace.recording else rows[:n])
         self.reward_sample = self.reward_tally.tolist()
         self.outcomes = dict(zip(("competitiveGoals", "explorationGoals", "competitiveTouches",
                                   "explorationTouches"), (self.comparison-before).tolist(), strict=True))
@@ -251,9 +254,9 @@ class Regulation:
 
 
 class LeaguePractice:
-    def __init__(self):
+    def __init__(self, recording_folder=None):
         self.pool, self.stream, self.handovers = {}, None, Practice()
-        self.feed = MatchFeed()
+        self.feed = MatchFeed(recording_folder)
 
     def approved_launches(self, student, cleared):
         if not hasattr(student, "launch_reference"):
@@ -264,6 +267,7 @@ class LeaguePractice:
                 game.launch.set_allowed(cleared)
 
     def close(self):
+        self.feed.close()
         self.handovers.close()
         for game in self.pool.values():
             game.close()
