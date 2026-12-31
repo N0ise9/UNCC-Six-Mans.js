@@ -1,4 +1,4 @@
-"""Spectator lineups run through the installed RLBot serializers without launching agents."""
+"""LAN lineups run through the installed RLBot serializers without launching agents."""
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -6,12 +6,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from rlbot import flat
 
 from bot import exhibition_roster
-from exhibition import Change, SelfPlay, lan_match
+from exhibition import Change, MatchFill, SelfPlay, lan_match, watch_room
 from lan_lineup import LineupError, catalog, dashboard, selection
 from lan_teams import Teams, ready, seats, signature
 from test_selfplay import frame, roster
@@ -109,6 +109,100 @@ class PhaseTwoTeamsTests(TestCase):
         (self.folder / "playing.json").write_text(json.dumps(
             dict(version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(), generation=77)))
 
+    def test_only_occupied_bot_seats_require_a_driver_and_report_playing(self):
+        self.request("norm", self.codes["Example"])
+        self.available.return_value = None
+        self.available.reset_mock()
+        players = self.teams.prepare((1,), 100, humans=(0, 0, 0, 1, 1), size=3)
+        self.assertTrue(self.teams.unchanged())
+        self.available.assert_not_called()
+        self.assertEqual([p.variety.name for p in players], ["Example"])
+        players.append(flat.PlayerConfiguration(flat.Human(), 0))
+        cfg = flat.MatchConfiguration(player_configurations=players)
+        self.teams.sent(cfg, True)
+        cfg = flat.MatchConfiguration.unpack(cfg.pack())
+        cfg.player_configurations[0].player_id = 42
+        people = (("Local", 0), ("B", 0), ("C", 0), ("D", 1), ("E", 1))
+        self.teams.observe(cfg, roster(cfg, *people), True, 101)
+        self.report_driver()  # A different recent driver never ran in this match.
+        self.teams.heartbeat("playing")
+        status = json.loads((self.folder / "play-status.json").read_bytes())
+        self.assertEqual((status["phase"], status["generation"]), ("playing", 0))
+        self.assertEqual(self.request()["active"], dict(blue="Players", orange="Example", size=3))
+        self.assertEqual(self.teams.ids, [[1, 42]])
+        self.assertEqual(self.teams.managed, [[1, "test/Example", "Example"]])
+        cfg.player_configurations[-1].player_id = 777
+        self.assertTrue(Teams(self.home).owns(cfg))
+        cfg.player_configurations.pop()
+        self.assertTrue(self.teams.owns(cfg))
+        cfg.player_configurations[0].player_id += 1
+        self.assertFalse(self.teams.owns(cfg))
+
+    def test_partial_teams_validate_room_size_and_ignore_unused_bot_choices(self):
+        choices = ("b-0000000000000000", self.codes["Trio"])
+        self.assertIsNone(self.teams.prepare((1,), 100, size=2, choices=choices))
+        self.assertIn("2v2", self.teams.warning)
+        players = self.teams.prepare((1,), 103, size=3, choices=choices)
+        self.assertTrue(self.teams.unchanged())
+        cfg = flat.MatchConfiguration(player_configurations=players)
+        self.teams.sent(cfg, True)
+        self.teams.observe(cfg, roster(cfg), True, 104)
+        self.assertEqual(self.teams.active, dict(blue="Open", orange="Trio", size=3))
+        self.teams.sent(None, False)
+        self.assertFalse(self.teams.managed)
+        self.assertIsNone(self.teams.active)
+        self.assertIsNone(self.teams.choices)
+        for sides, people, size in [((0, 0), (0, 0), 3), ((0,), (1, 1), 1), ((1,), (), 4),
+                                    ((1,), (2,), 2), ((1, 2), (), 2), ((), (1, 0), 2)]:
+            with self.subTest(sides=sides, people=people, size=size):
+                self.assertIsNone(Teams(self.home).prepare(sides, 110, humans=people, size=size))
+        with patch("lan_teams.enabled", return_value=False):
+            self.assertIsNone(Teams(self.home).prepare((1,), 110, humans=(0,), size=1))
+
+    def test_frozen_lineup_survives_saved_changes_but_cancels_an_in_progress_handoff(self):
+        original = ("norm", self.codes["Example"])
+        teams, cfg, packet = self.dispatch(original)
+        teams.observe(cfg, packet, True, 101)
+        self.request(*original[::-1])
+        players = teams.prepare((1, 1), 103, humans=(0, 0), size=2, choices=teams.choices)
+        self.assertEqual([p.variety.name for p in players], ["Example", "Example 2"])
+        self.assertTrue(teams.unchanged())
+        saved = self.folder / "lan-teams.json"
+        saved.write_text(json.dumps({**json.loads(saved.read_bytes()), "controlMode": "standard"}))
+        self.assertFalse(teams.unchanged())
+        teams.observe(cfg, packet, True, 104)
+        self.assertEqual(teams.active, dict(blue="Norm · Latest", orange="Example", size=3))
+        self.assertEqual(teams.choices, original)
+        players = teams.prepare((1, 1), 106, humans=(0, 0), size=2, choices=teams.choices)
+        self.assertTrue(teams.unchanged())
+        teams.sent(flat.MatchConfiguration(player_configurations=players), True)
+        self.assertEqual(teams.choices, original)
+        self.assertEqual(teams.labels, dict(blue="Players", orange="Example", size=2))
+
+    def test_uneven_fleet_confirms_only_exact_bot_teams_counts_and_ids(self):
+        players = self.teams.prepare((0, 1, 0), 100, humans=(1,))
+        self.assertEqual([p.team for p in players], [0, 1, 0])
+        self.assertEqual({v.name: v.value for v in players[0].variety.environment}["NORM_CARS"], "3")
+        cfg = flat.MatchConfiguration(player_configurations=players)
+        self.teams.sent(cfg, True)
+        for i, p in enumerate(cfg.player_configurations):
+            p.player_id = i + 1
+        packet = roster(cfg, ("Local", 1))
+        self.teams.observe(cfg, packet, True, 101)
+        self.assertTrue(self.teams.active)
+        self.assertEqual(self.teams.ids, [[0, 1], [0, 3], [1, 2]])
+        extra = flat.PlayerInfo(is_bot=True, name="Extra", player_id=99, team=0)
+        missing = roster(cfg, ("Local", 1), skip=(0,))
+        duplicate = roster(cfg, ("Local", 1), skip=(2,), extra=(packet.players[0],))
+        moved = flat.PlayerInfo(is_bot=True, name="Norm", player_id=1, team=1)
+        wrong_side = roster(cfg, ("Local", 1), skip=(0,), extra=(moved,))
+        for changed in (missing, duplicate, wrong_side, roster(cfg, extra=(extra,))):
+            self.teams.observe(cfg, changed, True, 102)
+            self.assertIsNone(self.teams.active)
+            self.assertTrue(self.teams.owns(cfg))
+            self.teams.observe(cfg, packet, True, 103)
+            self.assertTrue(self.teams.active)
+
     def test_external_bots_can_fill_either_or_both_sides_without_norm(self):
         self.available.return_value = None
         pack, stock = self.codes["Example"], self.codes["All-Star (built-in)"]
@@ -132,12 +226,13 @@ class PhaseTwoTeamsTests(TestCase):
             teams.observe(cfg, None, False, 102)
             self.assertIsNone(self.request()["active"])
 
-    def test_mixed_lineups_report_pinned_generation_and_relinquish_seats_to_people(self):
+    def test_mixed_lineups_keep_selected_bots_when_a_host_takes_a_seat(self):
         pack = self.codes["Example"]
         for pairing in ((pack, "norm"), ("norm", pack)):
             teams, cfg, packet = self.dispatch(pairing)
             log = SimpleNamespace(guest_joins=0, host_name="Local", team_size=3, arena="arena_p", bots_off=True)
-            plan = SelfPlay(log, teams)
+            log.arrivals = lambda since: (since, [])
+            plan = MatchFill(log, teams)
             self.assertIsNone(plan.plan(log, frame([(p.name, p.team) for p in packet.players]), packet, cfg, 101))
             self.assertTrue(plan.active)
             teams.observe(cfg, packet, True, 101)
@@ -153,9 +248,15 @@ class PhaseTwoTeamsTests(TestCase):
                 joined = roster(cfg, ("Local", 0), skip=(1,))
                 current = frame([(p.name, p.team) for p in joined.players])
                 change = plan.plan(log, current, joined, cfg, 102)
-            self.assertEqual(change, Change((1,), 0))
-            norm, host = lan_match(change.teams, change.host).player_configurations
-            self.assertEqual(norm.variety.agent_id, "norm/practice")
+            self.assertEqual(change.teams, (0, 1, 0, 1, 1))
+            self.assertEqual(change.host, 0)
+            self.assertTrue(change.releasing)
+            self.assertEqual(plan.choices, pairing)
+            seats_now = teams.prepare(change.teams, 102, humans=change.humans, size=3, choices=plan.choices)
+            cfg_next = lan_match(change.teams, change.host, players=seats_now)
+            *bots, host = cfg_next.player_configurations
+            for bot in bots:
+                self.assertEqual(bot.variety.agent_id, "norm/practice" if pairing[bot.team] == "norm" else "test/Example")
             self.assertIsInstance(host.variety, flat.Human)
             teams.observe(cfg, joined, True, 102)
             self.assertIsNone(self.request()["active"])
@@ -186,23 +287,28 @@ class PhaseTwoTeamsTests(TestCase):
 
     def test_phase_two_guest_can_take_a_seat_even_if_the_model_is_unavailable(self):
         log = SimpleNamespace(guest_joins=0, host_name="Local", team_size=3, arena="arena_p", bots_off=True)
+        log.current = lambda: "room"
+        log.arrivals = lambda since: (since, [])
+        log.practice_mode = lambda *_: True
+        log.port, log.webport = 7777, 49126
         sides = (0, 1) * 3
         cfg = lan_match(sides, players=self.teams.prepare(sides, 100))
         for index, car in enumerate(cfg.player_configurations):
             car.player_id = index + 1
-        plan = SelfPlay(log, self.teams)
-        self.assertEqual(plan.plan(log, frame(), None, None, 100), Change(sides, None))
         self.teams.sent(cfg, True)
-        plan.sent(Change(sides, None))
-        packet = roster(cfg)
-        current = frame([(p.name, p.team) for p in packet.players])
-        self.assertIsNone(plan.plan(log, current, packet, cfg, 101))
-        self.assertTrue(plan.active)
         self.available.return_value = None
-        with patch("exhibition.HOME", self.home):
-            joined = roster(cfg, ("Local", 0), skip=(0,))
-            current = frame([(p.name, p.team) for p in joined.players])
-            self.assertEqual(plan.plan(log, current, joined, cfg, 102), Change((), 0))
+        joined = roster(cfg, ("Local", 0), skip=(0,))
+        manager = Mock(packet=joined)
+        with patch("exhibition.HOME", self.home), patch("exhibition.STOP") as stop, \
+                patch("exhibition.hosting", return_value=True), patch("exhibition.connected_to_game", return_value=True), \
+                patch("exhibition.sleep"), patch("exhibition.StatsObserver") as stats:
+            stop.exists.side_effect = [False, False, True]
+            stats.return_value.start.return_value.current.return_value = frame([(p.name, p.team) for p in joined.players])
+            watch_room(manager, Mock(), log, lambda: cfg, teams=self.teams)
+        manager.start_match.assert_called_once()
+        host, = manager.start_match.call_args.args[0].player_configurations
+        self.assertIsInstance(host.variety, flat.Human)
+        self.assertEqual(host.team, 0)
 
     def test_only_fresh_live_driver_status_supersedes_the_current_snapshot(self):
         now = datetime.now(timezone.utc)

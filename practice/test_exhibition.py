@@ -186,10 +186,13 @@ class LauncherTests(TestCase):
 
     def test_watcher_joins_once_per_verified_map_even_if_the_clock_keeps_advancing(self):
         manager = Mock()
-        teams = Mock(match=True)
+        teams = Mock(match=True, choices=("norm", "norm"))
+        teams.prepare.side_effect = lambda sides, *args, **kwargs: exhibition.seats(sides)
+        teams.unchanged.return_value = True
         # An exhibition, a stale log after leaving the room, two hosted maps.
         maps = [None] * 10 + [1] * 20 + [2] * 10
-        log = Mock(port=7777, team_size=2, host_name="Player", guest_joins=0, arena="arena_p")
+        log = Mock(port=7777, team_size=2, host_name="Player", guest_joins=0, arena="arena_p", bots_off=True)
+        log.arrivals.return_value = (0, [])
         requests = []
         manager.start_match.side_effect = lambda *a, **kw: requests.append(manager.packet.match_info.frame_num)
 
@@ -215,8 +218,11 @@ class LauncherTests(TestCase):
         self.assertEqual(len(requests), 2)
         self.assertTrue(20 <= requests[0] < 30 <= requests[1] < 40)
         self.assertEqual([call.args for call in teams.sent.call_args_list],
-                         [(call.args[0], False) for call in manager.start_match.call_args_list])
-        teams.prepare.assert_not_called()
+                         [(call.args[0], True) for call in manager.start_match.call_args_list])
+        for call in manager.start_match.call_args_list:
+            players = call.args[0].player_configurations
+            self.assertEqual([p.team for p in players], [0, 1, 1, 0])
+            self.assertIsInstance(players[-1].variety, flat.Human)
 
 
 class LanLogTests(TestCase):

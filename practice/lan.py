@@ -18,6 +18,7 @@ _STATS = re.compile(rb"^(?:\[[\d.]+\]\s*)?statsapi:\s+packetsendrate=\([\d.]+\)\
                     rb"port=\(\d+\)\s+webport=\((\d+)\)")
 _GAME_MODE = re.compile(rb"^(?:\[[\d.]+\]\s*)?eac:\s+banticheatenabled=\((true|false)\)\s*$")
 _GAME_ARGS = re.compile(rb"^(?:\[[\d.]+\]\s*)?init:\s+command line:\s+(.*)$")
+_ACCOUNT = re.compile(r"(?:Steam\|7656119[0-9]{10}|Epic\|[0-9a-fA-F]{32})\|0")
 
 
 def _team_size(flags):
@@ -88,10 +89,31 @@ class LanLog:
                     and all(identity and (identity in self._guest_logins or identity == self._pending_guest)
                             for identity in player_ids))
 
+    def seated_guests(self, player_ids: tuple[str, ...]) -> bool:
+        """A live seat can precede even the start of its buffered login line."""
+        if not self.host_name or not self._primary or not player_ids or len(set(player_ids)) != len(player_ids):
+            return False
+        local = self._primary[0].decode("ascii", "replace").casefold()
+        # The local Stats API also lists bots with placeholder IDs. Only
+        # accept complete platform accounts or this map's confirmed logins.
+        return all(identity and identity.casefold() != local and
+                   (self.verified_guests((identity,)) or _ACCOUNT.fullmatch(identity))
+                   for identity in player_ids)
+
     def arrivals_seated(self, since: int, player_ids: tuple[str, ...]) -> bool:
         """A delayed second login for someone already playing needs no extra seat."""
         arrivals = self._guest_logins[since:]
         return bool(arrivals and all(identity and player_ids.count(identity) == 1 for identity in arrivals))
+
+    def arrivals(self, since: int):
+        """Include a complete ID from a buffered line exactly once."""
+        count = self.guest_joins
+        arrivals = self._guest_logins[since:]
+        if self._pending_guest:
+            if since <= count:
+                arrivals.append(self._pending_guest)
+            count += 1
+        return count, arrivals
 
     def current(self):
         try:

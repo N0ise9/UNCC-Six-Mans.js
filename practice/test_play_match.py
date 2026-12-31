@@ -76,21 +76,21 @@ class Launcher(TestCase):
         self.enterContext(patch.object(play, "catalog", return_value=bots))
         return self.home/"match/lan-teams.json"
 
-    def test_verified_external_spectator_lineup_can_run_without_a_norm_snapshot(self):
+    def test_verified_external_lineup_can_fill_teams_without_a_norm_snapshot(self):
         selection = self.spectator_setup()
         selection.write_text(json.dumps(dict(blue=key("psy/All-Star"), orange=key("Duel"))))
         self.offline_game()
         with patch("sys.argv", ["play_match.py", "check"]):
             play.main()
-        self.assertIn("Spectator lineup", self.printed.call_args.args[0])
+        self.assertIn("LAN lineup", self.printed.call_args.args[0])
         self.start.start_lan.assert_not_called()
         self.heartbeat("connected")
         play.begin()
         self.start.start_lan.assert_called_once_with()
         self.launch.assert_not_called()
         message = self.printed.call_args.args[0]
-        self.assertIn("spectate", message)
-        self.assertNotIn("join either team", message)
+        self.assertIn("Each team's selected bot fills its open slots", message)
+        self.assertIn("spectate with both teams empty for 30 seconds", message)
         self.assertNotIn("Phase 2 G", message)
 
     def test_missing_snapshot_never_bypasses_missing_or_incompatible_bot_requirements(self):

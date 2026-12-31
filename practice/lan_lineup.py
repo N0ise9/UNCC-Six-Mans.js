@@ -150,11 +150,13 @@ def generation(choice):
     return int(choice[5:]) if choice.startswith("norm-") else None
 
 
-def resolve(choices, bots, models):
+def resolve(choices, bots, models, *, teams=(0, 1), humans=()):
     allowed = set(SIZES)
     labels = []
-    for value in _choices(choices):
-        if value in bots:
+    for side, value in enumerate(_choices(choices)):
+        if side not in teams:
+            labels.append("Players" if side in humans else "Open")
+        elif value in bots:
             labels.append(bots[value].name)
             allowed.intersection_update(bots[value].sizes)
         elif value == "norm":

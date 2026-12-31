@@ -33,7 +33,7 @@ def check():
         raise RuntimeError("Norm needs a completed Academy and Phase 2 enabled.")
     generation = available(HOME)
     if generation is None:
-        # A spectator lineup without Norm needs no player snapshot. Require
+        # A lineup without Norm needs no player snapshot. Require
         # two available local choices with at least one shared team size.
         try:
             choices = selection(HOME)
@@ -105,13 +105,10 @@ def begin():
             log.current()
             if (log.practice_mode(game, local_server.GAME_PORT) and connected_to_game(server, game)
                     and _watching(child, connected=True)):
-                if generation is None:
-                    print("Spectator lineup ready. Host LAN Soccar with bots off and spectate "
-                          "with both teams empty for 30 seconds. Norm is unavailable for player matches.")
-                else:
-                    print(f"Phase 2 G{generation:,} ready. Host LAN Soccar with bots off. "
-                          "When you or a guest join a team, Norm can fill one open slot. "
-                          "For bot-only play, spectate with both teams empty for 30 seconds.")
+                controller = "LAN lineup" if generation is None else f"Phase 2 G{generation:,}"
+                print(f"{controller} ready. Host LAN Soccar with bots off. "
+                      "Each team's selected bot fills its open slots, up to 3v3. Players take priority. "
+                      "For bot-only play, spectate with both teams empty for 30 seconds.")
                 return
         sleep(.35)
     raise RuntimeError("Could not confirm the offline RLBot connection. Check Rocket League and host.log.")
@@ -138,7 +135,7 @@ def main():
     command = parser.parse_args().command
     if command == "check":
         generation, _ = check()
-        controller = "Spectator lineup" if generation is None else f"Phase 2 G{generation:,}"
+        controller = "LAN lineup" if generation is None else f"Phase 2 G{generation:,}"
         print(f"{controller}, Rocket League and RLBot verified.")
     elif command == "stop":
         stop()

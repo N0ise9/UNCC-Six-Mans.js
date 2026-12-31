@@ -1,5 +1,6 @@
 """Build LAN rosters and recognize only our own previously dispatched teams."""
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
@@ -7,7 +8,7 @@ import time
 
 from rlbot import config, flat
 
-from lan_lineup import (DEFAULT, HOME, ROOT, SIDES, LineupError, catalog, generation,
+from lan_lineup import (DEFAULT, HOME, NORM, ROOT, SIDES, LineupError, _choices, catalog, generation,
                         playing_generation, resolve, selection)
 from match_live import available, enabled
 from neural_live import ready as legacy_ready
@@ -60,6 +61,8 @@ def signature(cfg):
     seen = Counter()
     for p in cfg.player_configurations:
         bot = p.variety
+        if isinstance(bot, flat.Human):
+            continue
         if isinstance(bot, flat.CustomBot):
             code = bot.agent_id
         elif isinstance(bot, flat.PsyonixBot):
@@ -72,6 +75,18 @@ def signature(cfg):
     return sorted(result)
 
 
+def _bot_ids(cfg):
+    return sorted([p.team, p.player_id] for p in cfg.player_configurations if not isinstance(p.variety, flat.Human))
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    choices: tuple
+    labels: dict
+    stamp: tuple | None
+    needs_norm: bool
+
+
 class Teams:
     def __init__(self, home=HOME):
         self.home = home
@@ -81,6 +96,7 @@ class Teams:
         self.sent_at = 0
         self.last = self.next_try = 0
         self.labels = self.choices = self.warning = None
+        self._prepared = self._warning_choices = None
         self.managed = []
         self.active = None
         self.ids = None
@@ -88,6 +104,9 @@ class Teams:
             data = json.loads(self.path.read_bytes())
             if not isinstance(data, dict) or (self.match and not data.get("ids")):
                 # A previous watcher must have confirmed the exact player IDs.
+                return
+            if not isinstance(data["managed"], list) or any(
+                    not isinstance(bot, list) or len(bot) != 3 for bot in data["managed"]):
                 return
             self.managed = data["managed"]
             self.ids = data["ids"]
@@ -109,7 +128,7 @@ class Teams:
         generation = None
         controls = {}
         if phase == "playing":
-            if self.managed and self.choices and "norm" not in self.choices:
+            if self.managed and not any(bot[1] == NORM for bot in self.managed):
                 # A pack-only roster has no local Norm driver. Require the
                 # matching live cars, and ignore any previous driver's report.
                 if self.active:
@@ -129,24 +148,48 @@ class Teams:
     def owns(self, cfg):
         if not cfg or not self.managed or signature(cfg) != self.managed:
             return False
-        return self.ids is None or self.ids == sorted([p.team, p.player_id] for p in cfg.player_configurations)
+        return self.ids is None or self.ids == _bot_ids(cfg)
 
-    def prepare(self, teams, now):
+    def _settings_stamp(self):
+        # A saved next-match choice may already differ from the frozen lineup.
+        # Only changes during this handoff need to cancel it.
+        try:
+            stat = self.path.with_name("lan-teams.json").stat()
+            return stat.st_ino, stat.st_mtime_ns, stat.st_size
+        except FileNotFoundError:
+            return None
+
+    def prepare(self, teams, now, *, humans=(), size=None, choices=None):
+        """Stage just the bot seats. The host and remote players count toward room capacity."""
         if now < self.next_try:
             return
         self.next_try = now + 2
-        size = len(teams) // 2
+        self._prepared = self._warning_choices = None
         try:
             if self.match != enabled(self.home):
                 return
-            if size not in (1, 2, 3) or any(teams.count(t) != size for t in (0, 1)) or len(teams) != 2*size:
+            occupied = (*teams, *humans)
+            largest = max(occupied.count(0), occupied.count(1))
+            if size is None:
+                size = largest
+            if (not teams or type(size) is not int or not 1 <= size <= 3 or largest > size
+                    or any(type(t) is not int or t not in (0, 1) for t in occupied)):
+                raise LineupError("The proposed roster does not fit this LAN match.")
+            if not self.match and (humans or len(teams) != 2*size):
                 raise LineupError("Spectator teams must have one, two or three cars on each side.")
-            choices = self.choices = selection(self.home)
-            bots = catalog(self.home) if any(k.startswith("b-") for k in choices) else {}
-            models = {}
-            for code in dict.fromkeys(choices):
-                if code == "norm" and not ready(self.home, teams, self_play=True):
+            stamp = self._settings_stamp()
+            choices = (_choices(choices, match=True) if self.match and choices is not None
+                       else selection(self.home))
+            self._warning_choices = choices
+            used = {choices[t] for t in teams}
+            if "norm" in used:
+                compatible = (available(self.home) is not None if self.match
+                              else ready(self.home, teams, self_play=True))
+                if not compatible:
                     raise LineupError("No compatible Neural Norm model is ready for this match.")
+            bots = catalog(self.home) if any(k.startswith("b-") for k in used) else {}
+            models = {}
+            for code in used:
                 if gen := generation(code):
                     if self.match:
                         raise LineupError("Choose the latest Phase 2 Norm or a local bot.")
@@ -154,11 +197,11 @@ class Teams:
                     if not lan_models.ready(self.home / "neural", gen, size):
                         raise LineupError(f"Gen {gen:,} is unavailable for {size}v{size}.")
                     models[gen] = [size]
-            labels, allowed = resolve(choices, bots, models)
+            labels, allowed = resolve(choices, bots, models, teams=teams, humans=humans)
             if size not in allowed:
                 raise LineupError(f"Choose bots that support {size}v{size}. The slots are still open.")
             players = seats(teams, choices, bots)
-            self.labels = dict(zip(SIDES, labels), size=size)
+            self._prepared = _Prepared(choices, dict(zip(SIDES, labels), size=size), stamp, "norm" in used)
             self.warning = None
             return players
         except (ValueError, KeyError, OSError, config.ConfigParsingException) as error:
@@ -169,24 +212,32 @@ class Teams:
             self.publish(now)
 
     def unchanged(self):
+        pending = self._prepared
         try:
-            return (self.match == enabled(self.home) and self.choices == selection(self.home)
-                    and (not self.match or "norm" not in self.choices or available(self.home) is not None))
-        except LineupError:
+            return (pending is not None and self.match == enabled(self.home)
+                    and (not self.match or not pending.needs_norm or available(self.home) is not None)
+                    and pending.stamp == self._settings_stamp())
+        except OSError:
             return False
 
     def sent(self, cfg, filling):
+        pending, self._prepared = self._prepared, None
+        self.choices = pending.choices if filling and pending else None
+        self.labels = pending.labels if filling and pending else None
         self.active = self.ids = None
         self.managed = signature(cfg) if filling else []
         self.sent_at = time.time()
+        if self.match and filling:
+            self.next_try = 0  # A new arrival may need a seat immediately.
         self.refresh = 0
-        self.warning = None
+        self.warning = self._warning_choices = None
         self.publish(time.monotonic(), force=True)
 
     def observe(self, cfg, packet, active, now):
-        expected = sorted([p.team, p.player_id] for p in cfg.player_configurations) if active and self.owns(cfg) else []
-        if (not expected or not packet or any(not p.is_bot for p in packet.players)
-                or sorted([p.team, p.player_id] for p in packet.players) != expected):
+        expected = _bot_ids(cfg) if active and self.owns(cfg) else []
+        if (not expected or not packet or len({identity for _, identity in expected}) != len(expected)
+                or (not self.match and any(not p.is_bot for p in packet.players))
+                or sorted([p.team, p.player_id] for p in packet.players if p.is_bot) != expected):
             if self.active:
                 self.active = None
                 self.refresh = 0
@@ -204,7 +255,8 @@ class Teams:
             self.last = now
             try:
                 save_snapshot(self.path, dict(time=time.time(), pid=os.getpid(), managed=self.managed,
-                              ids=self.ids, active=self.active, warning=self.warning, choices=self.choices,
+                              ids=self.ids, active=self.active, warning=self.warning,
+                              choices=self.choices if self.managed else self._warning_choices,
                               labels=self.labels, sent=self.sent_at))
             except OSError:
                 pass  # Display status must never block releasing seats for a player.

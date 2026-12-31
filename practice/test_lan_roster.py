@@ -65,6 +65,18 @@ class RoomRosterTests(TestCase):
         self.assertTrue(self.log.verified_guests((first,)))
         self.assertFalse(self.log.verified_guests((first, second)))
 
+    def test_live_platform_accounts_distinguish_a_guest_before_login_log_flush(self):
+        host = "Steam|76561198000000003|0"
+        remote = "Steam|76561198000000001|0"
+        self.append(self.PARTY.replace("Local|1", host), self.MAP, self.LAN, self.LOCAL.replace("Local|1", host))
+        self.assertTrue(self.log.seated_guests((remote,)))
+        self.assertTrue(self.log.seated_guests((remote, "Epic|"+"b"*32+"|0")))
+        for ids in ((), (host,), (remote, host), (remote, remote), ("",), ("Guest|1",), ("Steam|0|0",),
+                    ("Unknown|0|0",), ("Epic|0|0",), (remote[:-1]+"1",)):
+            self.assertFalse(self.log.seated_guests(ids))
+        self.append("DevNet: Browse: MENU_Main_p")
+        self.assertFalse(self.log.seated_guests((remote,)))
+
     def test_delayed_duplicate_login_does_not_mask_another_arriving_guest(self):
         self.append(self.PARTY, self.MAP, self.LAN, self.LOCAL, self.GUEST)
         prior = self.log.guest_joins
@@ -85,16 +97,20 @@ class RoomRosterTests(TestCase):
             stream.write(prefix)
         self.log.current()
         self.assertFalse(self.log.verified_guests(("Guest|2",)))
+        self.assertEqual(self.log.arrivals(0), (0, []))
         with self.path.open("a", encoding="utf-8") as stream:
             stream.write(" Options="+rest[:8])
         for _ in range(2):
             self.log.current()
             self.assertEqual(self.log.guest_joins, 0)
+            self.assertEqual(self.log.arrivals(0), (1, ["Guest|2"]))
+            self.assertEqual(self.log.arrivals(1), (1, []))
             self.assertTrue(self.log.verified_guests(("Guest|2",)))
             self.assertFalse(self.log.verified_guests(("Guest|3",)))
         self.append(rest[8:])
         self.assertTrue(self.log.verified_guests(("Guest|2",)))
         self.assertEqual(self.log.guest_joins, 1)
+        self.assertEqual(self.log.arrivals(1), (1, []))
         self.assertTrue(self.log.arrivals_seated(0, ("Guest|2", "")))
         self.append(self.MAP, self.LAN, self.LOCAL)
         self.assertFalse(self.log.verified_guests(("Guest|2",)))

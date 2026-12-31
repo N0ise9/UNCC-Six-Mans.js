@@ -1496,7 +1496,7 @@ header>.right{max-width:490px}
       <h2 id="lanTitle">Next LAN match</h2>
       <span id="lanHost" class="tag" hidden></span>
     </div>
-    <p>Host a LAN match and spectate with both teams empty for 30 seconds. Each bot fills its side, up to 3v3. Players who join take priority. Saving leaves the current match alone.</p>
+    <p><span id="lanFillGuide" hidden>Each team's selected bot fills its open slots, up to 3v3. Bots make room when players join and return when they leave.</span><span id="lanWatchGuide">Host a LAN match and spectate with both teams empty for 30 seconds. Each bot fills its side, up to 3v3. Players who join take priority.</span> Saving leaves the current match alone.</p>
     <div id="lanActive" class="inline" hidden></div>
     <div id="lanControls" class="row">
       <div class="inline" role="group" aria-label="Team presets">
@@ -2236,7 +2236,7 @@ header>.right{max-width:490px}
         </details>
         <details id="matchHelp">
           <summary>How to play</summary>
-          <p id="matchPlayGuide">Host a LAN Soccar match on this PC with bots off. Norm can fill one open slot when you or a guest join a team. To watch your selected bots play, spectate with both teams empty for 30 seconds.</p>
+          <p id="matchPlayGuide">Host a LAN Soccar match on this PC with bots off. Pick a team or let guests play while you spectate. Your selected bots fill all open slots up to 3v3. To watch bots alone, spectate with both teams empty for 30 seconds.</p>
           <p>Play opens the game in offline RLBot mode if needed. Stopping the watcher prevents future joins. Your game and training stay open.</p>
         </details>
       </section>
@@ -10567,7 +10567,8 @@ header>.right{max-width:490px}
         else $('watch').before(panel);
         panel.hidden=$('lanHost').hidden=$('lanActive').hidden=true;
         $('lanArchiveHint').hidden=phase2;
-        $('lanTitle').textContent=phase2?'Next spectator match':'Next LAN match';
+        $('lanWatchGuide').hidden=phase2;
+        $('lanFillGuide').hidden=!phase2;
         $('lanSaved').textContent='';
         saved=savedMode=null;
         driver.hidden=true;

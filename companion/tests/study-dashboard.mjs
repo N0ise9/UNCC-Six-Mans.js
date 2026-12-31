@@ -3281,6 +3281,9 @@ async function verify(firstVisit, skills) {
     check(!teams.open && !visible("lan") && visible("matchPlayStart"), "Spectator controls displaced play");
     teams.querySelector("summary").click();
     await until(() => visible("lan") && !blue.disabled, "Missing embedded team picker");
+    check(byId("lanTitle").textContent === "Next LAN match" && visible("lanFillGuide") && !visible("lanWatchGuide") &&
+      byId("lanFillGuide").textContent.includes("Each team's selected bot fills its open slots"),
+      "LAN team settings still describe spectator play only");
     check(calls.join() === "/lan/list" && !visible("studyTabs") && !visible("watch") && !visible("lanBlueModel") &&
       byId("lanOrangeModel").options.length === 1 && blue.value === "norm" && orange.value === "norm" &&
       byId("lanBlueInfo").textContent.includes("latest saved Phase 2") && byId("lanHost").textContent.includes("Play Rocket League"),
@@ -3350,6 +3353,7 @@ async function verify(firstVisit, skills) {
     check(!auto.checked && visible("matchPlay") && !visible("studyTabs") && !visible("lan") &&
       !start.disabled && stop.disabled && start.textContent === "Play Rocket League" &&
       byId("matchPlayGuide").textContent.includes("Host a LAN Soccar match on this PC with bots off") &&
+      byId("matchPlayGuide").textContent.includes("fill all open slots up to 3v3") &&
       byId("matchPlayGuide").textContent.includes("both teams empty for 30 seconds"),
       "LAN play restored old tabs, omitted hosting steps or started automatically");
     window.endpoint = { port: 45670, token: "aa111111-2222-4333-8444-555555555555" };

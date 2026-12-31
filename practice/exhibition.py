@@ -57,21 +57,20 @@ def match(*, epic=False, spawn=False, host_team=None, bot_team=None):
 def lan_match(teams, host_team=None, *, players=None):
     """One process launches all the independent clients for this configuration."""
     if (host_team not in (None, 0, 1) or any(team not in (0, 1) for team in teams)
-            or any(teams.count(t) + (host_team == t) > 3 for t in (0, 1))
-            or (len(teams) > 1 and host_team is not None)):
+            or any(teams.count(t) + (host_team == t) > 3 for t in (0, 1))):
         raise ValueError("Invalid LAN lineup.")
     game = config.load_match_config(ROOT / "rlbot.toml")
     game.launcher = flat.Launcher.NoLaunch
     game.existing_match_behavior = flat.ExistingMatchBehavior.ContinueAndSpawn
     if players is None:
         players = seats(teams)
-    elif (len(teams) < 2 or tuple(p.team for p in players) != teams or
+    elif (tuple(p.team for p in players) != teams or
           any(not isinstance(p.variety, (flat.CustomBot, flat.PsyonixBot)) for p in players)):
-        raise ValueError("Invalid spectator roster.")
+        raise ValueError("Invalid LAN bot roster.")
     # RLBot supports one local human, last. Preserve their current side.
     # Remote peers are already in the LAN game and are never configured.
     if host_team is not None:
-        players.append(flat.PlayerConfiguration(flat.Human(), host_team))
+        players = [*players, flat.PlayerConfiguration(flat.Human(), host_team)]
     game.player_configurations = players
     return game
 
@@ -188,6 +187,140 @@ class LanSession:
 class Change(NamedTuple):
     teams: tuple[int, ...]
     host: int | None
+
+
+class FillPlan(NamedTuple):
+    teams: tuple[int, ...]
+    host: int | None
+    humans: tuple[int, ...]
+    size: int
+    releasing: bool
+
+
+class MatchFill:
+    """Reconcile the selected Phase 2 bots against people already on the field."""
+
+    def __init__(self, log, teams):
+        self.lineup = teams
+        self.guests = log.guest_joins
+        self.reservations = {}
+        self.guid = self.packet = self.choices = self.pending = None
+        self.packet_at = self.sent_at = 0.
+        self.active = False
+        self.known_bots = set()
+
+    def _arrivals(self, log, frame, now):
+        # Count distinct connecting people, not login events. One player can
+        # produce a delayed second login after their car is already present.
+        self.guests, arrivals = log.arrivals(self.guests)
+        for identity in arrivals:
+            self.reservations[identity] = now + SPECTATOR_WAIT
+        self.reservations = {key: end for key, end in self.reservations.items()
+                             if now < end and (not key or key not in frame.player_ids)}
+
+    def plan(self, log, frame, packet, configuration, now):
+        self.active = False
+        if packet is not self.packet:
+            self.packet, self.packet_at = packet, now
+        capacity = log.team_size
+        if (not frame or frame.arena != log.arena or not log.bots_off
+                or not isinstance(log.host_name, str) or not log.host_name.strip()
+                or type(capacity) is not int or not 1 <= capacity <= 4):
+            return
+        if self.guid != frame.guid:
+            self.guid = frame.guid
+            self.choices = self.pending = None
+            self.known_bots.clear()
+        self._arrivals(log, frame, now)
+        if now - self.packet_at > .35:
+            packet = None
+        if packet and packet.match_info.match_phase not in (*PLAYING, flat.MatchPhase.Paused):
+            return
+
+        # Only replace the lineup dispatched by this watcher or the preceding
+        # single-Norm watcher. Bot aliases may differ between the two feeds.
+        managed = self.lineup.owns(configuration)
+        seats_now = [p for p in configuration.player_configurations
+                     if not isinstance(p.variety, flat.Human)] if configuration else []
+        if not managed and any(not isinstance(p.variety, flat.CustomBot)
+                               or p.variety.agent_id != "norm/practice" for p in seats_now):
+            return
+        expected = {(p.player_id, p.team) for p in seats_now}
+        occupants = frame.players
+        ids = frame.player_ids or ("",)*len(occupants)
+        if len(ids) != len(occupants):
+            return
+        rows = [(name_key(n), t, identity) for (n, t), identity in zip(occupants, ids)]
+        local = name_key(log.host_name)
+        if packet:
+            humans = {(name_key(p.name), p.team) for p in packet.players if not p.is_bot}
+            cars = [(p.player_id, p.team) for p in packet.players if p.is_bot]
+            bots = [r for r in rows if r[:2] not in humans]
+            # The roster can change one feed before the other. A verified
+            # person must never be learned as an alias of a missing bot.
+            if (len(packet.players) != len(rows) or len(humans)+len(bots) != len(rows)
+                    or any(n == local or (identity and log.seated_guests((identity,))) for n, _, identity in bots)
+                    or len(set(cars)) != len(cars) or not expected.issuperset(cars)
+                    or sorted(t for _, t in cars) != sorted(t for _, t, _ in bots)):
+                return
+            self.known_bots = set(bots)
+            self.active = bool(cars) and len(cars) == len(seats_now)
+            if self.active and managed and self.choices is None:
+                self.choices = self.lineup.choices
+        else:
+            # A missing configured car can suppress all packets. Recognize
+            # only bots already seen on this map and positively verified people.
+            bots = [r for r in rows if r in self.known_bots]
+        people = [r for r in rows if r not in bots]
+        if len({n for n, _, _ in people}) != len(people):
+            return
+        host = next((t for name, t, _ in people if name == local), None)
+        visitors = tuple(identity for name, _, identity in people if name != local)
+        if visitors and (not packet or host is None) and not log.seated_guests(visitors):
+            return
+        humans = tuple(t for _, t, _ in people)
+        counts = tuple(humans.count(t) for t in (0, 1))
+        if max(counts) > capacity:
+            return
+        size = min(3, capacity)
+        # Leave a choice of either team until the connecting guest sits down.
+        # Four-a-side rooms already have spare capacity beyond the model limit.
+        target = min(size, max(0, capacity-len(self.reservations)))
+        desired = tuple(max(0, target-n) for n in counts) if max(counts) <= size else (0, 0)
+        present = tuple(sum(team == t for _, team, _ in bots) for t in (0, 1))
+        configured = tuple(sum(p.team == t for p in seats_now) for t in (0, 1))
+        # A human may already have taken a car's place. Reconcile the old
+        # configuration too, even if that missing car stopped the packet feed.
+        releasing = bool(bots) and any(configured[t] > desired[t] for t in (0, 1))
+        if self.pending is not None:
+            if self.pending == present == configured:
+                self.pending = None
+            elif self.pending == desired or now-self.sent_at < 1:
+                return  # Old packets and a partially spawned fleet are not vacancies.
+        if present == desired and (present == configured or not any(present)):
+            return
+        if not releasing or any(desired[t] > present[t] for t in (0, 1)):
+            if not people and (self.reservations or frame.stable_seconds < SPECTATOR_WAIT):
+                return
+            if frame.stable_seconds < 1 or (packet and packet.match_info.match_phase not in PLAYING):
+                return
+            # If a departing host suppressed RLBot packets, the live Stats
+            # roster can still prove every previously confirmed bot remains.
+            if bots and not packet and (not managed or configured != present):
+                return
+        elif frame.stable_seconds < .2:
+            return
+        # Alternate sides for a balanced game. Never include a remote person
+        # as a configured human. Only the local player's team is passed back.
+        teams = tuple(t for i in range(size) for t in (0, 1) if i < desired[t])
+        return FillPlan(teams, host, humans, size, releasing)
+
+    def sent(self, teams):
+        if self.choices is None and teams:
+            self.choices = self.lineup.choices
+        self.pending = tuple(teams.count(t) for t in (0, 1))
+        self.sent_at = monotonic()
+        self.active = False
 
 
 class SelfPlay:
@@ -445,6 +578,7 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
     session = None
     observer = None
     guid = None
+    fill = bool(teams and teams.match)
 
     def confirm():
         if (STOP.exists() or not manager.rlbot_interface.is_connected or log.current() != room
@@ -473,7 +607,7 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
                 room, session = current, LanSession() if current else None
                 guid = None
                 observer = StatsObserver(game, log.webport).start() if room else None
-                practice = SelfPlay(log, teams) if room else None
+                practice = (MatchFill if fill else SelfPlay)(log, teams) if room else None
                 print("LAN map detected." if room else "Waiting for LAN.", flush=True)
             if teams and not room:
                 teams.heartbeat("connected")
@@ -491,14 +625,21 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
                     teams.observe(cfg_now, packet, practice.active and frame is not None
                                   and now - practice.packet_at <= .35, now)
                     teams.heartbeat("playing")
-                if change and not (session.requested and len(change.teams) == 1
-                                   and not (practice.active or practice.pending)):
-                    filling = len(change.teams) > 1
-                    players = teams.prepare(change.teams, now) if teams and filling else None
-                    if teams and filling and players is None:
+                if change and (fill or not (session.requested and len(change.teams) == 1
+                                           and not (practice.active or practice.pending))):
+                    sides = change.teams
+                    filling = bool(sides) if fill else len(sides) > 1
+                    players = None
+                    if teams and filling:
+                        options = dict(humans=change.humans, size=change.size, choices=practice.choices) if fill else {}
+                        players = teams.prepare(sides, now, **options)
+                    if fill and filling and players is None and change.releasing and teams.warning:
+                        # Failure to load a replacement must not lock a human out.
+                        sides, filling = (), False
+                    elif teams and filling and players is None:
                         sleep(.12)
                         continue
-                    cfg = lan_match(change.teams, change.host, players=players)
+                    cfg = lan_match(sides, change.host, players=players)
                     if (not STOP.exists() and manager.rlbot_interface.is_connected and log.current() == room
                             and log.practice_mode(game, GAME_PORT)
                             and log.guest_joins == guest_count
@@ -508,10 +649,10 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
                             and latest.player_ids == frame.player_ids
                             and (not teams or not filling or teams.unchanged())
                             and practice.plan(log, latest, manager.packet, configuration(), monotonic()) == change):
-                        practice.sent(change)
-                        session = LanSession()
-                        session.requested = bool(change.teams)
-                        if practice.pending:
+                        if fill:
+                            print(f"Setting LAN bots on Blue ({sides.count(0)}) and Orange ({sides.count(1)}).",
+                                  flush=True)
+                        elif len(sides) > 1:
                             names = [p.variety.name for p in cfg.player_configurations]
                             print(f"Starting spectator play with {', '.join(names)}.", flush=True)
                         elif change.teams:
@@ -521,7 +662,13 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
                         manager.start_match(cfg, wait_for_start=False, ensure_server_started=False)
                         if teams:
                             teams.sent(cfg, filling)
-                elif not (practice.active or practice.pending or practice.shrinking or practice.awaiting_side):
+                        if fill:
+                            practice.sent(sides)
+                        else:
+                            practice.sent(change)
+                            session = LanSession()
+                            session.requested = bool(change.teams)
+                elif not fill and not (practice.active or practice.pending or practice.shrinking or practice.awaiting_side):
                     if (same_roster(frame, packet, log.arena)
                             and (session.requested or hosting(game, log.port))):
                         sent = session.update(manager, packet, now, team_size=log.team_size,
