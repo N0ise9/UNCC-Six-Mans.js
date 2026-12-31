@@ -3,9 +3,12 @@ import torch
 
 from gpu_match import HZ
 
+# Keep the physical contact tests independent of the match reward scale.
+TOUCH_SCALE = .5
+
 
 class PlayCredit:
-    """One approach earns at most .09 impact, .02 preparation and .03 speed."""
+    """One approach earns at most .045 impact, .01 preparation and .015 speed."""
     def __init__(self, f):
         self.remaining = torch.zeros_like(f.touched, dtype=torch.int32)
         self.air = torch.zeros_like(f.touched)
@@ -47,7 +50,7 @@ class PlayCredit:
         self.pending.masked_fill_(expired | interrupted, 0.)
         # The clearing touch starts the first of six safe intervals.
         result = scored | secured | (self.block & (self.age >= 5))
-        award = .03*self.pending*result*~self.paid
+        award = .015*self.pending*result*~self.paid
         self.paid.logical_or_(award > 0).logical_and_(self.remaining > 0)
         self.pending.masked_fill_(result | ~active, 0.)
         return award
@@ -88,12 +91,12 @@ class PlayCredit:
 
         height = ((x[..., 2]*2050.-150.)/850.).clamp(0., 1.)
         aerial = height*(self.air/HZ).clamp_max(1.)
-        impact = (.06+.03*aerial)*quality
+        impact = TOUCH_SCALE*(.06+.03*aerial)*quality
         improved = (impact-self.best).relu()
         self.best.add_(improved)
         # Cash the entry reserve on the first useful contact only. Spending
         # the last unit to make a save never reduces that save's value.
-        preparation = .02*self.reserve.sqrt()*quality
+        preparation = .01*self.reserve.sqrt()*quality
         self.reserve.masked_fill_((quality > 0) | (self.remaining == 0), 0.)
         self.best.masked_fill_(self.remaining == 0, 0.)
         speed = self._speed(x, f, quality, before, after, secured, goals, active)

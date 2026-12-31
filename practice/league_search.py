@@ -238,6 +238,7 @@ class Search:
                             students={key: student.state() for key, student in self.students.items()},
                             **({"learning": self.learning.state()} if self.learning else {}),
                             **({"world": self.world.state()} if self.world is not None else {}),
+                            **({"rewardHistory": self.reward_history} if hasattr(self, "reward_history") else {}),
                             random=torch.get_rng_state(), cuda=torch.cuda.get_rng_state()))
         self.last_save = monotonic()
 

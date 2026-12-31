@@ -18,6 +18,7 @@ from league_large_lessons import reinforce
 from league_sequences import TICKS
 from league_precision import device_midpoint
 from league_rewards import Reward
+import league_reward_diagnostics as diagnostics
 from league_senses import DeviceSenses
 import league_branches as branches
 import league_planning_starts
@@ -80,6 +81,7 @@ class Regulation:
             self.context = obs.History(f.cars)
             self.extra = DeviceSenses(f.cars)
             self.reward = Reward(f)
+            self.reward_tally = diagnostics.buffer(f.ball)
             self.previous = f.ball.new_zeros(f.n, f.c, 8)
             self.history = f.ball.new_zeros(seats, *student.model.history_shape)
             self.exploring, lineup = execution.lineups(f.n, size, f.device)
@@ -123,7 +125,7 @@ class Regulation:
         t.kickoff.fill_(True)
         t.last_ball.copy_(f.ball)
         for v in (t.wait, t.paused, t.air, t.extra, t.overtime, t.scores,
-                  self.previous, self.history, self.totals, self.comparison):
+                  self.previous, self.history, self.totals, self.comparison, self.reward_tally):
             v.zero_()
         self.reward.reset()
         if self.launch is not None:
@@ -176,6 +178,8 @@ class Regulation:
         earned = self.reward.step(post, delta, winner, restart, t.kickoff, x, used,
                                   late_pitch=final[..., 2], first_dodge=dodged, next_fields=f,
                                   boost_commands=(controls, final, mid))
+        diagnostics.tally(self.reward_tally, self.reward.credits,
+                          alive & ~self.competitive.view_as(alive), self.reward.blocked)
         self.mark = execution.evidence(post, self.reward.credits, restart)
         self.context.reset(restart)
         self.extra.reset(restart)
@@ -199,6 +203,7 @@ class Regulation:
 
     @torch.no_grad()
     def play(self, ticks, trace):
+        self.reward_tally.zero_()
         rows, cuts, scores, settlements = [], [], [], []
         totals = self.totals.clone()
         before = self.comparison.clone()
@@ -233,6 +238,7 @@ class Regulation:
             n = int(ends[0, 0])+1 if len(ends) else ticks
             trace.match.update(done=bool(len(ends)), score=scores[n-1].int().tolist())
             trace.publish(self.student, rows[:n])
+        self.reward_sample = self.reward_tally.tolist()
         self.outcomes = dict(zip(("competitiveGoals", "explorationGoals", "competitiveTouches",
                                   "explorationTouches"), (self.comparison-before).tolist(), strict=True))
         return settle_demos(rows, settlements), bootstrap, (self.totals-totals).tolist()

@@ -22,6 +22,20 @@ KEYS = ("team", "touch", "boost", "speed", "demo", "pickup", "movement",
         "possession", "save", "ownGoal", "bonus") + OFFENSE + ("netIdle", "boostWaste")
 
 
+def demolition(x, given, taken, gap, incoming, paused):
+    """Require an identifiable opponent in the play or protecting a threatened net."""
+    size = given.shape[-1]//2
+    challenger = (gap < 1450.) & (x[..., 21]*3. <= 1.) & (x[..., 26] == 0)
+    defender = incoming & (x[..., 1]*5200. < -3500.) & (x[..., 0].abs()*4100. < 1200.)
+    relevant = (taken > 0) & (challenger | defender)
+    # Physics supplies counts per car, not attacker-victim pairs. Don't
+    # guess which driver cleared the way when several victims are possible.
+    victim = taken.view(-1, 2, size).sum(-1) == 1
+    cleared = victim & relevant.view(-1, 2, size).any(-1)
+    useful = (given == 1) & cleared.flip(-1).repeat_interleave(size, -1) & ~paused[:, None]
+    return .05*(useful.float()-taken)
+
+
 def boost_waste(x, post, events, commands, safe):
     """Charge only verified sustained straight ground burn at the speed cap.
 
@@ -64,6 +78,9 @@ class Reward:
         self.mechanics = Mechanics(f)
         self.attack = Attack(f)
         self.passing = Passing(f)
+        self.cut_bonuses = f.ball.new_tensor(
+            [k in ("touch", "boost", "speed", "demo", "pickup", "movement", "mechanic",
+                   "challenge", "fifty", "possession", "bonus") for k in KEYS[1:]], dtype=torch.bool)
 
     def reset(self):
         # Discard CUDA graph warmup, never reset at optimizer boundaries.
@@ -221,8 +238,8 @@ class Reward:
             events = f.cars.new_zeros(f.n, f.c, 7)
         given, taken, bump, picked = events[..., :4].unbind(-1)
         collision = (given+bump) > 0
-        demo = .05*(given-taken)
-        pickup = .00005*picked.clamp(0., 60.)*active
+        demo = demolition(x, given, taken, gap, already_incoming, paused)
+        pickup = .000025*picked.clamp(0., 60.)*active
         if controls is None:
             controls = f.cars.new_zeros(f.n, f.c, 8)
         travel, skill, factor = self.mechanics.step(x, f, controls, active, collision, self.plays.quality,
@@ -246,7 +263,9 @@ class Reward:
 
         # Multiply individual useful actions only, never goals, teammate
         # results, penalties or pad farming. No multiplier stacking.
-        bonus = (factor-1.)*(self.impact+self.preparation+self.speed+challenge.relu()+fifty+save+skill)
+        completed = completed+self.passing.reception
+        travel, skill = .5*travel, .5*skill
+        bonus = .5*(factor-1.)*(self.impact+self.preparation+self.speed+challenge.relu()+fifty+save+skill)
         personal = torch.stack((self.impact, self.preparation, self.speed, demo, pickup,
                                 travel, skill, wrong, rotation, spacing, challenge, fifty,
                                 possession, save, own_goal, bonus, shot, forced, beat, completed,
@@ -254,6 +273,13 @@ class Reward:
         # A missed save cannot be offset by incidental positive activity.
         # A bystander also cannot cash a pad while a teammate makes the save.
         personal.masked_fill_(unsafe[..., None] & (personal > 0.), 0.)
+        # A confirmed cut cannot pay for itself with approach bonuses.
+        # Preserve penalties, genuine shots, saves, assists and team results.
+        cut = self.rotation.cut_window
+        self.plays.pending.masked_fill_(cut, 0.)
+        suppressed = cut[..., None] & self.cut_bonuses & (personal > 0.)
+        self.blocked = suppressed.any(-1)
+        personal.masked_fill_(suppressed, 0.)
         self.credits = torch.cat((self.seats(shared)[..., None], personal), -1)
         # Keep the real score, win/loss and attributed own goal separate
         # from activity rewards. A dead car can share only these outcomes.

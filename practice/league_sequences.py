@@ -8,6 +8,7 @@ from league_branches import COPIES
 from league_execution import button_mask
 import league_intent
 from league_play_lessons import driving_errors
+from league_contact import TOUCH_SCALE
 from league_rewards import KEYS
 
 
@@ -92,7 +93,7 @@ def winners(info, rows, scores, credits, *, end, touches):
     # Measure from the hit itself, before any other car can supply the
     # clearance. A teammate moving the ball later cannot prove this touch.
     depth = _depth(torch.stack([r.x[:, :17] for r in rows]).index_select(1, ids))
-    contact = _last(mine & (me[..., KEYS.index("touch")] > .005) & (depth < -1000.))
+    contact = _last(mine & (me[..., KEYS.index("touch")] > .005*TOUCH_SCALE) & (depth < -1000.))
     start = depth[contact.clamp_min(0), field]
     after = torch.cat((depth[1:], _depth(final)[None]))
     free = (other & (tick >= contact)).cumsum(0) == 0

@@ -832,6 +832,28 @@ footer{margin:20px 3px;max-width:1030px}
   #leagueTeamSkills span{gap:2px}
   #leagueTeamChecks small{font-size:11px}
 }
+#leagueRewardDiagnostics h2{font-size:18px}
+#leagueRewardDiagnostics summary{color:var(--blue);font-size:13px}
+#leagueRewardHighlights{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px 16px;margin-top:12px}
+#leagueRewardHighlights>div{border-top:1px solid var(--line);padding-top:8px}
+#leagueRewardHighlights dd{font-size:16px;font-weight:600;margin:3px 0}
+#leagueRewardTables{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,450px),1fr));align-items:start;gap:16px 28px}
+#leagueRewardTables table{table-layout:fixed;font-variant-numeric:tabular-nums}
+#leagueSearch #leagueRewardTables :is(td,th){padding:6px 3px;white-space:normal}
+#leagueSearch #leagueRewardTables th{position:static;background:transparent}
+#leagueRewardTables small{display:block;font-size:12px;color:var(--muted)}
+#leagueRewardTables th[scope=rowgroup]{color:var(--blue);font-weight:600}
+#leagueRewardTables tr[data-reward=team]{background:#122338}
+#leagueRewardTables tr[data-reward=team] th{padding-left:6px}
+#leagueRewardTables th small{color:var(--amber)}
+@media(max-width:1180px){
+  #leagueRewardHighlights{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:660px){
+  #leagueRewardHighlights{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #leagueRewardHighlights dd{font-size:14px}
+  #leagueRewardTables small{font-size:11px}
+}
 #leagueBreakout{margin:0;border:0;padding:0}
 #leagueBreakout summary{color:var(--muted)}
 #leagueInsights{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:10px}
@@ -1813,6 +1835,16 @@ header>.right{max-width:490px}
                 <div id="leagueTeamChecks"></div>
                 <details id="leagueTeamRules"><summary>What counts as a success</summary><dl id="leagueTeamDefinitions"></dl></details>
                 <div id="leagueTeamPractice"></div>
+              </details>
+            </article>
+            <article id="leagueRewardDiagnostics" hidden aria-labelledby="leagueRewardTitle">
+              <div class="inline"><h2 id="leagueRewardTitle">Match rewards</h2><small id="leagueRewardSample"></small></div>
+              <dl id="leagueRewardHighlights"></dl>
+              <details id="leagueRewardDetails">
+                <summary>Points and trigger rates by category</summary>
+                <p id="leagueRewardModes"></p>
+                <p>Each column shows total points, trigger count and rate per 10,000 decisions. Team points count once per learner on that side. Pass credit includes the passer and receiver.</p>
+                <div id="leagueRewardTables"></div>
               </details>
             </article>
             <details id="leagueBreakout" open>
@@ -6309,15 +6341,12 @@ header>.right{max-width:490px}
     const panel=$('brainPanel'),scrub=$('brainScrub'),speed=$('brainSpeed');
     let source='training',sample=null,index=0,paused=false,offline=false,missing=false,focus=null;
     let finished=false,paceMs=1350,nextDecision=0;
-    // Each match packet can contain 96 full neural traces. Keep a small FIFO
-    // of unplayed windows and use the final offset to detect missing packets.
-    const upcoming=[],bufferLimit=4;
-    let continuity='';
-    const latest=()=>upcoming.at(-1)??sample;
+    // Keep just the newest complete clip in reserve. Neither a fast trainer
+    // nor a long pause should accumulate a queue of full network snapshots.
+    let upcoming=null,repeating=false;
+    const latest=()=>upcoming??sample;
     const decision=frame=>(sample.match?.start??0)+frame.tick;
-    // One upcoming window is a playback buffer. Only speed up if additional
-    // segments are already waiting, and return to game speed as they drain.
-    const matchRate=()=>upcoming.length<2?1:upcoming.length===2?1.5:2;
+    const frameUpdate=frame=>frame.leagueUpdate??sample.leagueUpdate??sample.generation;
     const atFinal=()=>sample?.match?.done&&index===sample.frames.length-1;
     let league=null;
     let open=false,loading=false,session=0,wake,advance,pin=null,lanEndpoint=null;
@@ -6347,18 +6376,14 @@ header>.right{max-width:490px}
       const pending=testing?'Full-game tests':practicing?'Waiting for self-play':league?.paused?'Training paused':'No self-play clip';
       if(sample?.match&&!previous){
         const state=atFinal()?'Match complete':league?.paused||league?.stopping?'Training paused':
-          testing?'Full-game tests':!automatic()?'Saved self-play':finished?'Waiting for continuation':
-          old?'Saved self-play':'Following GPU match';
-        const more=atFinal()?'The next match starts automatically when available.':
-          finished?'Waiting for the trainer to simulate the next part of this match.':
-          'Following one car through goals, demolitions and overtime.';
-        const help=!automatic()?'Enable auto-refresh to follow the match.':
+          testing?'Full-game tests':!automatic()||old?'Saved self-play':repeating?'Replaying clip':'GPU self-play';
+        const help=!automatic()?'Enable auto-refresh to play new clips automatically.':
           testing?'Self-play resumes after full-game tests.':
-          league&&!playing?'Resume training to follow new matches.':
-          old&&!atFinal()?'The last segment is saved. Waiting for the trainer to send more.':
-          more+(speed.value==='live'&&!finished&&!atFinal()?
-            matchRate()===1?' Live pace · 1× game speed.':' Live pace · Catching up at '+fmt(matchRate(),1)+'×.':'');
-        return {state,help:continuity+help};
+          league&&!playing?'Resume training for new clips.':
+          (repeating&&!upcoming?'Repeating the last clip until a new one is available.':
+            'Up to 15 seconds per play. The newest available clip plays next.')+
+          (speed.value==='live'?' Live pace · 1× game speed.':'');
+        return {state,help};
       }
       const state=previous?(designTrace(sample)?'Saved self-play':'Saved league clip'):!sample?pending:
         old||!practicing||!automatic()?'Saved self-play':finished?'Waiting for next clip':'GPU self-play';
@@ -6368,8 +6393,8 @@ header>.right{max-width:490px}
       const schedule=testing?'New clips pause during full-game tests.':
         !practicing&&large?'Resume large network training for new clips.':
         !practicing?'Resume the network comparison for new clips.':
-        large&&!sample?'Waiting for the next GPU match segment. The same car stays in view until the match ends.':
-        large?'Clips show up to 6.4 seconds from ongoing five-minute matches or replay positions. Each clip finishes before the next one plays.':
+        large&&!sample?'Waiting for the first self-play clip. Longer clips show up to 15 seconds of play.':
+        large?'Clips show up to 15 seconds from ongoing five-minute matches or replay positions. Each clip finishes before the next one plays.':
         'About every 24 training replays, Norm practices for up to four seconds in the GPU simulator. Each clip finishes before the next one plays.';
       return {state,help:shown+schedule};
     }
@@ -6847,7 +6872,7 @@ header>.right{max-width:490px}
         }
         ctx.putImageData(image,0,0);
         show('brainBlockTime','Decision '+fmt(decision(r))+' · '+(sample.leagueUpdate!==undefined?'Update ':'Generation ')+
-          fmt(sample.leagueUpdate??sample.generation));
+          fmt(frameUpdate(r)));
         inspectCell();
       }
       function select(i){
@@ -7145,7 +7170,7 @@ header>.right{max-width:490px}
           if(n.output)n.output.textContent=label;
           if(n===hover||n===selected)n.el.setAttribute('aria-label',n.title+' · '+n.detail);
         }
-        show('brainLinkTime','Decision '+fmt(decision(frame))+' · '+(sample.leagueUpdate!==undefined?'Update ':'Generation ')+fmt(sample.leagueUpdate??sample.generation));
+        show('brainLinkTime','Decision '+fmt(decision(frame))+' · '+(sample.leagueUpdate!==undefined?'Update ':'Generation ')+fmt(frameUpdate(frame)));
         describe();
       }
       function display(){
@@ -7237,7 +7262,7 @@ header>.right{max-width:490px}
       if(links.active())links.draw(frame);
       const signals=$('brainSignals');
       if(signals.hidden)return;
-      show('brainNetworkTime','Main decision '+fmt(decision(frame))+' · '+fmt(sample.leagueUpdate??sample.generation));
+      show('brainNetworkTime','Main decision '+fmt(decision(frame))+' · '+fmt(frameUpdate(frame)));
       for(const layer of neuralMaps){
         if(layer.indices[0]>=bytes.length||(links.active()&&!signals.contains(layer.canvas)))continue;
         layer.draw();layer.summary?.();
@@ -7639,7 +7664,7 @@ header>.right{max-width:490px}
       $('brainWidthNote').hidden=!(partial||lastFull);
       show('brainWidthNote',lastFull?'Blue shows attention by head. Labels show the largest share in each group.':
         partial?'Showing the first '+fmt(r.h1.length)+' of '+fmt(s.hiddenWidth)+' units in each displayed layer.':'');
-      show('brainGeneration',designTrace(s)?'Practice update '+fmt(s.leagueUpdate):leagueTrace(s)?'League update '+fmt(s.leagueUpdate):'G'+fmt(s.generation));
+      show('brainGeneration',designTrace(s)?'Practice update '+fmt(frameUpdate(r)):leagueTrace(s)?'League update '+fmt(s.leagueUpdate):'G'+fmt(s.generation));
       const matchup=s.teamSizes?s.teamSizes[0]+' Blue vs '+s.teamSizes[1]+' Orange':format(s.mode);
       show('brainRival',matchup+(designTrace(s)?' self-play':s.rival==='LAN'?' on LAN':opponent?' vs '+opponent:'')+' · '+(s.side?'Orange':'Blue')+' attacks →');
       // The last sampled input precedes physics. The window result includes
@@ -7710,22 +7735,12 @@ header>.right{max-width:490px}
       scrub.max=s.frames.length-1;scrub.value=index;
       $('brainPrev').disabled=index===0;$('brainNext').disabled=index===s.frames.length-1;
       const sec=t=>((t-first.tick)/15).toFixed(1);
-      show('brainTime',s.match?'Feed '+elapsed(decision(r)*1000/15):sec(r.tick)+' / '+sec(last.tick)+'s');
+      show('brainTime',sec(r.tick)+' / '+sec(last.tick+(s.match?1:0))+'s');
       scrub.setAttribute('aria-valuetext',s.match?'Match decision '+decision(r)+', sample '+(index+1)+' in this segment':
         sec(r.tick)+' seconds, sample '+(index+1));
     }
-    function follows(previous,next){
-      return previous?.match&&next.match&&next.match.id===previous.match.id&&!previous.match.done&&
-        next.mode===previous.mode&&next.side===previous.side&&next.match.start===previous.match.start+previous.frames.length&&
-        previous.match.score.every((v,i)=>next.frames[0].score[i]===v);
-    }
     function display(next){
-      continuity='';
-      if(next.match&&!follows(sample,next)){
-        continuity=sample?.match?.id===next.match.id?'Rejoined the match after a gap. ':
-          sample?.match&&!sample.match.done?'Previous feed interrupted. Following a new match. ':
-          next.match.start?'Joined a match in progress. ':'';
-      }
+      repeating=next===sample;
       if(source==='training'&&sample&&!next.match&&next.updated>sample.updated){
         const gap=next.updated-sample.updated;
         if(gap<4000)paceMs=.65*paceMs+.35*gap;
@@ -7739,16 +7754,8 @@ header>.right{max-width:490px}
     function receive(next){
       const prior=latest();
       if(prior&&next.updated<=prior.updated)return;
-      if(prior?.match&&next.match){
-        if(next.match.id===prior.match.id){
-          if(prior.match.done||next.match.start<prior.match.start+prior.frames.length)return;
-        }else if(next.match.id<prior.match.id)return;
-      }
       if(!sample||(finished&&!paused)){display(next);return;}
-      // Only unrelated legacy clips are interchangeable. Never overwrite
-      // unplayed segments of a game with the newest available packet.
-      if(!next.match&&upcoming.length&&!prior.match)upcoming.pop();
-      upcoming.push(next);
+      upcoming=next;
     }
     function play(replay=false){
       clearTimeout(advance);
@@ -7756,18 +7763,17 @@ header>.right{max-width:490px}
       const frames=sample.frames,last=index===frames.length-1;
       // Hold the final frame for one sample interval so it gets displayed.
       const ticks=last?(index?current().tick-frames[index-1].tick:1):frames[index+1].tick-current().tick;
-      // Match decisions use the 15 Hz game clock. If training takes longer,
-      // hold the last frame until the next segment arrives.
+      // Keep self-play on the 15 Hz game clock regardless of training speed.
       const auto=speed.value==='live';
-      const interval=atFinal()?1600:auto&&sample.match?1000*ticks/15/matchRate():
+      const interval=atFinal()?1600:auto&&sample.match?1000*ticks/15:
         auto&&current().network?Math.min(1000/15,Math.max(1000/60,paceMs*.91/96)):
         1000*ticks/15/(auto?2:Number(speed.value));
       const now=performance.now();
       nextDecision=Math.max(now-50,nextDecision||now)+interval;
       advance=setTimeout(()=>{
         if(!last){index++;render();play();if(atFinal())status();return;}
-        if(upcoming.length){display(upcoming.shift());status();}
-        else if(replay===true&&!sample.match)display(sample);
+        if(upcoming){const next=upcoming;upcoming=null;display(next);status();}
+        else if(replay===true||(sample.match&&automatic())){display(sample);status();}
         else {finished=true;status();}
       },Math.max(1,nextDecision-now));
     }
@@ -7780,7 +7786,6 @@ header>.right{max-width:490px}
     }
     async function poll(){
       if(loading||(paused&&!sample?.match)||!live())return;
-      if(upcoming.length>=bufferLimit){schedulePoll();return;}
       const id=session;
       loading=true;
       try{
@@ -7836,7 +7841,7 @@ header>.right{max-width:490px}
       if(source===name)return;
       shadowView.reset();
       source=name;sample=focus=pin=lanEndpoint=null;offline=finished=false;index=0;
-      upcoming.length=0;
+      upcoming=null;
       $('brainScene').hidden=$('brainPlayback').hidden=true;
       $('brainFirst').hidden=true;
       $('brainTraining').setAttribute('aria-pressed',String(name==='training'));
@@ -7868,7 +7873,7 @@ header>.right{max-width:490px}
         league=training;
         show('brainTraining',league?.architecture?'GPU self-play':league?'League training':'Training');
         if(changed){
-          sample=focus=pin=null;upcoming.length=0;
+          sample=focus=pin=upcoming=null;
           paused=offline=missing=finished=false;
           $('brainScene').hidden=$('brainPlayback').hidden=$('brainFirst').hidden=true;
         }
@@ -7881,7 +7886,13 @@ header>.right{max-width:490px}
         open=on;visibility();
       },
       refresh:poll,
-      preference(){if(!automatic()&&!sample?.match)upcoming.length=0;if(open){status();schedulePoll();}}
+      preference(){
+        if(!automatic())upcoming=null;
+        if(open){
+          if(automatic()&&finished&&sample?.match&&!paused)display(sample);
+          status();schedulePoll();
+        }
+      }
     };
   })();
   const drivingTests=[
@@ -9403,6 +9414,74 @@ header>.right{max-width:490px}
       checks.append(panel);
     }
   }
+  // Share only the group names and keys with the historical report. Its
+  // payout rules and counters do not describe the live learner.
+  const matchRewardRows=new Map();
+  function buildMatchRewards(){
+    const groups=[...rewardGroups,offenseGroup];
+    for(const sections of [groups.slice(0,3),groups.slice(3)]){
+      const table=el('table'),head=table.createTHead().insertRow();
+      table.setAttribute('aria-label',sections.map(([name])=>name).join(' · '));
+      for(const name of ['Category','Earned','Deducted'])head.append(el('th',name));
+      for(const [name,rules] of sections){
+        const body=table.createTBody(),header=el('th',name);
+        header.colSpan=3;
+        header.scope='rowgroup';
+        body.insertRow().append(header);
+        for(const [key] of rules){
+          const row=body.insertRow(),label=el('th',key==='team'?'Shared team points':rewardNames[key]);
+          row.dataset.reward=key;
+          label.scope='row';
+          const badge=el('small');
+          label.append(badge);
+          row.append(label);
+          const cell=()=>{
+            const amount=el('span'),rate=el('small');
+            row.insertCell().append(amount,rate);
+            return {amount,rate};
+          };
+          matchRewardRows.set(key,{badge,earned:cell(),cost:cell()});
+        }
+      }
+      $('leagueRewardTables').append(table);
+    }
+  }
+  function overviewRewards(data){
+    $('leagueRewardDiagnostics').hidden=!data;
+    if(!data)return;
+    const {decisions,windows,since,totals,byMode,conflicts,blocked}=data;
+    const personal=Object.keys(rewardNames).filter(k=>k!=='team');
+    const rare=k=>(totals[k].positive+totals[k].negative)*10000<decisions;
+    const points=n=>fmt(n,n<.01?6:3);
+    const top=(field,title,css)=>{
+      const total=sum(personal,k=>totals[k][field]);
+      if(!total)return desc(title,'—','No personal points');
+      const key=personal.reduce((a,b)=>totals[a][field]>=totals[b][field]?a:b);
+      return desc(title,rewardNames[key],pc(totals[key][field],total)+' of '+points(total)+' personal points',css);
+    };
+    $('leagueRewardSample').textContent=fmt(decisions)+' learner car decisions in regulation · Last '+
+      fmt(windows)+(windows===1?' batch':' batches')+' since G'+fmt(since);
+    $('leagueRewardModes').textContent=[1,2,3].map(k=>format(k)+' · '+fmt(byMode[k])+' decisions').join(' / ');
+    list('leagueRewardHighlights').append(
+      desc('Shared team points',points(totals.team.earned)+' / '+points(totals.team.cost),'Earned / deducted'),
+      top('earned','Most earned','mint'),top('cost','Most deducted','amber'),
+      desc('Rare personal rewards',fmt(personal.filter(rare).length)+' of '+personal.length,'Under 1 trigger per 10k decisions'),
+      desc('Mixed decisions',fmt(conflicts),'Both personal gains and costs'),
+      desc('Bonuses withheld',fmt(blocked)+(blocked===1?' decision':' decisions'),'After a confirmed rotation cut'));
+    if(!matchRewardRows.size)buildMatchRewards();
+    const update=({amount,rate},n,hits,css)=>{
+      const frequency=10000*hits/decisions;
+      amount.textContent=points(n);
+      amount.className=n?css:'';
+      rate.textContent=hits?fmt(hits)+' · '+(frequency<.01?'<0.01':fmt(frequency,2))+' / 10k':'';
+    };
+    for(const [key,cells] of matchRewardRows){
+      const {earned,cost,positive,negative}=totals[key];
+      cells.badge.textContent=key==='team'||!rare(key)?'':positive+negative?'Rare':'No triggers';
+      update(cells.earned,earned,positive,'mint');
+      update(cells.cost,cost,negative,'amber');
+    }
+  }
   function overviewInsights(s){
     const p=s.progress,latest=p?.rows.at(-1),plan=s.designs[0].validation?.planning;
     const practice=s.planning,d=s.learning;
@@ -9473,6 +9552,7 @@ header>.right{max-width:490px}
       overviewContest(s);
       overviewDriving(s);
       overviewTeamwork(s.teamwork);
+      overviewRewards(s.rewardDiagnostics);
       overviewInsights(s);
     }
     const practicing=s.stage==='practice',complete=s.stage==='complete';

@@ -799,6 +799,35 @@ const rewardKeys = ["team","touch","boost","speed","demo","pickup","movement","m
   "rotation","spacing","challenge","fifty","possession","save","ownGoal","bonus"];
 const offenseKeys = ["shot","forcedSave","beat","pass","assist","rebound","pressure","chance"];
 
+test("match rewards project a complete rolling regulation sample without inheriting lifetime totals", () => {
+  const design = {name:"large", active:true, params:100, updates:22, examples:5401, simSteps:320};
+  const architecture = {version:1, large:true, stage:"practice", cycle:1, rung:1, rungs:1, trained:316,
+    validation:20, index:336, total:500, skipped:0, waves:5, target:512, champion:18, games:0, planned:0,
+    offset:300, designs:[design]};
+  const totals = Object.fromEntries([...rewardKeys,...offenseKeys,"netIdle","boostWaste"]
+    .map(k=>[k,{earned:0,cost:0,positive:0,negative:0}]));
+  const sample = {version:1, since:411, windows:192, decisions:3000, byMode:{1:1000,2:2000,3:0},
+    conflicts:9, blocked:5, totals};
+  totals.rotation = {earned:.003,cost:.096,positive:10,negative:4};
+  const project = rewardDiagnostics => competitiveSnapshot({...leagueReport(), rewardsSince:0,
+    rewardTotals:{...totals,rotation:{earned:900,cost:731}}, architecture:{...architecture,rewardDiagnostics}})
+    .metrics.architecture;
+  assert.equal(project().rewardDiagnostics,undefined);
+  const read = project({...sample, path:"private", byMode:{...sample.byMode,private:7},
+    totals:{...totals,private:{},rotation:{...totals.rotation,path:"private"}}});
+  assert.deepEqual(read.rewardDiagnostics,sample);
+  for (const patch of [{version:2},{since:617},{windows:0},{windows:193},{conflicts:3001},{blocked:-1},
+    {decisions:2999},{byMode:{1:1000,2:2000}},{totals:{...totals,netIdle:undefined}}]) {
+    const current = project({...sample,...patch});
+    assert.equal(current.rewardDiagnostics,undefined);
+    assert.equal(current.learner,616);
+  }
+  for (const patch of [{negative:2991},{positive:0},{negative:-1},{positive:2.7},{earned:-.1},{cost:NaN}]) {
+    const changed = {...totals,rotation:{...totals.rotation,...patch}};
+    assert.equal(project({...sample,totals:changed}).rewardDiagnostics,undefined);
+  }
+});
+
 test("league rewards expose only complete, nonnegative cumulative points", () => {
   const totals = Object.fromEntries(rewardKeys.map((k,i)=>[k,{earned:i/1000, cost:i*2}]));
   const row = { ...leagueReport(), rewardsSince:0, rewardTotals:totals };

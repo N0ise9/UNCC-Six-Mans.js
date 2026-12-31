@@ -38,7 +38,7 @@ class SpeedCredit(TestCase):
                 p.f.ball[:, 1] += sign*1700./HZ
                 self.quiet(p)
             speed = self.goal(p, team)
-            self.assertAlmostEqual(speed[0, car].item(), .03)
+            self.assertAlmostEqual(speed[0, car].item(), .015)
             self.assertTrue(0. < speed[1, car] < speed[0, car])
             self.assertEqual(speed.count_nonzero().item(), 2)
 
@@ -71,7 +71,7 @@ class SpeedCredit(TestCase):
         self.quiet(p)
         p.pay()
         self.assertTrue(p.reward.held[0, 0])
-        self.assertTrue(0. < p.reward.speed[0, 0] <= .03)
+        self.assertTrue(0. < p.reward.speed[0, 0] <= .015)
         self.assertEqual(p.reward.speed.count_nonzero().item(), 1)
         p.f.ball[:, 1] = 3300.
         p.f.ball[:, 4] = 2000.
@@ -94,7 +94,7 @@ class SpeedCredit(TestCase):
         # Only the first field stays safe through the sixth interval.
         p.f.ball[1, 4] = -1700.
         p.pay()
-        self.assertTrue(0. < p.reward.speed[0, 0] <= .03)
+        self.assertTrue(0. < p.reward.speed[0, 0] <= .015)
         self.assertEqual(p.reward.speed.count_nonzero().item(), 1)
         for _ in range(3):
             self.quiet(p)
@@ -113,7 +113,7 @@ class SpeedCredit(TestCase):
         for _ in range(3):
             self.quiet(p)
         p.pay()
-        self.assertAlmostEqual(p.reward.speed[0, 0].item(), .03)
+        self.assertAlmostEqual(p.reward.speed[0, 0].item(), .015)
 
     def test_another_players_control_cannot_pay_my_speed(self):
         p = Play()

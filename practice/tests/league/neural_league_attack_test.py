@@ -134,9 +134,11 @@ class AttackTests(TestCase):
                 play(0., 1200.)
             play(-1230., 2600., finisher)
             paid = part(p, 'pass').clone()
-            self.assertEqual(paid.count_nonzero(), 2)
+            self.assertEqual(paid.count_nonzero(), 4)
             self.assertTrue((paid[:, passer] == .08).all())
+            self.assertTrue((paid[:, finisher] == .04).all())
             play(-1230., 2600.)
+            self.assertFalse(part(p, 'pass').any())
             # Identical flight except for a defender's intervening touch.
             p.f.touched[1, 2-passer] = 1.
             p.reward.step(p.f, p.f.scores, p.f.scores, p.stop, p.stop, p.x)

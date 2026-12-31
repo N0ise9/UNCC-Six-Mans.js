@@ -2,6 +2,7 @@
 import torch
 
 from gpu_match import HZ
+from league_passing import DELIVERY
 from league_rewards import KEYS
 
 
@@ -48,7 +49,7 @@ def high_ball(mode, actors, high, rows, scores, credits, trajectory):
     # Pass/assist credit requires a verified reception. It can arrive after
     # the teammate's touch, but never after another release by the learner.
     unique = (touch[:, field, actor].long().cumsum(0) == 1)
-    passed = (valid & unique & ((me[..., KEYS.index("pass")] > 0.) |
+    passed = (valid & unique & ((me[..., KEYS.index("pass")] >= DELIVERY) |
                                 (me[..., KEYS.index("assist")] > 0.))).any(0)
     safe = ~((scores < 0) & (tick <= first+HZ)).any(0) & ~(path & (after[..., 27] > .5)).any(0)
     success = eligible & hit.any(0) & ~cut.any(0) & safe & (created | passed | (driven & forward))

@@ -50,17 +50,35 @@ class LongGames(TestCase):
             self.assertEqual(regulation["frames"][-1]["score"], [1, 0])
             self.assertFalse(regulation["match"]["done"])
             self.assertFalse(any(f["overtime"] for f in regulation["frames"]))
-            self.assertIsNone(feed.select(viewer, 3, game.timer, 1))
-            # Load a tied sudden-death position in the same seat. The same
+            # Load a tied sudden-death position in a new clip. The same
             # goal now ends the game and the simulator immediately resets.
             overtime = launch(True, 3)
-            self.assertEqual(overtime["match"], dict(id=regulation["match"]["id"],
-                                                     start=8, done=True, score=[1, 0]))
+            self.assertGreater(overtime["match"]["id"], regulation["match"]["id"])
+            self.assertEqual(overtime["match"], dict(id=overtime["match"]["id"],
+                                                     start=0, done=True, score=[1, 0]))
             self.assertLess(len(overtime["frames"]), 8)
             self.assertTrue(all(f["overtime"] for f in overtime["frames"]))
             self.assertEqual(overtime["frames"][-1]["score"], [0, 0])
             self.assertFalse(game.f.scores[0].any())
-            self.assertIsNone(feed.mode)
+            self.assertFalse(feed.clips)
+
+            # The next three ordinary training windows publish one clip.
+            # Check every visible ball position against the simulator.
+            game.restart()
+            save.reset_mock()
+            balls = []
+            for i in range(3):
+                viewer.update += 9
+                trace = feed.select(viewer, 2, game.timer, 6+3*i, exploring=game.exploring)
+                game.play(96, trace)
+                feed.advance(trace)
+                balls.extend(torch.stack(trace.states)[:,2:8].round().int().tolist())
+                self.assertEqual(save.call_count, int(i == 2))
+            packet = save.call_args.args[1]
+            self.assertEqual([v["ball"] for v in packet["frames"]], balls[-15*HZ:])
+            self.assertEqual([v["leagueUpdate"] for v in packet["frames"]], [132]*33+[141]*96+[150]*96)
+            self.assertEqual([v["tick"] for v in packet["frames"]], list(range(225)))
+            self.assertFalse(feed.clips)
             stream.synchronize()
 
     @torch.no_grad()
@@ -97,7 +115,9 @@ class LongGames(TestCase):
             personal = ledger.clone()
             pickup = personal[..., KEYS.index("pickup")]
             safe = expected.repeat_interleave(2, 1) > 0
-            torch.testing.assert_close(pickup, .00005*torch.stack(pickups)*safe)
+            torch.testing.assert_close(pickup, .000025*torch.stack(pickups)*safe)
+            torch.testing.assert_close(game.reward_tally[0, :-1], ledger.relu().sum((0, 1, 2)))
+            torch.testing.assert_close(game.reward_tally[1, :-1], (-ledger).relu().sum((0, 1, 2)))
             pickup.zero_()
             self.assertFalse((personal[..., 1:] > 0.).any())
             stream.synchronize()
@@ -125,6 +145,8 @@ class LongGames(TestCase):
                 b, right, observed = fast.play(5, None)
                 self.assertTrue(torch.equal(final, torch.cuda.get_rng_state()))
                 self.assertEqual(events, observed)
+                self.assertEqual(fast.reward_sample, slow.reward_sample)
+                self.assertEqual(fast.reward_sample[0][-1], sum(int(r.active.sum()) for r in b))
                 self.assertTrue(torch.equal(left, right))
                 self.assertTrue((fast.timer.left == 95-5*i).all())
                 self.assertFalse(torch.equal(b[0].a, b[1].a))
@@ -144,31 +166,48 @@ class LongGames(TestCase):
 
 
 class PlanningSchedule(TestCase):
-    def test_follow_one_mode_field_and_car_until_match_end_or_expired_watch(self):
-        clock = SimpleNamespace(left=torch.tensor([170, 230, 200]))
+    def test_simultaneous_clips_keep_each_seat_and_expire_without_splicing(self):
+        clock = SimpleNamespace(left=torch.tensor([170, 230, 300]))
         viewer = Trace(Path("."), 19, 70)
         feed = MatchFeed()
-        first = feed.select(viewer, 3, clock, 11)
+        preview = feed.select(viewer, 1, clock, 0)
+        self.assertIsNone(preview.clip)
+        preview.match["done"] = False
+        preview.states = [None]*96
+        feed.advance(preview)
+
+        def submit(trace, score, final, done=False):
+            trace.match.update(done=done, score=final)
+            trace.states = [None]*96
+            packet = dict(match=trace.match.copy(), leagueUpdate=trace.update,
+                          frames=[dict(score=score, source=trace.size, value=i) for i in range(96)])
+            result = trace.clip.collect(packet)
+            feed.advance(trace)
+            return result
+
+        first = feed.select(viewer, 3, clock, 27, exploring=2)
         self.assertEqual((first.field, first.side, first.car), (1, 1, 3))
-        first.states = [None]*96
-        first.match["done"] = False
-        feed.advance(first)
-        self.assertIsNone(feed.select(viewer, 1, clock, 12))
-        self.assertIsNone(feed.select(None, 2, clock, 13))
+        self.assertIsNone(submit(first, [0,0], [1,0]))
+        other = feed.select(viewer, 1, clock, 28)
+        self.assertIsNone(submit(other, [0,0], [0,1]))
         clock.left[0] = 300
         viewer.update += 9
-        following = feed.select(viewer, 3, clock, 14)
+        following = feed.select(viewer, 3, clock, 30)
         self.assertEqual(following.seat, first.seat)
         self.assertEqual(following.match, dict(id=first.match["id"], start=96))
-        self.assertEqual(following.update, 79)
-        following.match["done"] = True
-        feed.advance(following)
-        next_match = feed.select(viewer, 1, clock, 15)
-        self.assertNotEqual(next_match.match["id"], first.match["id"])
-        self.assertEqual((next_match.match["start"], next_match.field), (0, 0))
-        self.assertIsNone(feed.select(None, 1, clock, 18))
-        back = feed.select(viewer, 1, clock, 21)
-        self.assertGreater(back.match["id"], next_match.match["id"])
+        self.assertIsNone(submit(following, [1,0], [1,0]))
+        viewer.update += 9
+        packet = submit(feed.select(viewer, 3, clock, 33), [1,0], [2,0])
+        self.assertEqual(packet["match"], dict(id=first.match["id"], start=63, score=[2,0], done=False))
+        self.assertEqual([v["value"] for v in packet["frames"]], (list(range(96))*3)[-225:])
+        self.assertTrue(all(v["source"] == 3 for v in packet["frames"]))
+        self.assertEqual([v["leagueUpdate"] for v in packet["frames"]], [70]*33+[79]*96+[88]*96)
+        self.assertEqual(list(feed.clips), [1])
+        self.assertIsNone(feed.select(None, 2, clock, 34))
+        self.assertFalse(feed.clips)
+        back = feed.select(viewer, 1, clock, 35)
+        self.assertGreater(back.match["id"], other.match["id"])
+        self.assertIsNone(back.clip)
 
     def test_each_starting_remainder_keeps_the_full_practice_mix(self):
         for remainder in range(GROUP):

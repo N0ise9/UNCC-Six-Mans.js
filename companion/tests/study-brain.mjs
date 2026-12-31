@@ -169,12 +169,27 @@ test("training match windows preserve the score, demo, kickoff and overtime with
   row.frames[95].tick=96;
   save({...row,match});
   assert.equal(read("training").sample,null);
+  row.frames[95].tick=95;
+  // Windows predating per-frame update labels are capped at 96 decisions.
+  save({...row,match,frames:[...row.frames,{...row.frames[95],tick:96}]});
+  assert.equal(read("training").sample,null);
+  row.frames.forEach((v,i)=>{v.leagueUpdate=i<32?10:i<64?11:12;});
+  save({...row,match});
+  assert.deepEqual(read("training").sample,{...row,match});
+  for (const [index,update] of [[40,9],[80,13],[0,undefined],[44,undefined],[95,11]]) {
+    const frames=row.frames.slice();
+    frames[index]={...frames[index],leagueUpdate:update};
+    save({...row,match,frames});
+    assert.equal(read("training").sample,null);
+  }
+  save({...row,match,frames:trace("training",226).frames});
+  assert.equal(read("training").sample,null);
   const lan = trace("lan");
   save({...lan,match,frames:[{...lan.frames[0],overtime:true}]});
   assert.deepEqual(read("lan").sample,lan);
 });
 
-test("all 96 decisions and six LAN frames can carry bounded large-network activity", async t => {
+test("a 15-second self-play clip and six LAN frames can carry bounded large-network activity", async t => {
   const { save, read } = home(t);
   const server = await listenForTraining(assert.fail, null, null, null, read);
   t.after(() => server.close());
@@ -182,9 +197,12 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
   for (const offset of [0, 24, 160]) bytes.fill(255, offset, offset+4);
   const network = bytes.toString("base64");
   for (const source of ["training", "lan"]) {
-    const row = { ...trace(source, source === "training" ? 96 : 6), driver:"autonomous",
+    const row = { ...trace(source, source === "training" ? 225 : 6), driver:"autonomous",
       architecture:"large", hiddenWidth:512, precision:true };
-    if (source === "training") Object.assign(row,{ leagueUpdate: 4, rival:"self" });
+    if (source === "training") {
+      Object.assign(row,{ leagueUpdate: 4, rival:"self", match:{id:Date.now(),start:63,done:false,score:[1,2]} });
+      row.frames.forEach((v,i)=>{v.leagueUpdate=i<33?2:i<129?3:4;});
+    }
     row.frames.forEach(v => { v.network=network; });
     save(row);
     assert.deepEqual(read(source).sample, row);
@@ -223,7 +241,7 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
       method:"POST",headers:{ Origin:"null","X-Norm-Token":server.config.token },
     });
     assert.deepEqual((await response.json()).sample,row);
-    save(JSON.stringify(row).padEnd(source==="training"?5_600_001:380_001),source);
+    save(JSON.stringify(row).padEnd(source==="training"?13_200_001:380_001),source);
     assert.equal(read(source).sample,null);
     for (const broken of [undefined, Buffer.alloc(1295).toString("base64"),
       Buffer.alloc(1296, 128).toString("base64"), Buffer.alloc(1296, 1).toString("base64")]) {

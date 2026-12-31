@@ -3,6 +3,8 @@ import torch
 
 from gpu_match import HZ
 
+DELIVERY, RECEPTION = .08, .04
+
 
 class Passing:
     # Same directed flight and attribution window as the CPU outcome judge.
@@ -18,6 +20,8 @@ class Passing:
         self.line = torch.zeros_like(f.touched)
         self.launcher, self.giver, self.receiver = (
             torch.zeros_like(self.carrier) for _ in range(3))
+        self.approached = torch.zeros_like(self.carrier)
+        self.reception = torch.zeros_like(f.touched)
         self.origin, self.velocity = (torch.zeros_like(f.ball[:, :2]) for _ in range(2))
         self.flight, self.left = (torch.zeros_like(self.duel[:, :1]) for _ in range(2))
         self.confirmed, self.paid = (torch.zeros_like(self.press[:, :1]) for _ in range(2))
@@ -25,7 +29,8 @@ class Passing:
     def reset(self):
         for state in (self.carrier, self.press, self.beaten, self.passed, self.duel,
                       self.line, self.launcher, self.giver, self.receiver, self.origin,
-                      self.velocity, self.flight, self.left, self.confirmed, self.paid):
+                      self.velocity, self.flight, self.left, self.confirmed, self.paid,
+                      self.approached, self.reception):
             state.zero_()
 
     def _team(self, mask, opposite=False):
@@ -115,6 +120,9 @@ class Passing:
         # Copy the launch deadline, so follow-through never buys more time.
         self.left.copy_(torch.where(new, self.flight, self.left))
         self.receiver.copy_(torch.where(new, receive, self.receiver))
+        # Test the car's own movement at arrival. A stationary deflection
+        # cannot become an active reception by accelerating several ticks later.
+        self.approached.copy_(torch.where(new, receive & (approach > 100.), self.approached))
         self.giver.copy_(torch.where(new, sender, self.giver))
         self.confirmed.masked_fill_(new, False)
         self.paid.masked_fill_(new, False)
@@ -125,9 +133,10 @@ class Passing:
                  & (self.giver & safe).any(-1, keepdim=True))
         complete = self.giver & valid & self.confirmed
         payment = complete & live & ~self.passed & ~self.paid
+        self.reception.copy_(RECEPTION*(self.approached & intact & self._team(payment)))
         self.passed.logical_or_(self._team(payment))
         self.paid.logical_or_(payment.any(-1, keepdim=True))
-        assist = (complete & scored)*(.40-.08*self.paid)
+        assist = (complete & scored)*(.40-DELIVERY*self.paid)
         self.left.sub_(1).clamp_min_(0).mul_(valid & live)
 
         # Only a unique, useful release can start the next link. Keep the
@@ -138,4 +147,4 @@ class Passing:
         self.origin.copy_(torch.where(launch, f.ball[:, :2], self.origin))
         self.velocity.copy_(torch.where(launch, f.ball[:, 3:5], self.velocity))
         self.flight.sub_(1).clamp_min_(0).masked_fill_(launch, self.WINDOW)
-        return beat, .08*payment, assist
+        return beat, DELIVERY*payment, assist

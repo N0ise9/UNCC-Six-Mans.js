@@ -5,6 +5,7 @@ import torch
 
 from league_design_lessons import control_loss, joint_raw
 from league_execution import button_mask, transition_loss
+from league_contact import TOUCH_SCALE
 from league_rewards import KEYS
 from league_shadow import SLOTS
 
@@ -63,7 +64,7 @@ def outcomes(capture, totals):
         return 5200.*x[..., 1]+10400.*x[..., 16]
     reference_threat = (goals[:, :1] < 0) | (against[:, :1] >= .15)
     cleared = ((depth(start) < -1000.) & (depth(end)-depth(start) >= 350.) & (end[..., 19] >= 0.) &
-               (me[..., KEYS.index("touch")] > .005) & (goals == 0) & (against == 0) & reference_threat)
+               (me[..., KEYS.index("touch")] > .005*TOUCH_SCALE) & (goals == 0) & (against == 0) & reference_threat)
     defense = (cleared | (saved & ((goals[:, :1] < 0) | ~saved[:, :1]))) & safe
     offense = (personal > .005) & (for_us > for_us[:, :1]+.005) & (against <= against[:, :1]) & safe
     # Every recorded main and refinement input must really have executed.

@@ -338,6 +338,7 @@ class RotationTests(TestCase):
         p.run(0)
         p.car(0, 0., 2100., 1, eta=2., opponent=.1, boost=0.)
         self.assertFalse(p.run(count=HZ)[1:].any())
+        self.assertFalse(p.rotation.cut_window.any())
 
     def test_only_sustained_cut_overlapping_a_better_commitment_gets_penalized(self):
         for size in (2, 3):
@@ -395,26 +396,115 @@ class RotationTests(TestCase):
         p.run(count=HZ)
         self.assertFalse(p.run(0).any())
 
-    def test_rotation_requires_previous_involvement_a_lost_race_and_a_real_return(self):
-        for case in ["paid", "fuel", "can_block", "no_help", "no_play", "danger",
-                     "winning", "inactive", "restart", "stationary"]:
+    def test_cut_window_tracks_the_actor_across_role_change_and_expires_or_clears(self):
+        for case in ["expiry", "danger", "unsafe", "demo", "restart", "mate", "opponent"]:
+            with self.subTest(case=case):
+                p = Play(3)
+                p.car(0, 0., 1300., vy=900.)
+                p.car(1, 0., 1050., 1, eta=.55, vy=1100.)
+                window = p.rotation.cut_window
+                p.run()
+                self.assertFalse(window.any())
+                p.run()
+                self.assertTrue(torch.equal(window, p.mark(1)))
+                p.car(1, 0., 1450., active=case != "demo", danger=case == "danger")
+                p.car(0, 0., 850., 1, eta=.9)
+                if case == "expiry":
+                    p.run(1)
+                    p.run(count=round(.8*HZ)-1)
+                    self.assertTrue(torch.equal(window, p.mark(1)))
+                    p.run()
+                elif case == "restart":
+                    p.rotation.reset()
+                elif case in ("mate", "opponent"):
+                    p.run(0 if case == "mate" else p.size)
+                else:
+                    p.run(unsafe=p.mark(1) if case == "unsafe" else None)
+                self.assertFalse(window.any())
+
+    def test_moving_support_with_a_playable_angle_is_paid_once_per_play(self):
+        for case in ["opening", "parked", "no_lead", "unsafe", "bump", "too_far"]:
+            with self.subTest(case=case):
+                p = Play()
+                p.car(0, 0., 1200., vy=-800. if case == "no_lead" else 800.)
+                earned = []
+                for step in range(7):
+                    y = -100. if case == "parked" else -100.+50.*step
+                    p.car(1, 3400. if case == "too_far" else 1000., y, 1, eta=1.3, vy=750.)
+                    earned.append(float(p.run(collision=p.mark(1) if case == "bump" else None,
+                                              unsafe=p.mark(1) if case == "unsafe" else None)[2, 1]))
+                self.assertAlmostEqual(sum(earned), .018 if case == "opening" else 0.)
+                self.assertEqual(sum(earned[:2]), 0.)
+                p.ball(vy=1000.)
+                self.assertAlmostEqual(float(p.run(0)[2, 1]), .006 if case == "parked" else 0.)
+
+    def test_chasing_a_committed_teammate_never_earns_the_support_bonus(self):
+        p = Play()
+        p.car(0, 0., 1450., vy=700.)
+        for y in (0., 100., 200., 300., 400.):
+            p.car(1, 0., y, 1, eta=1., vy=1500.)
+            self.assertFalse(p.run()[2].any())
+
+    def test_last_back_recovers_a_live_lane_without_credit_for_a_drifting_ball(self):
+        for case in ["lateral", "home", "drift", "away", "unpressured"]:
+            with self.subTest(case=case):
+                p = Play()
+                p.ball(-1000.)
+                p.car(0, 0., -300.)
+                wide = case in ("lateral", "away", "unpressured")
+                p.car(1, 1320. if wide else 0., -1500. if wide else -1050., 1, eta=1.4,
+                      opponent=2. if case == "unpressured" else .7)
+                p.run()
+                if case == "drift":
+                    p.ball(-650.)
+                for i in range(3):
+                    x = 1500. if case == "away" else 700.-50.*i if wide else 0.
+                    y = -1500. if wide else -1050. if case == "drift" else -1550.-50.*i
+                    p.car(1, x, y, 1, eta=1.4, vy=-750., opponent=2. if case == "unpressured" else .7)
+                    paid = p.run()[2]
+                self.assertAlmostEqual(float(paid[1]), .025 if case in ("home", "lateral") else 0.)
+                self.assertFalse(p.run()[2].any())
+                p.run(p.size)
+                self.assertFalse(p.run()[2].any())
+
+    def test_handoff_into_playable_support_is_independent_of_remaining_boost(self):
+        for size in (2, 3):
+            for boost in (0., 25., 100.):
+                p = Play(size)
+                p.car(1, 0., 1250., eta=.5, vy=750.)
+                earned = []
+                for y in range(2300, -100, -100):
+                    p.car(0, 0., y, 1, eta=1.7, opponent=.65, boost=boost, vy=-1500.)
+                    earned.append(float(p.run()[1, 0]))
+                self.assertAlmostEqual(sum(earned), .035)
+                self.assertAlmostEqual(earned[-3], .035)
+
+    def test_rotation_requires_a_real_priority_change_and_a_safe_return(self):
+        for case in ["wide", "can_block", "no_help", "no_play", "danger", "abandoned", "stale",
+                     "winning", "inactive", "restart", "stationary", "interrupted", "idle_mate"]:
             with self.subTest(case=case):
                 p = Play()
                 p.car(0, 0., 1550.)
                 if case != "no_play":
                     p.run(0)
-                p.car(1, 0., 1250., eta=.5, active=case != "no_help")
-                p.car(0, 0., 1000. if case == "can_block" else 2300., 1, eta=1.7,
-                      opponent=2. if case == "winning" else .65, danger=case == "danger",
-                      boost=20. if case == "fuel" else 0.)
+                p.car(1, 0., 1250., eta=.5, active=case != "no_help", vy=0. if case == "idle_mate" else 750.)
+                p.car(0, 0. if case == "can_block" else 1300., 1000., 1,
+                      eta=.2 if case == "winning" else 1.7, opponent=.65, danger=case == "danger")
                 self.assertFalse(p.run()[1].any())
                 if case == "inactive":
                     p.active.zero_()
                     p.run()
                 if case == "restart":
                     p.rotation.reset()
-                p.car(0, 0., 2300. if case == "stationary" else 50., 1, eta=1.45, vy=-900.)
-                reward = p.run()[1]
-                self.assertAlmostEqual(float(reward[0]), .015 if case == "paid" else 0.)
+                if case == "abandoned":
+                    p.car(1, 0., 1250., eta=.5, vy=-750.)
+                if case == "stale":
+                    p.car(1, 0., 1250., eta=.5)
+                    p.run(count=HZ)
+                if case == "interrupted":
+                    p.run(p.size)
+                p.car(0, 0., 1000. if case == "stationary" else 50., 1, eta=1.45, vy=-900.)
+                reward = p.run(count=3)[1]
+                self.assertAlmostEqual(float(reward[0]), .035 if case == "wide" else 0.)
                 self.assertEqual(float(reward[1]), 0.)
                 self.assertFalse(p.run()[1].any())

@@ -12,6 +12,18 @@ The **Teamwork** card separates doubles and standard. Pick a partner style or se
 * **Passing and receiving** need a productive reception. An open teammate alone earns no credit. Replay training emphasizes both players’ approaches when an uninterrupted directed pass travels over 550 units to a different teammate who measurably improves the ball's forward travel.
 * **High aerials** start on the ground with an incoming high ball and the focal car first in the rotation. A successful car launches, climbs, reaches the ball first within two seconds at a ball height of at least 700 units and makes a productive play. A low hop, jump alone or teammate's hit cannot pass. Replay training separately emphasizes the setup, launch and flight leading to useful airborne contacts from 400 units, with more weight from 700. Replay counts refer to human examples. The success rates come from Norm’s own simulations.
 
+## Match rewards
+
+Full games give each teammate 6 points for scoring and deduct 5 for conceding. Winning or losing adds or deducts another 2. A confirmed save earns 0.30. Champion selection still uses game results.
+
+* A useful approach can earn up to 0.045 for impact, 0.01 for boost on entry and 0.015 for speed after a verified result. An actual boost pickup earns at most 0.0015. Movement and mechanic credits are half their earlier size. A qualifying mechanic can add 5% to useful personal actions.
+* A completed pass earns 0.08 for the passer. An active receiver who approached the ball and converted it into advancing control or a shot can earn 0.04. The passer's total with an assist is capped at 0.40. A parked deflection earns no receiver credit.
+* A handoff earns 0.035 after moving at least 450 units homeward and holding playable support for three decisions. A teammate must genuinely take over. A teammate who turns away without making the play cancels the handoff. Boost remaining is irrelevant. Moving into support, holding an outlet through a teammate's advance or recovering last-back cover can earn 0.018, 0.006 or 0.025 respectively. These credits share a single payout per play.
+* Cutting off a better committed teammate costs 0.024. The cutter loses incidental approach bonuses for up to 12 more decisions. A different touch, an emergency or a stoppage can end the restriction early. Goals, productive shots, assists, saves and penalties remain eligible.
+* A demolition earns 0.05 only when the victim can be identified as an immediate challenger or a defender guarding a threatened net. Getting demolished still costs 0.05.
+
+The **Match rewards** card counts the most recent 192 regulation batches across all three modes. Each decision belongs to one living learner car before the action. The sample excludes deterministic opponents, replay imitation, special exercises and champion tests. It counts event credit before any later assignment of team outcomes to a demolished car's last action. **Mixed decisions** have both personal gains and costs on the same tick. **Bonuses withheld** counts decisions where a confirmed cut suppressed a positive credit. Rare categories triggered fewer than once per 10,000 decisions. These figures describe what the trainer rewarded. Use match results and the independent teamwork checks to assess improvement.
+
 ## Dashboard
 
 **Autonomous League** is the Study dashboard home once the league is active. **Learning progress** tracks the large learner between champion checks. **Play on LAN** controls the game, **Brain** shows individual decisions and **Academy** keeps the original 84 lessons and their results.
@@ -132,7 +144,7 @@ After all 72 head-to-head games of a confirmation, Norm can preserve a frozen dr
 
 ### Reading the large network
 
-**Brain** joins a self-play match in progress and follows the same car through goals, demolitions and overtime. After the final score it automatically follows another match. **Live pace** plays at normal game speed and speeds up to 1.5× or 2× when multiple segments are waiting. If the GPU is still simulating the next part, the last frame stays on screen until the same game continues. Choose a fixed speed to slow down, or pause and scrub. Leaving the tab or restarting training can start a new viewing session. The LAN feed follows one Norm alongside people or bots, even on uneven teams. A LAN car still running the earlier champion will show that driver's own network.
+**Brain → GPU self-play** shows the first available window while longer clips build. Each full clip follows one car in one game for 15 seconds (225 decisions). A match that ends early keeps its final score. The update number follows the decision on screen, even across training batches. With auto-refresh enabled, the newest available clip plays when the current one finishes. If no newer clip is ready, the current one repeats. **Live pace** plays at game speed. Choose a fixed speed, or pause and scrub. The LAN feed follows one Norm alongside people or bots, even on uneven teams. A LAN car still running the earlier champion will show that driver's own network.
 
 Choose **Connections** for a grouped diagram, **Activation maps** for individual layers or **Full map** for a single ordered grid. The browser remembers the view. **Network first** moves the network and its readings above the pitch.
 

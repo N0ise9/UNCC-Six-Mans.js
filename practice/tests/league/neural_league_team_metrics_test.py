@@ -107,6 +107,16 @@ class TeamMetrics(TestCase):
         scene.drive(scene.actor, 600., -600., 1.4)
         self.assertEqual(scene.score()[0]["rotation"], (0, 1))
 
+    def test_abandoned_challenge_cannot_train_a_successful_handoff(self):
+        scene = Scene(3, (0, 4, 2))
+        scene.support()
+        scene.drive(scene.actor, 600., -600., 1.4, when=slice(7))
+        scene.drive(scene.partner, -400., -500., .55, lead=True, when=slice(5, None))
+        scene.touches[4, 1, scene.partner[1]] = True
+        scene.x[5:, 1, :, 19] = 900./6000.
+        scene.touches[4, 2, 3] = True
+        self.assertEqual(scene.score()[0]["rotation"], (1, 3))
+
     def test_cover_rejects_coasting_ball_and_concession(self):
         scene = Scene(2, (0, 3, 2))
         scene.drive(scene.actor, 250., -1000., 1.)

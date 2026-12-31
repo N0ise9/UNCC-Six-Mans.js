@@ -222,14 +222,59 @@ class LeagueRewards(TestCase):
         p = Play()
         p.f.events = torch.zeros(1, 4, 7)
         p.f.events[0, 1, 0] = p.f.events[0, 3, 1] = 1.
+        p.x[0, 3, 21] = .1
         p.f.cars[0, 3, 18] = 1.
         p.f.events[0, :, 3] = torch.tensor([12., 0., 100., 33.])
         p.pay()
         torch.testing.assert_close(part(p, 'demo'), torch.tensor([[0., .05, 0., -.05]]))
-        torch.testing.assert_close(part(p, 'pickup'), torch.tensor([[.0006, 0., .003, 0.]]))
+        torch.testing.assert_close(part(p, 'pickup'), torch.tensor([[.0003, 0., .0015, 0.]]))
         p.f.events.zero_()
         p.pay()
         self.assertFalse(part(p, 'pickup').any() or part(p, 'demo').any())
+
+    def test_demo_requires_an_identifiable_challenger_or_threatened_keeper(self):
+        for side in (0, 1):
+            p = Play(size=3, n=5)
+            a, b = 3*side, 3*(1-side)
+            p.f.events = torch.zeros(5, 6, 7)
+            p.f.events[:, a, 0] = p.f.events[:, b, 1] = 1.
+            p.f.cars[:, b, 18] = 1.
+            p.x[1:3, b, 1] = -.9
+            p.x[2, b, 27] = 1.
+            p.x[3:, b, 21] = .2
+            p.f.events[4, a+1, 0] = p.f.events[4, b+1, 1] = 1.
+            p.pay()
+            demo = part(p, 'demo')
+            torch.testing.assert_close(demo[:, a], torch.tensor([0., 0., .05, .05, 0.]))
+            self.assertTrue((demo[:, b] == -.05).all())
+            self.assertEqual((demo > 0).sum(), 2)
+
+    def test_cut_blocks_approach_payments_but_not_the_result_or_another_car(self):
+        p = Play()
+        p.f.events = torch.zeros(1, 4, 7)
+        p.x[0, :2, 4] = .6
+        p.x[0, :2, 16] = .05
+        p.x[0, :2, 21] = torch.tensor([.1, .2])
+        p.x[0, 1, 26] = .5
+        p.x[0, 1, 10] = .8
+        p.pay()
+        p.f.events[0, :2, 3] = 12.
+        p.pay()
+        self.assertAlmostEqual(float(part(p, 'rotation')[0, 1]), -.024)
+        self.assertTrue(part(p, 'pickup')[0, 0] > 0)
+        self.assertEqual(float(part(p, 'pickup')[0, 1]), 0.)
+        p.x[0, 1, 26] = 0.
+        p.f.events.zero_()
+        p.f.ball[:, 4] = 1300.
+        p.pay(1)
+        self.assertGreater(float(p.reward.plays.quality[0, 1]), 0.)
+        self.assertEqual(p.reward.blocked.tolist(), [[False, True, False, False]])
+        self.assertFalse(p.reward.plays.pending.any())
+        self.assertFalse((part(p, 'touch')+part(p, 'boost')).any())
+        p.stop.fill_(True)
+        p.pay(delta=torch.tensor([[1., 0.]]))
+        self.assertEqual(float(part(p, 'team')[0, 1]), 6.)
+        self.assertFalse(part(p, 'speed').any())
 
     def test_multiplier_applies_to_useful_credits_and_never_inflates_team_result(self):
         p = Play()
@@ -237,7 +282,7 @@ class LeagueRewards(TestCase):
         z = torch.zeros_like(p.f.touched)
         with patch.object(p.reward.mechanics, 'step', return_value=(z, z, z+1.1)):
             earned = p.pay(0)
-            torch.testing.assert_close(part(p, 'bonus'), .10*part(p, 'touch'))
+            torch.testing.assert_close(part(p, 'bonus'), .05*part(p, 'touch'))
             torch.testing.assert_close(p.reward.credits.sum(-1), earned)
             p.stop.fill_(True)
             p.pay(delta=torch.tensor([[1., 0.]]))

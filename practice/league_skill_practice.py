@@ -7,6 +7,7 @@ from gpu_match import HZ
 from league_branches import COPIES
 from league_design_sim import EXPLORE_TICKS, Step
 from league_large_lessons import reinforce
+from league_contact import TOUCH_SCALE
 from league_rewards import KEYS
 from league_skill_schedule import DEFENSE, SKILLS
 
@@ -156,7 +157,7 @@ def measure(info, rows, scores, credits, trajectory):
     flight = initial_play & (scores == 0)
     progress = ball[1:, :, 1]-origin[:, 1] >= 220.
     secure = me[..., KEYS.index("possession")] > 0
-    improved = (first & (me[..., KEYS.index("touch")] > .005)).any(0)
+    improved = (first & (me[..., KEYS.index("touch")] > .005*TOUCH_SCALE)).any(0)
     attack = sum(me[..., KEYS.index(k)] for k in ("shot", "forcedSave", "chance", "pass", "assist"))
     created = (attack > .005).any(0) & mine.any(0)
     overturned = ((tick >= contact) & (tick < contact+HZ) &

@@ -39,7 +39,7 @@ class Outcomes(TestCase):
         p.f.ball[:, 4] = 2400.
         p.pay(0)
         entry = p.reward.preparation
-        torch.testing.assert_close(entry[:, 0], .02*torch.tensor([1., .5, 0., .5**.5]))
+        torch.testing.assert_close(entry[:, 0], .01*torch.tensor([1., .5, 0., .5**.5]))
         self.assertFalse(entry[:, 1:].any())
         p.pay(0)
         self.assertFalse((p.reward.preparation+p.reward.impact).any())
@@ -51,7 +51,7 @@ class Outcomes(TestCase):
         for _ in range(15):
             p.pay()
         p.pay(0)
-        torch.testing.assert_close(p.reward.preparation[:, 0], .02*p.x[:, 0, 10].sqrt())
+        torch.testing.assert_close(p.reward.preparation[:, 0], .01*p.x[:, 0, 10].sqrt())
 
     def test_miss_shared_hit_own_shot_and_kickoff_do_not_pay_contact_bonuses(self):
         for seats in ((), (0, 2), (0, 1), (0,)):
@@ -85,7 +85,7 @@ class Outcomes(TestCase):
         self.assertTrue((total[:, 2] > first[:, 2]).all())
         self.assertTrue(total[2, 2] > total[3, 2] > total[0, 2])
         self.assertTrue(total[2, 2] > total[1, 2] > total[0, 2])
-        self.assertTrue((total[:, 2] <= .09).all())
+        self.assertTrue((total[:, 2] <= .045).all())
         self.assertEqual(total.count_nonzero().item(), 4)
         p.x[:, 0, 19] = 1700./6000.
         self.assertFalse(p.pay(2).any())

@@ -1,4 +1,5 @@
-"""An opt-in view into a single learner seat in the active GPU rollout."""
+"""Opt-in clips from the learner's actual GPU rollouts."""
+from dataclasses import dataclass, field
 from math import atan2, hypot
 from time import time, time_ns
 
@@ -109,45 +110,84 @@ class Trace:
 
     def publish(self, game, batch):
         try:
-            save_snapshot(self.folder / "brain-training.json", self.packet(game, batch))
+            packet = self.packet(game, batch)
+            if packet is not None:
+                save_snapshot(self.folder / "brain-training.json", packet)
         except (OSError, ValueError, TypeError, IndexError, ArithmeticError):
             # A locked snapshot or invalid display sample must not interrupt training.
             return
 
 
+CLIP_DECISIONS = 15 * HZ
+
+
+@dataclass
+class MatchClip:
+    """Buffer only rendered CPU frames, never rollout tensors or model references."""
+    identity: int
+    arena: int
+    car: int
+    frames: list = field(default_factory=list)
+    score: list | None = None
+
+    def collect(self, packet):
+        match, frames = packet["match"], packet["frames"]
+        if self.score is not None and self.score != frames[0]["score"]:
+            # A field reset between batches invalidates the unfinished clip.
+            self.frames.clear()
+        for frame in frames:
+            frame["leagueUpdate"] = packet["leagueUpdate"]
+        self.frames.extend(frames)
+        self.score = match["score"]
+        if len(self.frames) < CLIP_DECISIONS and not match["done"]:
+            return None
+        # End on the last real decision so the post-action score and any
+        # overtime winner stay attached to the correct frame.
+        match["start"] = max(0, len(self.frames)-CLIP_DECISIONS)
+        packet["frames"] = self.frames[-CLIP_DECISIONS:]
+        for tick, frame in enumerate(packet["frames"]):
+            frame["tick"] = tick
+        self.frames.clear()
+        return packet
+
+
 class MatchFeed:
-    """Follow one real training field and seat across interleaved PPO windows."""
+    """Collect independent clips from interleaved 1v1, 2v2 and 3v3 fields."""
     def __init__(self):
-        self.mode = None
+        self.clips = {}
         self.identity = 0
+        self.preview = True
 
     def select(self, viewer, mode, clock, scene, *, exploring=None):
-        if self.mode is not None and mode != self.mode:
-            return None
         if viewer is None:
-            # This particular field advanced while nobody was watching.
-            # Never label a later sample as contiguous with the old one.
-            self.mode = None
+            self.clips.clear()
+            self.preview = True
             return None
-        if self.mode is None:
-            # Join the game with the most regulation remaining. Once chosen,
-            # its identity survives goals, demolitions and sudden death.
-            self.mode = mode
-            # The training view describes sampled control probabilities.
-            # Only select games in which every seat explores.
-            self.field = int(clock.left[:exploring].argmax())
-            self.car = (scene//3) % (2*mode)
+        clip = self.clips.get(mode)
+        if clip is None:
+            # Rotate through fields with exploring cars on both teams. Prefer
+            # a field with enough regulation left to show a full clip.
+            left = clock.left[:exploring]
+            # Three batches per mode make one clip. Rotate the seat even in
+            # 3v3, where stepping by three would only select two of six cars.
+            candidate = (scene//9) % len(left)
+            arena = int(torch.where(left[candidate] >= CLIP_DECISIONS, candidate, left.argmax()))
             self.identity = max(self.identity+1, time_ns()//1_000_000)
-            self.start = 0
-        trace = DesignTrace(viewer, "large", self.field, self.car//mode, mode, car=self.car)
-        trace.match = dict(id=self.identity, start=self.start)
+            clip = MatchClip(self.identity, arena, (scene//9) % (2*mode))
+            self.clips[mode] = clip
+        trace = DesignTrace(viewer, "large", clip.arena, clip.car//mode, mode, car=clip.car)
+        trace.match = dict(id=clip.identity, start=len(clip.frames))
+        # Show the first window immediately while the longer clips warm up.
+        if not self.preview:
+            trace.clip = clip
         return trace
 
     def advance(self, trace):
-        if trace.match["done"]:
-            self.mode = None
-        else:
-            self.start += len(trace.states)
+        self.preview = False
+        # A published clip, failed capture or game end releases the seat.
+        # A missed batch must never be spliced into the next one.
+        if trace.match["done"] or len(self.clips[trace.size].frames) != trace.match["start"]+len(trace.states):
+            del self.clips[trace.size]
 
 
 class DesignTrace(Trace):
@@ -156,6 +196,7 @@ class DesignTrace(Trace):
         super().__init__(viewer.folder, viewer.base, viewer.update)
         self.world = getattr(viewer, "world", None)
         self.match = None
+        self.clip = None
         self.overtime = []
         self.name, self.field, self.side, self.size = name, field, side, size
         self.car = size*side if car is None else car
@@ -220,6 +261,8 @@ class DesignTrace(Trace):
             phases = torch.stack(self.overtime[:length]).tolist()
             for frame, extra in zip(packet["frames"], phases, strict=True):
                 frame["overtime"] = extra
+            if self.clip is not None:
+                return self.clip.collect(packet)
         return packet
 
     def _shadow(self, frames, x, hidden, actions):

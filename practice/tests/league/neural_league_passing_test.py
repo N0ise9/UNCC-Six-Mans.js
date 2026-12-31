@@ -188,6 +188,22 @@ class AttackingPlay(TestCase):
                 # Score clock has already marked every seat inactive.
                 p.check(p.b, speed=2300., goal=team, assisted=p.a, value=.40)
 
+    def test_receiver_must_approach_the_pass_and_never_gets_paid_twice(self):
+        for team in (0, 1):
+            p = Pitch(3, team, n=2)
+            p.send()
+            p.f.cars[1, p.b, 4] = 0.
+            p.control[:, p.b] = 1
+            p.check(p.b, useful=False, speed=1000.)
+            self.assertFalse(p.state.reception.any())
+            p.f.cars[:, p.b, 4] = p.sign*1100.
+            p.control[:, p.b] = 3
+            p.check(passed=p.a)
+            self.assertEqual(p.state.reception.count_nonzero(), 1)
+            self.assertAlmostEqual(float(p.state.reception[0, p.b]), .04)
+            p.check()
+            self.assertFalse(p.state.reception.any())
+
     def test_first_time_shot_and_relay_only_assist_the_last_passer(self):
         for team in (0, 1):
             p = Pitch(3, team)

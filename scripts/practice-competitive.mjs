@@ -898,6 +898,28 @@ function teamworkSnapshot(data, learner) {
   return {version:1, practice, history, issue:!!data.issue};
 }
 
+// The live learner's rolling regulation sample is independent of the legacy
+// lifetime counters. Drop incomplete samples rather than displaying false zeros.
+function rewardDiagnostics(data, learner) {
+  if (data?.version !== 1 || !count(learner)) return;
+  const { since, windows, decisions, conflicts, blocked } = data;
+  if (!count(since) || since > learner || !count(windows) || !windows || windows > 192 ||
+      !count(decisions) || !decisions || !count(conflicts) || conflicts > decisions ||
+      !count(blocked) || blocked > decisions || !record(data.byMode) ||
+      !modes.every(k => count(data.byMode[k])) ||
+      modes.reduce((n, k) => n + data.byMode[k], 0) !== decisions) return;
+  const totals = rewardTotals(data.totals, [...rewardKeys, ...offenseKeys, "netIdle", "boostWaste"]);
+  if (!totals) return;
+  for (const [key, row] of Object.entries(totals)) {
+    const { positive, negative } = data.totals[key];
+    if (!count(positive) || !count(negative) || positive + negative > decisions ||
+        (!positive && row.earned) || (!negative && row.cost)) return;
+    Object.assign(row, { positive, negative });
+  }
+  const byMode = Object.fromEntries(modes.map(k => [k, data.byMode[k]]));
+  return { version:1, since, windows, decisions, byMode, totals, conflicts, blocked };
+}
+
 function architectureSearch(row) {
   const large = row?.large === true;
   const keys = ["cycle", "rung", "rungs", "trained", "validation", "skipped", "index", "total",
@@ -921,6 +943,8 @@ function architectureSearch(row) {
     if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;
     const teamwork = teamworkSnapshot(row.teamwork, output.learner);
     if (teamwork) output.teamwork = teamwork;
+    const rewards = rewardDiagnostics(row.rewardDiagnostics, output.learner);
+    if (rewards) output.rewardDiagnostics = rewards;
     const progress = learningProgress(row.progress, row.trained);
     if (progress && count(output.learner)) output.progress = progress;
     const learning = replayLearning(row.learning, row.trained, output.learner);

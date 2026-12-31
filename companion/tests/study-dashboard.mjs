@@ -567,6 +567,55 @@ async function verify(firstVisit, skills) {
     await publish({championHistory:undefined},()=>!visible("leagueChampionHistory")&&!rows.length,
       "An older snapshot kept another learner's history");
   }
+  async function rewardChecks(s) {
+    const panel=byId("leagueRewardDiagnostics"),details=byId("leagueRewardDetails"),
+      highlights=byId("leagueRewardHighlights"),tables=byId("leagueRewardTables");
+    check(!visible(panel.id),"Saved trainer totals appeared as current match rewards");
+    const keys=["team","touch","boost","speed","demo","pickup","movement","mechanic","wrongSide","rotation",
+      "spacing","challenge","fifty","possession","save","ownGoal","bonus","shot","forcedSave","beat","pass",
+      "assist","rebound","pressure","chance","netIdle","boostWaste"];
+    const totals=Object.fromEntries(keys.map(k=>[k,{earned:0,cost:0,positive:0,negative:0}]));
+    s.rewardDiagnostics={version:1,since:565,windows:192,decisions:20000,byMode:{1:0,2:18000,3:2000},
+      totals,conflicts:6,blocked:3};
+    async function publish(ready,reason) {
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(ready,reason);
+    }
+    await publish(()=>visible(panel.id),"Missing match rewards");
+    check(!details.open && highlights.textContent.includes("No personal points") &&
+      panel.innerText.includes("20,000 learner car decisions") && panel.innerText.includes("G565") &&
+      !/NaN|undefined|Infinity|null/.test(panel.textContent),"Empty reward sample invented a dominant category");
+    Object.assign(totals.team,{earned:120,cost:100,positive:20,negative:20});
+    Object.assign(totals.pass,{earned:3,positive:44});
+    Object.assign(totals.rotation,{earned:1,cost:4,positive:12,negative:24});
+    Object.assign(totals.boostWaste,{cost:.000014,negative:1});
+    const summary=details.querySelector("summary");
+    summary.click();
+    summary.focus({preventScroll:true});
+    await publish(()=>highlights.textContent.includes("Completed pass"),"Missing top personal reward");
+    const row=key=>tables.querySelector('[data-reward="'+key+'"]');
+    check(details.open && document.activeElement===summary && tables.querySelectorAll("[data-reward]").length===27 &&
+      keys.every(row) && highlights.textContent.includes("75% of 4 personal points") &&
+      highlights.textContent.includes("Rotation") && highlights.textContent.includes("24 of 26") &&
+      highlights.textContent.includes("Mixed decisions6") && highlights.textContent.includes("Bonuses withheld3 decisions") &&
+      panel.innerText.includes("18,000 decisions") && panel.innerText.includes("passer and receiver") &&
+      row("boostWaste").textContent.includes("Rare") && row("boostWaste").textContent.includes("0.000014") &&
+      row("rotation").cells[1].textContent.includes("12 · 6 / 10k") &&
+      row("rotation").cells[2].textContent.includes("24 · 12 / 10k") && !row("rotation").innerText.includes("0.015"),
+      "Match rewards mixed team, personal or archived points, changed focus or lost rate details");
+    if(window.parent!==window) {
+      for(const width of [2560,1440,700,420,360]) {
+        window.parent.postMessage({width},"*");
+        await until(()=>innerWidth===width,"Unable to resize match rewards");
+        layout();
+        check([panel,highlights,tables,...tables.querySelectorAll("table")].every(el=>el.scrollWidth<=el.clientWidth+1),
+          "Clipped match rewards at "+width);
+      }
+    }
+    delete s.rewardDiagnostics;
+    await publish(()=>!visible(panel.id),"Stale match rewards");
+  }
   async function teamworkChecks(s) {
     const panel = byId("leagueTeamwork"), skills = byId("leagueTeamSkills");
     const details = byId("leagueTeamDetails"), tables = byId("leagueTeamChecks");
@@ -2675,6 +2724,7 @@ async function verify(firstVisit, skills) {
         "Finished champion check lost the last result or kept the active progress bar");
       await independentBenchmark(architecture);
       await teamworkChecks(architecture);
+      await rewardChecks(architecture);
       await learningProgress(architecture);
       delete window.competitiveLesson.architecture;
     }
@@ -3163,7 +3213,7 @@ async function verify(firstVisit, skills) {
     Object.assign(training,{architecture:"large",hiddenWidth:512,leagueUpdate:72});
     byId("brainPause").click();
     await until(()=>byId("brainDriver").textContent==="Norm · Large","Missing large policy clip");
-    check(byId("brainHelp").textContent.includes("6.4 seconds")&&
+    check(byId("brainHelp").textContent.includes("15 seconds")&&
       byId("brainWidth1").textContent==="96 / 512"&&byId("brainWidth2").textContent==="96 / 512"&&
       byId("brainHelp").textContent.includes("five-minute matches"),"Large self-play inherited old cadence or width");
     const activity = new Uint8Array(18262);
@@ -3303,58 +3353,53 @@ async function verify(firstVisit, skills) {
     byId("brainFirst").click();
     const priorAuto=auto.checked, game=Date.now();
     auto.checked=true;
-    const segment=async(id,start,before,score,done=false,extra={})=>{
+    const segment=async(id,start,before,score,done=false,extra={},length=5)=>{
       const requests=reads;
       training.leagueUpdate++;
       training.updated=Date.now()+1;
       training.match={id,start,score,done};
-      training.frames=Array.from({length:5},(_,tick)=>({...v2,tick,score:before,...extra}));
+      training.frames=Array.from({length},(_,tick)=>({...v2,tick,score:before,...extra,
+        leagueUpdate:training.leagueUpdate-(tick<length-96?1:0)}));
       byId("refresh").click();
       await until(()=>reads>requests,"Next simulated segment not requested");
       await pause(50);
       return "Practice update "+training.leagueUpdate;
     };
     const nowPlaying=()=>byId("brainGeneration").textContent;
-    const first=await segment(game,0,[0,0],[1,0]);
-    await until(()=>nowPlaying()===first,"Self-play match never began");
+    const first=await segment(game,63,[0,0],[1,0],false,{},225);
+    await until(()=>byId("brainTime").textContent.endsWith(" / 15.0s"),"Missing 15-second self-play clip");
     check(byId("brainHelp").textContent.includes("Live pace · 1× game speed")&&
-      !byId("brainRewardNote").textContent.includes("replay"),"Sticky match inherited old practice labels");
+      nowPlaying()==="Practice update "+(training.leagueUpdate-1)&&
+      !byId("brainRewardNote").textContent.includes("replay"),"Clip inherited old labels or showed a later update");
+    breakdown(220);
+    check(nowPlaying()===first&&byId("brainNetworkTime").textContent.startsWith("Main decision 283 "),
+      "Scrubbing lost the offset or showed the wrong learner update");
+    await segment(game+1,0,[0,0],[0,0]);
+    // Different fields can finish collecting in a different order from when
+    // they started. The freshest complete clip wins even with an older ID.
+    const demo=await segment(game-1,5,[1,0],[1,1],false,{cars:[[0,0,0,0,0,1],frame.cars[1]]});
+    check(nowPlaying()===first&&byId("brainPause").textContent==="Resume","New clip interrupted a paused segment");
     byId("brainPause").click();
-    const demo=await segment(game,5,[1,0],[1,1],false,{cars:[[0,0,0,0,0,1],frame.cars[1]]});
-    const overtime=await segment(game,10,[1,1],[1,2],true,{clock:0,overtime:true});
-    const nextGame=await segment(game+1,0,[0,0],[0,0]);
-    check(nowPlaying()===first&&byId("brainPause").textContent==="Resume","New match interrupted a paused segment");
-    byId("brainPause").click();
-    check(byId("brainHelp").textContent.includes("Catching up at 2×"),"Buffered match did not catch up");
-    await until(()=>nowPlaying()===demo,"A goal interrupted self-play or dropped a queued segment");
+    await until(()=>byId("brainScrub").value==="224","A fresh clip interrupted playback");
+    check(nowPlaying()===first&&byId("brainUs").textContent==="1","The final goal went missing");
+    await until(()=>nowPlaying()===demo,"Did not autoplay the freshest available clip");
+    const started=performance.now();
     check(byId("brainSituation").textContent==="Demolished"&&byId("brainUs").textContent==="1"&&
       byId("brainNetworkTime").textContent.startsWith("Main decision "+(5+Number(byId("brainScrub").value))+" "),
       "Demo or decision offset missing");
-    await until(()=>nowPlaying()===overtime,"Failed to continue through a demolition");
+    await until(()=>byId("brainStatus").textContent==="Replaying clip","Stopped instead of replaying the available clip");
+    const duration=performance.now()-started;
+    check(duration>=250&&duration<=500,"Expected five decisions at game speed, saw "+duration+" ms");
+    const overtime=await segment(game+2,10,[1,1],[1,2],true,{clock:0,overtime:true});
+    await until(()=>nowPlaying()===overtime,"Failed to switch to new clip after a repeat");
     check(byId("brainClock").textContent==="OT","Overtime shown as game over");
     await until(()=>byId("brainClock").textContent==="Final","Missing terminal scoreboard");
     await pause(500);
     check(nowPlaying()===overtime&&byId("brainUs").textContent==="1"&&byId("brainThem").textContent==="2"&&
       byId("brainStatus").textContent==="Match complete","The last goal or final score was skipped");
+    const nextGame=await segment(game+3,0,[0,0],[0,0]);
     await until(()=>nowPlaying()===nextGame,"No automatic handoff after the match ended");
-    await until(()=>byId("brainStatus").textContent==="Waiting for continuation","Stopped match was treated as complete");
     check(byId("brainUs").textContent==="0"&&byId("brainThem").textContent==="0","New match inherited the prior score");
-    // Five decisions cover 333 ms. A much slower simulation must leave an
-    // explicit wait between segments instead of stretching the next five.
-    await pause(1300);
-    const delayedAt=performance.now();
-    const delayed=await segment(game+1,5,[0,0],[0,0]);
-    await until(()=>nowPlaying()===delayed,"Missing continuation after a slow training batch");
-    check(byId("brainHelp").textContent.includes("1× game speed"),"Live pace slowed down after a gap");
-    await until(()=>byId("brainStatus").textContent==="Waiting for continuation","No wait after the delayed segment");
-    const duration=performance.now()-delayedAt;
-    check(duration>=300&&duration<=450,"Expected five decisions at game speed, saw "+duration+" ms");
-    const jumped=await segment(game+1,15,[0,0],[0,0]);
-    await until(()=>nowPlaying()===jumped,"Could not rejoin a feed with missing frames");
-    check(byId("brainHelp").textContent.includes("gap"),"Missing frames silently treated as continuous");
-    const restarted=await segment(game+2,0,[0,0],[0,0]);
-    await until(()=>nowPlaying()===restarted,"Could not follow the new trainer session");
-    check(byId("brainHelp").textContent.includes("interrupted"),"Trainer restart claimed a completed match");
     layout();
     auto.checked=priorAuto;
     delete training.match;

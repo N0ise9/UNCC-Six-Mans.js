@@ -11,6 +11,7 @@ from league_design import NAMES
 import league_design_check as check
 import league_exam
 import league_memory
+import league_reward_diagnostics as diagnostics
 import league_shadow_lan
 import league_world_data
 from league_world import World
@@ -107,6 +108,7 @@ class LargeTraining(Search):
         self.world_probe = None
         self.progress = None
         self.last_observer = None
+        self.reward_history = []
 
     def save(self):
         super().save()
@@ -152,6 +154,8 @@ class LargeTraining(Search):
             student.launch_reference = self.template["moves"], self.champion.get("directSpawns", 0)
         self.students = {"large": student}
         self.s = s = saved["search"] if saved else initial(old, self.students)
+        self.reward_history = (saved or {}).get("rewardHistory", [])[-diagnostics.WINDOWS:]
+        s["rewardDiagnostics"] = diagnostics.report(self.reward_history)
         s["replayAlignment"] = league_replay_alignment.VERSION
         self.rows = {r["name"]: r for r in s["designs"]}
         if not saved:
@@ -300,6 +304,9 @@ class LargeTraining(Search):
         if mode is None:
             s["message"] = "Learning from replays and preparing the next GPU match batch"
             return
+        if report.get("regulation"):
+            s["rewardDiagnostics"] = diagnostics.record(
+                self.reward_history, mode, s["offset"]+s["trained"], self.sim.pool[mode].reward_sample)
         # Every fourth regulation batch rotates through all three team
         # sizes. Keep the match, replay handovers and their exam split intact.
         if report.get("regulation") and stats["regulation"] % 4 == 0:

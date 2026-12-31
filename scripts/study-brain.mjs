@@ -140,11 +140,13 @@ function frame(row, side, ownSize, rivalSize, lan) {
   return { tick, clock, score, inputs, h1, h2, action, policy, value, reward, ball, cars, path, read };
 }
 
+const clipLimit = 15 * 15; // 15 seconds at 15 decisions per second.
+
 function project(row, source) {
   const lan = source === "lan";
   if (row?.version !== 1 || row.source !== source || !count(row.generation) ||
       !count(row.updated) || row.updated > 8.64e15 || !bit(row.side) || ![1, 2, 3].includes(row.mode) ||
-      !Array.isArray(row.frames) || !row.frames.length || row.frames.length > (lan ? 12 : 180)) return null;
+      !Array.isArray(row.frames) || !row.frames.length || row.frames.length > (lan ? 12 : clipLimit)) return null;
   const { version, driver, generation, updated, rival, side, mode } = row;
   // Only LAN can have uneven teams. Counts are ordered Blue, Orange,
   // while the leading car and forecast paths are relative to Norm's side.
@@ -170,19 +172,32 @@ function project(row, source) {
   }
   const frames = [];
   const full = design && row.architecture === "large" && row.frames[0]?.network !== undefined;
-  if (full && row.frames.length > (lan ? 6 : 96)) return null;
   let match;
   if (!lan && design && row.architecture === "large" && row.match !== undefined) {
     const { id, start, done, score } = row.match ?? {};
     if (!count(id) || !id || id > 8.64e15 || !count(start) || !count(start+row.frames.length) ||
-        typeof done !== "boolean" || !vector(score, 2, count) || row.frames.length > 96) return null;
+        typeof done !== "boolean" || !vector(score, 2, count)) return null;
     match = { id, start, done, score };
   }
+  const dated = match && row.frames[0]?.leagueUpdate !== undefined;
+  // Only the full self-play recorder identifies the update on each frame
+  // when combining windows. Keep the original caps for all other feeds.
+  const windowLimit = lan ? 6 : 96;
+  if ((full || match) && !(full && dated) && row.frames.length > windowLimit) return null;
+  if (!full && row.frames.length > 180) return null;
   for (const raw of row.frames) {
     const sample = frame(raw, side, ownSize, rivalSize, lan);
     if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
     if (match) {
       if (sample.tick !== frames.length) return null;
+      // A continuous clip can span several optimizer updates. Old single
+      // windows carry only the packet-level update.
+      if (dated) {
+        if (!count(raw.leagueUpdate) || raw.leagueUpdate > league ||
+            raw.leagueUpdate < (frames.at(-1)?.leagueUpdate ?? 0) ||
+            (frames.length+1 === row.frames.length && raw.leagueUpdate !== league)) return null;
+        sample.leagueUpdate = raw.leagueUpdate;
+      } else if (raw.leagueUpdate !== undefined) return null;
       if (typeof raw.overtime === "boolean") sample.overtime = raw.overtime;
       const next = row.frames[sample.tick+1]?.score ?? match.score;
       if (!vector(next,2,count) || next.some((v,i) => v < sample.score[i]) ||
@@ -257,12 +272,11 @@ export function brainReader(home) {
     try {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
       // Up to five additional car paths and errors per proposal, still
-      // bounded to six LAN frames or one 96-decision training window.
+      // bounded to six LAN frames or one 225-decision self-play clip.
       // Each pick adds 2,304 activity bytes and up to seven conditional paths.
-      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 380_000 : 5_600_000))
+      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 380_000 : 13_200_000))
         return { sample: null };
-      // Training supplies one window per update. Reuse its validated
-      // projection across polls, including when the trainer is paused.
+      // Reuse the validated projection across polls, including when paused.
       const stamp = [stat.ino, stat.mtimeMs, stat.size].join("/");
       const previous = cache.get(source);
       if (previous?.stamp === stamp) return { sample: previous.sample };

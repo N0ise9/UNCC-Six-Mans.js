@@ -10,7 +10,8 @@ intent from team goals. All verdicts are from the focal player's perspective.
 import torch
 
 from gpu_match import HZ
-from league_passing import Passing
+from league_contact import TOUCH_SCALE
+from league_passing import DELIVERY, Passing
 from league_rewards import KEYS
 
 
@@ -145,7 +146,19 @@ def measure(mode, actors, rows, scores, credits, trajectory):
     beaten = ((depth < -100.) | (tick-last < HZ)) & (gap < 2100.) & (gap > 320.)
     rotation = window(beaten & yielding & partner & ~dangerous, 2*HZ)
     back = at(car[..., 1], rotation[0])-car[..., 1] >= 450.
-    record("rotation", rotation, _held(rotation[1] & back & ready & ~dangerous), cut | clash, 2*HZ)
+    # A teammate who backed away without making the play no longer needs
+    # a handoff. Match the full-game cancellation even if we reach cover.
+    acting = committed[..., 1:] | own[..., 1:]
+    recent = torch.where(acting, tick[..., None], -HZ).cummax(0).values
+    engaged = (lead[..., 1:] & (tick[..., None]-recent < HZ)).any(-1)
+    last_hit = torch.where(touches.any(-1), tick, -HZ).cummax(0).values
+    sent = own[..., 1:] & single[..., None] & (post[:, ids, 19:20]*6000. > 350.)
+    last_feed = torch.where(sent, tick[..., None], -HZ).cummax(0).values
+    fed = (last_feed == last_hit[..., None]) & (tick[..., None]-last_feed < HZ)
+    withdrew = (lead[..., 1:] & (closing[..., 1:] < -180.) & ~fed).any(-1)
+    broken = withdrew | dangerous | hit | (touches.any(-1) & ~own.any(-1))
+    intact = (rotation[1] & broken).cumsum(0) == 0
+    record("rotation", rotation, _held(rotation[1] & back & ready & engaged & intact), cut | clash, 2*HZ)
 
     # Cover when the other defenders are upfield or committed. The lane
     # follows the live ball, but the actor has to close the original deficit.
@@ -170,7 +183,7 @@ def measure(mode, actors, rows, scores, credits, trajectory):
                 (distance[..., 1:] < 1900.) & (eta[..., 1:] > eta[..., :1]+.10)).any(-1)
     takeover = window(withdraw & ~support & (eta[..., 0] <= 1.5) & (obs[..., 0, 25] >= -.06), 2*HZ)
     first = _first(takeover[1] & touches.any(-1), tick)
-    solid = ((events[..., 0, KEYS.index("touch")] > .002) |
+    solid = ((events[..., 0, KEYS.index("touch")] > .002*TOUCH_SCALE) |
              (events[..., 0, KEYS.index("challenge")] > 0))
     record("transition", takeover, (tick == first) & hit & solid & approaching[..., 0],
            ((tick == first) & ~hit) | cut | clash, 2*HZ)
@@ -188,7 +201,7 @@ def measure(mode, actors, rows, scores, credits, trajectory):
     impact = (outgoing-obs[..., 0, 18:21]*6000.).norm(dim=-1)
     release = ((impact >= 180.) & (outgoing[..., :2].norm(dim=-1) >= 400.)
                & ~dangerous & ~post[:, other, 27].bool().any(-1))
-    completion = (events[..., KEYS.index("pass")] > 0) | (events[..., KEYS.index("assist")] > 0)
+    completion = (events[..., KEYS.index("pass")] >= DELIVERY) | (events[..., KEYS.index("assist")] > 0)
     passing = window(release & hit & open_lane.any(-1) & approaching[..., 0], Passing.WINDOW)
     next_touch = _first(passing[1] & (tick > passing[0]) & touches.any(-1), tick)
     intended = (at(own[..., 1:], next_touch) & at(open_lane, passing[0])).any(-1)
