@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from league_branches import COPIES
 from league_large_cpu import WIDTH
 from league_planner import Planner
+import league_impact
 from league_planning_review import Review
 from league_world_data import HORIZONS, Samples
 
@@ -32,24 +33,34 @@ class Dynamics(nn.Module):
         self.advance = nn.GRUCell(128, 192)
         self.time = nn.Parameter(torch.randn(len(HORIZONS), 128)*.1)
         self.read = nn.Sequential(nn.Linear(192, 128), nn.SiLU(), nn.Linear(128, 17))
+        self.impact = league_impact.Impact()
         self.register_buffer("seconds", torch.tensor(HORIZONS).view(1, -1, 1))
 
-    def forward(self, x, hidden, commands):
+    def forward(self, x, hidden, commands, *, trace=None):
         state = self.scene(torch.cat((hidden, x[:, :97]), 1)).tanh()
         # Unknown replay axes are distinct from observed neutral inputs.
         known = commands.isfinite()
-        action = self.controls(torch.cat((commands.nan_to_num(), known), -1).flatten(1))
+        cmd = self.controls[1](self.controls[0](torch.cat((commands.nan_to_num(), known), -1).flatten(1)))
+        action = self.controls[2](cmd)
+        if trace is not None:
+            trace.update(scene=state, cmd=cmd, action=action)
         states = []
         for i, token in enumerate(self.time.unbind()):
             signal = action+token if i == 0 else token.expand(len(x), -1)
             state = self.advance(signal, state)
             states.append(state)
-        y = self.read(torch.stack(states, 1))
+        states = torch.stack(states, 1)
+        decoded = self.read[1](self.read[0](states))
+        y = self.read[2](decoded)
+        if trace is not None:
+            trace.update(states=states, decoded=decoded, read=y)
+        correction = self.impact(x, states, action, trace)
         # Predict residuals around constant velocity in team-relative units.
         # Velocity changes, boost changes and contact probabilities are learned.
         t = self.seconds
         motion = torch.cat(((x[:, None, 3:6]+y[..., :3])*t, y[..., 3:7],
-                            (x[:, None, 18:21]+y[..., 7:10])*t, y[..., 10:13]), -1)
+                            (x[:, None, 18:21]+y[..., 7:10]+correction[..., :3])*t,
+                            y[..., 10:13]+correction[..., 3:]), -1)
         return motion, y[..., 13:]
 
 
@@ -132,6 +143,24 @@ class Validation:
                     pairs=int(totals[-2]), correct=totals[-1])
 
 
+def _restore(models, optimizer, saved):
+    """Migrate only the pre-impact layout. Keep both models' Adam moments by name."""
+    weights, state = saved["models"], saved["optimizer"]
+    if "impact" not in saved:
+        expected = models.state_dict()
+        legacy = {k for k in expected if ".impact." not in k}
+        if set(weights) != legacy or len(state["param_groups"]) != 1:
+            raise ValueError("Unrecognized legacy dynamics layout")
+        weights = {**expected, **weights}
+        group, = state["param_groups"]
+        names = [i for i, (k, _) in enumerate(models.named_parameters()) if k in legacy]
+        moved = dict(zip(group["params"], names, strict=True))
+        state = dict(state, param_groups=[dict(group, params=list(range(len(list(models.parameters())))))],
+                     state={moved[i]: value for i, value in state["state"].items()})
+    models.load_state_dict(weights)
+    optimizer.load_state_dict(state)
+
+
 class World:
     """One action-conditioned model and an independently fitted control model."""
 
@@ -148,8 +177,7 @@ class World:
         if saved is not None:
             if saved["version"] != 1 or set(saved["counts"]) != set(COUNTERS):
                 raise ValueError("Incompatible world model checkpoint")
-            self.models.load_state_dict(saved["models"])
-            self.optimizer.load_state_dict(saved["optimizer"])
+            _restore(self.models, self.optimizer, saved)
             self.counts.update(saved["counts"])
         self.replay = Validation(saved["replay"] if saved else ())
         self.alternatives = Validation(saved["alternatives"] if saved else ())
@@ -157,6 +185,7 @@ class World:
             raise ValueError("Missing saved advisory model")
         self.planner = Planner(device, saved and saved.get("planner"))
         self.review = Review(saved and saved.get("review"))
+        self.impact = league_impact.Tests(saved and saved.get("impact"))
         self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
         # Old comparisons used the hand-written ranking. Keep those results
         # separately, so they cannot affect the learned planner's record.
@@ -185,13 +214,13 @@ class World:
                     optimizer=self.optimizer.state_dict(), replay=list(self.replay.rows),
                     alternatives=list(self.alternatives.rows), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.state(),
-                    review=self.review.state())
+                    review=self.review.state(), impact=self.impact.state())
 
     def report(self):
         return dict(version=1, **self.counts, replay=self.replay.result(),
                     alternatives=self.alternatives.result(), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.report(),
-                    review=self.review.state())
+                    review=self.review.state(), impact=self.impact.report())
 
     @staticmethod
     def embedding(student, batch):
@@ -199,21 +228,43 @@ class World:
         # command sequence nor any future state is visible to the driver.
         return student.model(batch.x, batch.past)[1]
 
-    def predict(self, hidden, batch):
-        return (self.models[0](batch.x, hidden, batch.actions),
-                self.models[1](batch.x, hidden, torch.zeros_like(batch.actions)))
+    def predict(self, hidden, batch, events=None):
+        outputs = []
+        for model, commands in zip(self.models, (batch.actions, torch.zeros_like(batch.actions)), strict=True):
+            trace = {} if events is not None else None
+            outputs.append(model(batch.x, hidden, commands, trace=trace))
+            if trace is not None:
+                events.append(trace["contact"])
+        return tuple(outputs)
 
     @torch.no_grad()
-    def validate(self, student, batch, *, grouped=False, cars=None):
+    def validate(self, student, batch, *, grouped=False, cars=None, impact=None):
         if len(batch.x):
             hidden = self.embedding(student, batch)
-            output = self.predict(hidden, batch)
+            events = []
+            output = self.predict(hidden, batch, events)
+            if impact is not None and not grouped:
+                self.impact.observe(batch, impact, output, events)
             (self.alternatives if grouped else self.replay).observe(output, batch, grouped)
             if self.planner.forecast_updates:
                 self.planner.validate(batch, hidden, output[0], cars)
 
+    @torch.no_grad()
+    def validate_matched(self, student, batch, labels, copies):
+        if len(batch.x):
+            hidden = self.embedding(student, batch)
+            events = []
+            output = self.predict(hidden, batch, events)
+            # The reactive driver's later prefix commands were not known at
+            # the decision. Test only the seven precommitted alternatives.
+            impacts = labels["impact"].clone()
+            impacts[::copies, :, 0] = -1
+            self.impact.observe(batch, impacts, output, events, matched=True)
+            self.planner.validate_responses(batch, hidden, labels["cars"], copies=copies)
+
     @torch.enable_grad()
-    def learn(self, student, batch, *, simulation=False, grouped=False, cars=None, forecast_only=False):
+    def learn(self, student, batch, *, simulation=False, grouped=False, cars=None, forecast_only=False,
+              impact=None):
         if not len(batch.x):
             return
         if grouped and (not simulation or len(batch.x) % COPIES):
@@ -225,15 +276,20 @@ class World:
                 return
             hidden = self.embedding(student, batch)
         self.optimizer.zero_grad(set_to_none=True)
-        outputs = self.predict(hidden, batch)
+        events = []
+        outputs = self.predict(hidden, batch, events)
         losses = [objective(out, batch, grouped=grouped) for out in outputs]
+        if impact is not None:
+            losses.extend(league_impact.loss(event, out[0], batch.motion, impact, grouped)
+                          for event, out in zip(events, outputs, strict=True))
         sum(losses).backward()
         # Each network has its own clipping budget. The baseline cannot
         # influence the learning signal or the controller.
         for model in self.models:
             nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
         self.optimizer.step()
-        self.planner.learn(batch, hidden, outputs[0], cars, imitate=not forecast_only)
+        self.planner.learn(batch, hidden, outputs[0], cars, imitate=not forecast_only,
+                           grouped=grouped, paired=forecast_only)
         self.counts["updates"] += 1
         self.counts["simulationSamples" if simulation else "replaySamples"] += count
         if grouped:

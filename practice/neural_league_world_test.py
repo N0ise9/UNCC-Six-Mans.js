@@ -128,6 +128,33 @@ class TrajectoryTests(TestCase):
         with self.assertRaises(ValueError):
             World("cpu", dict(w.state(), version=77))
 
+    def test_pre_impact_checkpoint_moves_both_adam_histories_without_changing_any_forecast(self):
+        w = self.world
+        legacy = [(name, param) for name, param in w.models.named_parameters() if ".impact." not in name]
+        opt = torch.optim.AdamW([p for _, p in legacy], lr=.0005)
+        for i, (_, p) in enumerate(legacy, 1):
+            p.grad = torch.full_like(p, i*.003)
+        opt.step()
+        state = w.state()
+        state.pop("impact")
+        state.update(optimizer=opt.state_dict(), models={k:v for k,v in state["models"].items()
+                                                       if ".impact." not in k})
+        loaded = World("cpu", state)
+        for key, p in legacy:
+            new = loaded.models.get_parameter(key)
+            self.assertTrue(torch.equal(new, p))
+            for name, value in opt.state[p].items():
+                self.assertTrue(torch.equal(value, loaded.optimizer.state[new][name]))
+        h = w.embedding(self.student, self.batch)
+        for original, upgraded in zip(w.predict(h, self.batch), loaded.predict(h, self.batch), strict=True):
+            for a, b in zip(original, upgraded, strict=True):
+                self.assertTrue(torch.equal(a, b))
+        loaded.learn(self.student, self.batch)
+        self.assertEqual(len(loaded.optimizer.state), len(list(loaded.models.parameters())))
+        state["models"].pop("0.time")
+        with self.assertRaises(ValueError):
+            World("cpu", state)
+
     @skipUnless(torch.cuda.is_available(), "Requires GPU simulator")
     def test_actual_held_out_handover_leaves_training_rng_and_weights_untouched(self):
         student, world = LargeStudent("cuda"), World("cuda")

@@ -29,12 +29,19 @@ _SHAPES = {
     "read.0.weight": (128, 192), "read.0.bias": (128,),
     "read.2.weight": (17, 128), "read.2.bias": (17,),
 }
+_IMPACT = {
+    "impact.event.0.weight": (96, 341), "impact.event.0.bias": (96,),
+    "impact.event.2.weight": (8, 96), "impact.event.2.bias": (8,),
+    "impact.path.0.weight": (64, 200), "impact.path.0.bias": (64,),
+    "impact.path.2.weight": (6, 64), "impact.path.2.bias": (6,),
+}
 
 
 def _validate(weights):
-    if set(weights) != set(_SHAPES):
+    shapes = {**_SHAPES, **_IMPACT} if set(weights) & set(_IMPACT) else _SHAPES
+    if set(weights) != set(shapes):
         raise ValueError("Incomplete world projection")
-    for key, shape in _SHAPES.items():
+    for key, shape in shapes.items():
         value = weights[key]
         if value.dtype != np.float32 or value.shape != shape or not np.isfinite(value).all():
             raise ValueError("Invalid world parameter "+key)
@@ -106,7 +113,7 @@ def _load(path):
         raise ValueError("Invalid observer archive")
     with np.load(BytesIO(data), allow_pickle=False) as archive:
         files = archive.zip.infolist()
-        if (len(files) > 120 or len(set(archive.files)) != len(files)
+        if (len(files) > 120+len(_IMPACT) or len(set(archive.files)) != len(files)
                 or any(f.compress_type != ZIP_STORED or not f.filename.endswith(".npy") for f in files)
                 or sum(f.file_size for f in files) > _MAX_BYTES):
             raise ValueError("Invalid observer files")
@@ -143,14 +150,17 @@ def _sigmoid(x):
     return 1./(1.+np.exp(-np.clip(x, -80., 80.)))
 
 
-def _predict(weights, x, hidden, commands):
+def _predict(weights, x, hidden, commands, *, trace=None):
     """Mirror Dynamics.forward for one watched car and its candidate prefixes."""
     def linear(name, inputs):
         return inputs @ weights[name+".weight"].T + weights[name+".bias"]
 
-    def block(name, inputs):
+    def block(name, inputs, key):
         y = linear(name+".0", inputs)
-        return linear(name+".2", y*_sigmoid(y))
+        h = y*_sigmoid(y)
+        if trace is not None:
+            trace[key] = h
+        return linear(name+".2", h)
 
     def gates(suffix, inputs):
         z = inputs @ weights["advance.weight_"+suffix].T + weights["advance.bias_"+suffix]
@@ -158,7 +168,9 @@ def _predict(weights, x, hidden, commands):
 
     state = np.tanh(linear("scene", np.concatenate((hidden, x[:97]))))
     prefix = np.concatenate((np.nan_to_num(commands), np.isfinite(commands)), -1)
-    action = block("controls", prefix.reshape(-1, 96))
+    action = block("controls", prefix.reshape(-1, 96), "cmd")
+    if trace is not None:
+        trace.update(scene=np.broadcast_to(state, (len(action), len(state))), action=action)
     states = []
     for i, token in enumerate(weights["time"]):
         ir, iz, candidate = gates("ih", action+token if i == 0 else token)
@@ -166,7 +178,21 @@ def _predict(weights, x, hidden, commands):
         new = np.tanh(candidate+_sigmoid(ir+hr)*recurrent)
         state = new+_sigmoid(iz+hz)*(state-new)
         states.append(state)
-    y = block("read", np.stack(states, 1))
+    states = np.stack(states, 1)
+    y = block("read", states, "decoded")
+    if "impact.event.0.weight" in weights:
+        features = np.concatenate((np.broadcast_to(x[:21], (len(action), 21)), action), 1)
+        context = np.broadcast_to(features[:, None], (len(action), 3, 149))
+        raw = block("impact.event", np.concatenate((states, context), -1), "event")
+        prob = np.exp(raw[..., :4]-raw[..., :4].max(-1, keepdims=True))
+        prob /= prob.sum(-1, keepdims=True)
+        res = np.concatenate((_sigmoid(raw[..., 4:5]), np.tanh(raw[..., 5:])), -1)
+        h = block("impact.path", np.concatenate((states, prob, res), -1), "redirect")
+        correction = np.tanh(h)*(1.-prob[..., :1])
+        if trace is not None:
+            trace.update(states=states, read=y.copy(), correction=correction,
+                         contact=np.concatenate((raw[..., :4], res), -1))
+        y[..., 7:13] += correction
     y[..., :3] = (x[3:6]+y[..., :3])*weights["seconds"]
     y[..., 7:10] = (x[18:21]+y[..., 7:10])*weights["seconds"]
     if not np.isfinite(y).all():
@@ -208,18 +234,20 @@ class Observer:
         # hidden units are not interchangeable with the world's input space.
         hidden = policy.trace(x, history)[1]
         action = np.array([values(command)], np.float32)
+        trace = {} if extra and "impact.event.0.weight" in world else None
         def predict(c):
-            outputs = _predict(world, x, hidden, c)
+            outputs = _predict(world, x, hidden, c, trace=trace)
             if not extra:
                 return outputs
             n = c.shape[1]
             values = advisor.forecast(extra[0], np.repeat(x[None], n, axis=0),
                                       np.repeat(hidden[None], n, axis=0),
-                                      np.repeat(action, n, axis=0), c[0], outputs[0][0], outputs[1][0])
+                                      np.repeat(action, n, axis=0), c[0], outputs[0][0], outputs[1][0], trace=trace)
             return (*outputs, *(v[None] for v in values))
 
         if extra:
-            predict.commands = advisor.generate(extra[0], x[None], hidden[None])
+            predict.commands = advisor.generate(extra[0], x[None], hidden[None], trace=trace)
             predict.counts = extra[1]
+            predict.trace = trace
         row, = frames(x[None], action, side, updates, predict)
         return row

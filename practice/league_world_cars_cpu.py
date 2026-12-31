@@ -22,7 +22,7 @@ def origins(x):
     return pos*5200., valid
 
 
-def predict(weights, x, hidden, commands):
+def predict(weights, x, hidden, commands, *, trace=None):
     """Predict other-car displacements, expected misses, and constant velocity."""
     def linear(name, a):
         return a @ np.asarray(weights[name+".weight"]).T + np.asarray(weights[name+".bias"])
@@ -39,7 +39,10 @@ def predict(weights, x, hidden, commands):
     shared = np.broadcast_to(context[:, None], (*car.shape[:2], context.shape[1]))
     tokens = np.concatenate((car, roles, pos, shared), -1)
     h = silu(linear("player", tokens))
-    outputs = linear("read", silu(linear("mix", h))).reshape(len(x), 5, 3, 4)
+    mixed = silu(linear("mix", h))
+    if trace is not None:
+        trace.update({"cars.scene": context, "cars.player": h, "cars.mix": mixed})
+    outputs = linear("read", mixed).reshape(len(x), 5, 3, 4)
     # Midpoints receive one 30 Hz slot's worth of stale external poses.
     elapsed = SECONDS[None]+x[:, 193:194]/30.
     base = car[..., None, 26:29]*(2300.*elapsed[:, None, :, None])

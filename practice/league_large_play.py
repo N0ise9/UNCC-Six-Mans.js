@@ -255,9 +255,25 @@ class LeaguePractice:
                 self._audit(student, world, probe, seed)
 
     def _audit(self, student, world, probe, seed):
-        kinds, choice, totals = league_shadow_check.evaluate_all(
-            self.handovers, student, probe, seed, partial(league_shadow.rank, world))
-        world.record_shadow(world.review.assess(kinds, choice, totals))
+        def observe(rows, keep, mode, actors):
+            info = SimpleNamespace(mode=mode, actors=actors)
+            data, labels = self._matched(rows, keep, info, league_shadow.PLAYS)
+            world.validate_matched(student, data, labels, league_shadow.PLAYS)
+
+        kinds, choice, totals, goals = league_shadow_check.evaluate_all(
+            self.handovers, student, probe, seed, partial(league_shadow.rank, world),
+            with_goals=True, observe=observe)
+        world.record_shadow(world.review.assess(kinds, choice, totals, goals=goals))
+
+    @staticmethod
+    def _matched(rows, keep, info, copies):
+        # Preserve complete groups. Every seat starts in the same state and
+        # drives reactively after the focal car's 200 ms intervention.
+        labels = {}
+        observed = league_world_data.sim(rows, info.mode, info, capture=labels, copies=copies)
+        use = keep.repeat_interleave(copies).nonzero().flatten()
+        data = league_world_data.Samples(*(t.index_select(0, use) for t in observed))
+        return data, {k: t.index_select(0, use) for k, t in labels.items()}
 
     @torch.no_grad()
     def check_scenarios(self, student, world, index):
@@ -271,6 +287,10 @@ class LeaguePractice:
     @torch.no_grad()
     def train_scenarios(self, student, world, mode, seed):
         probe = league_planning_starts.build(mode, seed, student.bias.device, held_out=False)
+        self._train_pairs(student, world, probe, seed)
+
+    @torch.no_grad()
+    def _train_pairs(self, student, world, probe, seed):
         capture = {}
         pairs = league_shadow_check.train_pairs(self.handovers, student, probe, seed,
                                                 world.planner.propose, capture=capture)
@@ -279,15 +299,12 @@ class LeaguePractice:
         info = probe.prepared[1]
         # This rollout starts *after* the common setup. Preserve complete
         # four-way groups so a failed launch never contributes a partial label.
-        labels = {}
-        observed = league_world_data.sim(capture["rows"], mode, info, capture=labels)
         keep = capture["keep"]
-        use = keep.repeat_interleave(branches.COPIES).nonzero().flatten()
-        data = league_world_data.Samples(*(t.index_select(0, use) for t in observed))
+        data, labels = self._matched(capture["rows"], keep, info, branches.COPIES)
         world.planner.fit_pairs(world.models[0], pairs)
-        world.learn(student, data, simulation=True, grouped=True, forecast_only=True,
-                    cars=labels["cars"].index_select(0, use))
-        world.review.train(k for k, ok in zip(info.kinds, keep.tolist(), strict=True) if ok)
+        world.learn(student, data, simulation=True, grouped=True, forecast_only=True, **labels)
+        kinds = info.kinds if getattr(probe, "warmup", None) is not None else info.review_kinds
+        world.review.train(k for k, ok in zip(kinds, keep.tolist(), strict=True) if ok)
 
     def run(self, student, frames, seed, scene, regulation, pending, viewer=None, *, planning=None,
             handover=None, world=None):
@@ -298,7 +315,8 @@ class LeaguePractice:
             planning["replay"] += 1
             if kind:
                 prepared = handover.prepared if handover is not None else branches.prepare(
-                    frames, seed, student.bias.device, targeted=kind == "targeted", focus=planning["focus"])
+                    frames, seed, student.bias.device, targeted=kind == "targeted", focus=planning["focus"],
+                    defense=True)
                 if prepared is None:
                     planning["unavailable"] += 1
                 else:
@@ -338,15 +356,11 @@ class LeaguePractice:
         if world is not None:
             labels = {}
             data = league_world_data.sim(rows, mode, info, capture=labels)
-            world.learn(student, data, simulation=True, grouped=info is not None, cars=labels["cars"])
+            world.learn(student, data, simulation=True, grouped=info is not None, **labels)
             # Only training handovers enter this path. The separate validation
             # probe is never used for training, replay buffers or model updates.
             if info is not None and handover is not None:
-                pairs = league_shadow_check.train_pairs(self.handovers, student, handover, seed,
-                                                        world.planner.propose)
-                if pairs is not None:
-                    world.planner.fit_pairs(world.models[0], pairs)
-                    world.review.train(("ground",)*len(pairs[0]))
+                self._train_pairs(student, world, handover, seed)
             elif planning is not None and initial is None:
                 # A small independent batch per regulation window. Use the
                 # existing mode rotation without replacing any full-game play.
@@ -359,7 +373,8 @@ class Handover:
     """Keep only selected pre-action windows as replay chunks pass through."""
     def __init__(self, frames, seed, device, kind, focus, *, held_out=None):
         self.held_out = held_out
-        self.prepared = branches.prepare(frames, seed, device, targeted=kind == "targeted", focus=focus)
+        self.prepared = branches.prepare(frames, seed, device, targeted=kind == "targeted", focus=focus,
+                                         defense=True)
         self.context = {}
 
     def collect(self, history, x, start):

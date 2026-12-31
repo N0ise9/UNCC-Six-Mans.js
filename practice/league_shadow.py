@@ -158,25 +158,88 @@ def frames(x, actions, side, updates, predict):
                     carError=errors[i, j, :, 1].tolist(), others=[
                         dict(ally=k < 2, start=initial[i][k], path=path[i, j, k].tolist(),
                              error=other[i][j][k]) for k in slots])
+    trace = getattr(predict, "trace", None)
+    if trace is not None:
+        _activity(rows, trace, choice, sign)
     return rows
 
 
-def predictor(world, x, hidden):
+# Inference-only telemetry for the selected proposal. The full eight paths
+# remain available without sending eight copies of every layer to the UI.
+ACTIVITY = ("scene", "cmd", "action", "states", "decoded", "read", "event", "contact",
+            "redirect", "correction", "generate", "cars.scene", "cars.player", "cars.mix",
+            "errors", "quality")
+
+
+def _activity(rows, trace, choice, sign):
+    from league_brain_activity import _pack
+    ids = np.arange(len(rows))*PLAYS+choice
+    if isinstance(trace["scene"], np.ndarray):
+        values = np.concatenate([(trace[k] if k == "generate" else trace[k][ids]).reshape(len(rows), -1)
+                                 for k in ACTIVITY], 1)
+        hits = trace["contact"]
+    else:
+        import torch
+        ids = torch.as_tensor(ids, device=trace["scene"].device)
+        values = torch.cat([(trace[k] if k == "generate" else trace[k].index_select(0, ids)).flatten(1)
+                            for k in ACTIVITY], 1).detach().cpu().numpy()
+        hits = trace["contact"].detach().cpu().numpy()
+    if values.shape != (len(rows), 3453) or not np.isfinite(values).all() or not np.isfinite(hits).all():
+        raise ValueError("Invalid world activity")
+    # The one-second contact forecast includes the opening 200 ms. Unlike
+    # later-touch odds it describes the first impulse from this exact frame.
+    hit = hits[:, 1].reshape(len(rows), PLAYS, 8)
+    p = np.exp(hit[..., :4]-hit[..., :4].max(-1, keepdims=True))
+    p /= p.sum(-1, keepdims=True)
+    velocity = np.rint(hit[..., 5:]*6000.*sign).astype(int).tolist()
+    for i, (row, net) in enumerate(zip(rows, _pack(values, 0), strict=True)):
+        row["network"] = net
+        for j, play in enumerate(row["options"]):
+            play["impact"] = dict(touch=p[i, j].astype(float).round(5).tolist(),
+                                  ms=round(float(hit[i, j, 4])*1000), velocity=velocity[i][j])
+
+
+def predictor(world, x, hidden, *, capture=False):
     """Batch all eight choices on the trainer device. LAN uses its NumPy mirror."""
     import torch
+
+    trace = {} if capture and world.planner.forecast_updates else None
+
+    def observe(key):
+        def record(module, inputs, value):
+            trace[key] = torch.nn.functional.silu(value) if key.startswith("cars.") else value
+        return record
 
     @torch.no_grad()
     def predict(seq):
         commands = torch.as_tensor(seq, device=x.device).flatten(0, 1)
         sx, sh = x.repeat_interleave(PLAYS, 0), hidden.repeat_interleave(PLAYS, 0)
-        outputs = world.models[0](sx, sh, commands)
+        outputs = world.models[0](sx, sh, commands, trace=trace)
         if hasattr(predict, "commands"):
             driver = commands[::PLAYS, 0].repeat_interleave(PLAYS, 0)
-            outputs += world.planner.model.forecast(sx, sh, driver, commands, outputs)
+            model = world.planner.model
+            handles = []
+            try:
+                if trace is not None:
+                    for key in ("errors", "quality", "cars.scene", "cars.player", "cars.mix"):
+                        layer = model.get_submodule(key)
+                        handles.append((layer[1] if key in ("errors", "quality") else layer)
+                                       .register_forward_hook(observe(key)))
+                outputs += model.forecast(sx, sh, driver, commands, outputs)
+            finally:
+                for handle in handles:
+                    handle.remove()
         return tuple(y.unflatten(0, (len(x), PLAYS)).cpu().numpy() for y in outputs)
     if world.planner.forecast_updates:
         with torch.no_grad():
-            predict.commands = world.planner.model.commands(x, hidden).cpu().numpy()
+            model = world.planner.model
+            handle = model.generate[1].register_forward_hook(observe("generate")) if trace is not None else None
+            try:
+                predict.commands = model.commands(x, hidden).cpu().numpy()
+            finally:
+                if handle is not None:
+                    handle.remove()
+            predict.trace = trace
             predict.counts = world.planner.counts()
     return predict
 

@@ -2452,12 +2452,17 @@ async function verify(firstVisit, skills) {
         touches:79,touch:.3264,touchBase:.4}));
       const replay={batches:4,pairs:0,correct:0,horizons};
       Object.assign(architecture.world,{updates:125,replaySamples:32768,simulationSamples:2048,trainingGroups:20,
+        impact:{matched:horizons.map(h=>({...h,hits:3,timing:80,timingBase:100,velocity:90,velocityBase:130,
+          path:900,pathBase:950}))},
         planner:{version:1,updates:60,groups:500,ready:true,forecastUpdates:170,
+          responses:horizons.map(h=>({ms:h.ms,pairs:100,correct:66,error:52,base:62})),
           calibration:horizons.map(h=>({ms:h.ms,samples:120,ball:159,ballError:210,car:135,carError:111,
             others:298,other:102,otherError:114,otherBase:155}))},
         shadow:{version:1,origins:30,changed:20,won:12,lost:3,tied:5},
         previousShadow:{version:1,origins:80,changed:42,won:12,lost:22,tied:8},
         review:{version:1,
+          replayDefense:{training:6,origins:1,changed:1,won:1,lost:0,tied:0,rejected:6,better:0,equal:1,worse:5,missed:0,regret:0},
+          impact:{replayDefense:{origins:1,changed:1,gain:6.25,loss:0,prevented:1,conceded:0,avoidable:0,created:0,lost:0}},
           ground:{training:150,origins:9,changed:6,won:4,lost:1,tied:1,rejected:57,better:5,equal:32,worse:20,missed:2,regret:.36},
           aerial:{training:70,origins:3,changed:0,won:0,lost:0,tied:0,rejected:21,better:3,equal:16,worse:2,missed:1,regret:.6},
           defense:{training:68,origins:0,changed:0,won:0,lost:0,tied:0,rejected:0,better:0,equal:0,worse:0,missed:0,regret:0}},
@@ -2485,6 +2490,11 @@ async function verify(firstVisit, skills) {
       check(visible("leagueReview")&&!byId("leagueReview").open&&
         byId("leagueReviewSummary").textContent.includes("3 of 6 driver picks"),"Wrong scope for missed alternatives");
       byId("leagueReview").querySelector("summary").click();
+      byId("leagueImpactResults").querySelector("summary").click();
+      check(cells("leagueGoalTable",0)==="Replay defense|1|1|6.25|0|6.25|1|0|0|0|0"&&
+        cells("leagueImpactTable",0).includes("80 / 100|90 / 130|900 / 950")&&
+        cells("leagueResponses",1)==="1 s|100|66%|52|62","Incorrect paired scoring or response tests");
+      byId("leagueImpactResults").querySelector("summary").click();
       check(visible("leagueReviewTable")&&cells("leagueReviewTable",0)==="Ground|150|9|6|4 · 1 · 1|2 / 3|57|5 · 32 · 20|0.04"&&
         cells("leagueReviewTable",1)==="Aerial|70|3|0|—|1 / 3|21|3 · 16 · 2|0.2"&&
         cells("leagueReviewTable",2)==="Defense|68|0|0|—|—|0|—|—","Mixed training, picks and rejected moves");
@@ -3061,11 +3071,29 @@ async function verify(firstVisit, skills) {
     context[16]=64;
     context[784]=64;
     const v2 = training.frames[0];
-    training.frames=[{...v2,memory:btoa(String.fromCharCode(...context))}];
+    const proposal={choice:1,updates:999,learned:{ready:true,updates:58,groups:771},
+      network:btoa(String.fromCharCode(...new Uint8Array(3453).fill(64))),
+      options:Array.from({length:8},(_,i)=>{
+        const path=[[0,0,0],[i*200,0,0],[0,0,0]];
+        return {kind:i?"learned":"driver",action:v2.action,score:i,ball:path,car:path,touch:[1,0,0,0],
+          impact:{touch:[.1,.7,0,.2],ms:371,velocity:[0,1000,0]},
+          forecast:{gain:0,sigma:.1,others:[{ally:false,start:[0,0,0],path,error:[20,30,40]}],
+            ballError:[20,30,40],carError:[5,6,7]}};
+      })};
+    training.frames=[{...v2,memory:btoa(String.fromCharCode(...context)),shadow:proposal}];
     training.leagueUpdate++;
     training.updated=Date.now()+1;
     byId("refresh").click();
     await until(()=>visible("brainContext"),"Missing play memory");
+    check(visible("brainWorldUnit")&&byId("brainWorldFlow").querySelectorAll("canvas").length===16&&
+      byId("brainContactChance").textContent.includes("90%")&&byId("brainContactExit").textContent.includes("371 ms")&&
+      byId("brainResponse").textContent.includes("200 uu"),"Missing live first hit, response or advisory activity");
+    const worldCell=byId("brainWorldFlow").querySelector("canvas"),area=worldCell.getBoundingClientRect();
+    worldCell.onpointermove({clientX:area.left+1,clientY:area.top+1});
+    check(byId("brainWorldRead").textContent.includes("+1.016"),"World activation offset mismatch");
+    byId("brainChoices").children[2].click();
+    check(byId("brainResponse").textContent.includes("400 uu")&&byId("brainWorldPick").textContent.includes("2 of 8"),
+      "Preview changed the original model pick or lost rival response");
     check(byId("brainParameterCount").textContent==="4,854,374" &&
       byId("brainContextAttention").textContent.includes("25 s · 100%") &&
       byId("brainContextFlow").querySelectorAll("canvas").length===4 &&
@@ -3079,7 +3107,8 @@ async function verify(firstVisit, skills) {
     }
     layout();
     byId("brainConnections").click();
-    check(graph.textContent.includes("Memory 25 s") && graph.textContent.includes("Memory Match") &&
+    check(graph.textContent.includes("World model")&&graph.textContent.includes("Redirect")&&
+      graph.textContent.includes("Memory 25 s") && graph.textContent.includes("Memory Match") &&
       graph.textContent.includes("Attention") && byId("brainLinkScope").textContent.includes("4,854,374"),
       "Missing play memory in the connected network");
     byId("brainMaps").click();
@@ -3088,7 +3117,7 @@ async function verify(firstVisit, skills) {
     training.updated=Date.now()+1;
     byId("refresh").click();
     await until(()=>!visible("brainContext"),"Prior driver inherited play memory");
-    check(!visible("brainContextChannels")&&!visible("brainContextAttention")&&
+    check(!visible("brainWorldUnit")&&!visible("brainShadow")&&!visible("brainContextChannels")&&!visible("brainContextAttention")&&
       byId("brainParameterCount").textContent==="4,784,038","Legacy driver retained v3 memory");
     byId("brainFirst").click();
     training.frames=[frame];

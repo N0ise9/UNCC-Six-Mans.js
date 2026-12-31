@@ -22,7 +22,7 @@ from match_freedom import _parameters
 EXPLORE_TICKS = HZ  # One second of alternative decisions, then matched draws.
 
 
-def starts(frames, count, seed, device, *, return_indices=False):
+def legal_resets(frames):
     """The GPU public pose import creates fresh wheels. Require every car on the floor."""
     raw = frames[:, 16:].reshape(len(frames), -1, 21)
     q = raw[:, :, 6:10]
@@ -39,8 +39,12 @@ def starts(frames, count, seed, device, *, return_indices=False):
         valid &= (((p[:, i:i+1]-p[:, :i])**2).sum(-1) > 180**2).all(-1)
     valid &= (np.abs(frames[:, 8]) < 5000) & (frames[:, 9] > 85)
     valid &= (np.abs(frames[:, 8]+.2*frames[:, 11]) < 5200) | (np.abs(frames[:, 7]) > 930)
+    return np.flatnonzero(valid)
+
+
+def spaced_resets(frames, legal, count, seed):
     spaced = []
-    for i in np.flatnonzero(valid):
+    for i in legal:
         if not spaced or frames[i, 0]-frames[spaced[-1], 0] >= .25:
             spaced.append(i)
     eligible = np.asarray(spaced)
@@ -48,13 +52,23 @@ def starts(frames, count, seed, device, *, return_indices=False):
         return None
     # Never repeat starts to pad the batch. Include different parts of the game.
     rng = np.random.default_rng(seed)
-    pick = rng.choice(eligible, min(count, len(eligible)), replace=False)
+    return rng.choice(eligible, min(count, len(eligible)), replace=False)
+
+
+def reset_states(frames, pick, device):
     rows = torch.as_tensor(frames[pick], device=device)
     cars = rows[:, 16:].view(len(pick), -1, 21)
     from league_replay_air import _axes
     right_neg, up, front_neg = _axes(F.normalize(cars[..., 6:10], dim=-1)).unbind(-2)
     state = torch.cat((cars[..., :6], cars[..., 10:13], -front_neg, -right_neg, up, cars[..., 13:14]), -1)
-    initial = torch.cat((rows[:, 7:16], state.flatten(1)), 1).contiguous(), rows[:, 3:6]
+    return torch.cat((rows[:, 7:16], state.flatten(1)), 1).contiguous(), rows[:, 3:6]
+
+
+def starts(frames, count, seed, device, *, return_indices=False):
+    pick = spaced_resets(frames, legal_resets(frames), count, seed)
+    if pick is None:
+        return None
+    initial = reset_states(frames, pick, device)
     return (*initial, pick) if return_indices else initial
 
 
@@ -261,6 +275,9 @@ class _Rollout:
         final = self.final = torch.where(self.refined[..., None], self.extra, self.controls)
         f.half_step(final, True)
         goal = f.scores.any(-1)
+        # Handovers start at 0–0 and reset the scoreboard on each goal.
+        # Preserve the scoring side before reset for independent paired tests.
+        self.scoring_side = f.scores[:, 0]-f.scores[:, 1]
         late = f.events[..., 4].bool() & ~self.dodged
         used = torch.cat((torch.where(late[..., None], final[..., :5], self.controls[..., :5]),
                           torch.maximum(self.controls[..., 5:], final[..., 5:])), -1)
@@ -411,20 +428,20 @@ class Practice:
 
     @torch.no_grad()
     def play(self, students, size, initial, seed, ticks, trace=None, *, prior=None, sources=None, previous=None,
-             review=None):
+             review=None, scores=None):
         caller = torch.cuda.current_stream()
         if self.stream is None:
             self.stream = torch.cuda.Stream(device=caller.device)
         self.stream.wait_stream(caller)
         with torch.cuda.stream(self.stream):
             try:
-                return self._play(students, size, initial, seed, ticks, trace, prior, sources, previous, review)
+                return self._play(students, size, initial, seed, ticks, trace, prior, sources, previous, review, scores)
             finally:
                 # All model updates and the reader run on the caller's stream.
                 self.stream.synchronize()
 
     def _play(self, students, size, initial, seed, ticks, trace, prior=None, sources=None, previous=None,
-              review=None):
+              review=None, scores=None):
         state, clock = initial
         seats = len(state)*size*2
         groups = {name: slice(i*seats, (i+1)*seats) for i, name in enumerate(students)}
@@ -474,6 +491,8 @@ class Practice:
                 if sampler is not None:
                     sampler.sources.copy_(draw_map)
             row = batch.advance(act, history, n, t, trace)
+            if scores is not None:
+                scores.append(batch.scoring_side[:n].clone())
             rollout.append(row)
             history = league_memory.advance(
                 history, row.x, row.terminal | ~row.active, active=row.active,

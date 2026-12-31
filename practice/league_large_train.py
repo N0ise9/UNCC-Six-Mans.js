@@ -221,9 +221,9 @@ class LargeTraining(Search):
         labels = {}
         data = league_world_data.replay(batch, frames, count, capture=labels)
         if not validation:
-            self.world.learn(student, data, cars=labels["cars"])
+            self.world.learn(student, data, **labels)
             return
-        self.world.validate(student, data, cars=labels["cars"])
+        self.world.validate(student, data, **labels)
         if not count and self.s["validation"] % 4 == 0:
             self.world_probe = Handover(frames, 901023+self.s["validation"], student.bias.device,
                                         "alternatives", None, held_out=True)

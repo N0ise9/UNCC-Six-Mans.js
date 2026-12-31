@@ -32,7 +32,7 @@ def _origins(ticks, seats, limit, device):
     return i*ticks//n, i % seats
 
 
-def _touch(hits, possible, field, seat, start, end, valid):
+def _touch(hits, possible, field, seat, start, end, valid, *, impact=None):
     """An ambiguous first hit masks the result even if a later touch is clear."""
     n, _, count = hits.shape
     tick = torch.arange(n, device=hits.device)
@@ -44,7 +44,17 @@ def _touch(hits, possible, field, seat, start, end, valid):
     kind = torch.where(who == seat, 1, torch.where(who//(count//2) == seat//(count//2), 2, 3))
     kind = kind.masked_fill(struck.sum(-1) != 1, -1)
     seen = (first[:, None] <= end) & (start[:, None] < n)
-    return torch.where(seen, kind[:, None], 0).masked_fill(~valid, -1)
+    label = torch.where(seen, kind[:, None], 0).masked_fill(~valid, -1)
+    if impact is not None:
+        # Include contacts during the intervention itself. Velocity comes
+        # from the first post-contact state, never the eventual endpoint.
+        out, clock, velocity = impact
+        hit = first.clamp_max(n-1)
+        dt = (clock[hit]-clock[start-1])[:, None]/velocity.new_tensor(HORIZONS)
+        outgoing = velocity[hit, field]*_directions(seat, count, velocity)/6000.
+        event = torch.cat((dt[..., None], outgoing[:, None].expand(-1, len(HORIZONS), -1)), -1)
+        out["impact"] = torch.cat((label[..., None], event.masked_fill((label <= 0)[..., None], torch.nan)), -1)
+    return label
 
 
 def _commands(values):
@@ -96,6 +106,7 @@ def replay(batch, frames, start, *, limit=512, capture=None):
     if not n:
         if capture is not None:
             capture["cars"] = x.new_empty(0, 5, len(HORIZONS), 3)
+            capture["impact"] = x.new_empty(0, len(HORIZONS), 5)
         return Samples(x[:0], batch.history[:0], x.new_empty(0, 6, 8), x.new_empty(0, 3, 13),
                        x.new_empty(0, 3, dtype=torch.long))
     rows = torch.as_tensor(frames[offset:offset+n], dtype=x.dtype, device=x.device)
@@ -144,6 +155,9 @@ def replay(batch, frames, start, *, limit=512, capture=None):
     first = torch.searchsorted(clock, now+2000, right=True)
     last = after[selected, 6:]-(later[selected, 6:] > 0).long()
     touch = _touch(hits[:, None], possible[:, None], torch.zeros_like(seat), seat, first, last, valid)
+    if capture is not None:
+        _touch(hits[:, None], possible[:, None], torch.zeros_like(seat), seat, tick+1,
+               torch.minimum(last, end), valid, impact=(capture, clock.float()/10000., rows[:, None, 10:13]))
     return Samples(x[idx], batch.history[idx], actions, motion, touch)
 
 
@@ -164,8 +178,8 @@ def _gather(rows, n):
 
 
 @torch.no_grad()
-def sim(rows, mode, info=None, *, limit=1024, capture=None):
-    """Use executed simulation commands. Preserve whole four-way groups in order."""
+def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES):
+    """Use executed simulation commands. Preserve whole matched groups in order."""
     if not rows or mode not in (1, 2, 3) or limit < 1:
         raise ValueError("Expected a rollout, team size and positive sample limit")
     first = rows[0]
@@ -174,10 +188,10 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None):
     if seats % count:
         raise ValueError("Incomplete simulation roster")
     if info is not None:
-        if (info.mode != mode or len(info.actors)*COPIES*count != seats
+        if (info.mode != mode or len(info.actors)*copies*count != seats
                 or any(not 0 <= car < count for car in info.actors)):
             raise ValueError("Branch origins do not match the simulation")
-        actors = torch.as_tensor(info.actors, device=device).repeat_interleave(COPIES)
+        actors = torch.as_tensor(info.actors, device=device).repeat_interleave(copies)
         slot = torch.arange(len(actors), device=device)*count+actors
         tick = torch.zeros_like(slot)
         x, past = first.x[slot], first.past[slot]
@@ -187,6 +201,7 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None):
         if n <= _STEPS[0]:
             if capture is not None:
                 capture["cars"] = first.x.new_empty(0, 5, len(HORIZONS), 3)
+                capture["impact"] = first.x.new_empty(0, len(HORIZONS), 5)
             return Samples(first.x[:0], first.past[:0], first.a.new_empty(0, 6, 8),
                            first.a.new_empty(0, 3, 13), first.a.new_empty(0, 3, dtype=torch.long))
         stop = n-max(h for h in _STEPS if h < n)
@@ -226,6 +241,10 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None):
     hits = state[..., 14].view(n, -1, count).bool()
     touch = _touch(hits, hits.any(-1), field, slot % count, tick+_PREFIX+1, end, valid)
     if capture is not None:
+        clock = torch.arange(n, device=device, dtype=x.dtype)/HZ
+        # The first native seat in every arena sees world-oriented velocity.
+        _touch(hits, hits.any(-1), field, slot % count, tick+1, end, valid,
+               impact=(capture, clock, state[:, ::count, 18:21]*6000.))
         scale = x.new_tensor((4100., 5200., 2050.))
         native = torch.arange(count, device=device)
         seats_in_field = field[:, None]*count+native
@@ -237,5 +256,6 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None):
         use = valid.any(1).nonzero().flatten()
         if capture is not None:
             capture["cars"] = capture["cars"][use]
+            capture["impact"] = capture["impact"][use]
         return Samples(*(v[use] for v in (x, past, actions, motion, touch)))
     return Samples(x, past, actions, motion, touch)

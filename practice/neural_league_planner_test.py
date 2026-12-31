@@ -1,6 +1,7 @@
 """Learned alternatives are audited on disjoint starts and never drive the game."""
 from copy import deepcopy
 from pathlib import Path
+from base64 import b64decode
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
@@ -124,7 +125,7 @@ class LearnedPlanner(TestCase):
         updates, _, _, weights, counts = lan._load(path)
         self.assertEqual(counts, self.p.counts())
         x, h, a = self.x[:1], self.h[:1], self.a[:1]
-        predictor = shadow.predictor(self.world, x, h)
+        predictor = shadow.predictor(self.world, x, h, capture=True)
         generated = cpu.generate(weights, x.numpy(), h.numpy())
         np.testing.assert_allclose(generated, predictor.commands, atol=2e-6)
         _, seq = shadow.alternatives(x.numpy(), a.numpy(), generated)
@@ -138,7 +139,16 @@ class LearnedPlanner(TestCase):
         result = lan.Observer(home/"match").frame(x[0].numpy(), self.data.past[0].numpy(), command, 1)
         expected, = shadow.frames(x.numpy(), a.numpy(), 1, updates, predictor)
         self.assertEqual(result["choice"], expected["choice"])
+        for trace in (expected, result):
+            raw = b64decode(trace["network"], validate=True)
+            self.assertEqual(len(raw), 3453)
+            self.assertNotIn(128, raw)
+        np.testing.assert_allclose(np.frombuffer(b64decode(expected["network"]), np.int8),
+                                   np.frombuffer(b64decode(result["network"]), np.int8), atol=1)
         for left, right in zip(result["options"], expected["options"], strict=True):
+            np.testing.assert_allclose(left["impact"]["touch"], right["impact"]["touch"], atol=2e-5)
+            np.testing.assert_allclose(left["impact"]["velocity"], right["impact"]["velocity"], atol=1)
+            self.assertEqual(left["impact"]["ms"], right["impact"]["ms"])
             self.assertEqual(left["forecast"]["others"], right["forecast"]["others"])
             self.assertAlmostEqual(left["forecast"]["gain"], right["forecast"]["gain"], places=4)
         with np.load(path, allow_pickle=False) as archive:

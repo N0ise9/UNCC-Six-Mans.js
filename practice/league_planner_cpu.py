@@ -34,25 +34,27 @@ def counts(updates, groups):
                 minUpdates=MIN_UPDATES, minGroups=MIN_GROUPS)
 
 
-def _block(weights, key, inputs):
+def _block(weights, key, inputs, trace):
     y = inputs @ weights[key+".0.weight"].T + weights[key+".0.bias"]
     h = y/(1.+np.exp(-np.clip(y, -80., 80.)))
+    if trace is not None:
+        trace[key] = h
     return h @ weights[key+".2.weight"].T + weights[key+".2.bias"]
 
 
-def generate(weights, x, hidden):
+def generate(weights, x, hidden, *, trace=None):
     inputs = np.concatenate((x[:, :32], hidden), 1)
-    out = _block(weights, "generate", inputs).reshape(-1, MODES, 6, 8)
+    out = _block(weights, "generate", inputs, trace).reshape(-1, MODES, 6, 8)
     out[..., :5] = np.tanh(out[..., :5])
     out[..., 5:] = out[..., 5:] >= 0.
     return out
 
 
-def forecast(weights, x, hidden, driver, seq, motion, logits):
+def forecast(weights, x, hidden, driver, seq, motion, logits, *, trace=None):
     """Mirror the learned estimates for all options in a watched LAN frame."""
     from league_world_cars_cpu import predict
     car_weights = {k[5:]: v for k, v in weights.items() if k.startswith("cars.")}
-    delta, other_error, _ = predict(car_weights, x, hidden, seq)
+    delta, other_error, _ = predict(car_weights, x, hidden, seq, trace=trace)
     valid = (x[:, ENTITIES[1:, PRESENT]] > .5) & (x[:, ENTITIES[1:, DEMO]] < .5)
     others = np.concatenate((delta.reshape(len(x), 5, 9)/2300., other_error/2300.,
                              valid[..., None]), -1)*valid[..., None]
@@ -60,12 +62,12 @@ def forecast(weights, x, hidden, driver, seq, motion, logits):
     prob /= prob.sum(-1, keepdims=True)
     effect = np.concatenate((np.nan_to_num(seq).reshape(len(x), 48),
                              motion.reshape(len(x), 39), prob.reshape(len(x), 12)), 1)
-    raw = _block(weights, "errors", np.concatenate((x[:, :32], hidden, effect), 1))
+    raw = _block(weights, "errors", np.concatenate((x[:, :32], hidden, effect), 1), trace)
     scale = np.logaddexp(raw, np.float32(0.)).reshape(-1, 3, 2)
     errors = scale*np.asarray(ERROR_SCALE, np.float32)
     inputs = np.concatenate((x[:, :32], driver, effect, scale.reshape(len(x), 6),
                              others.reshape(len(x), 65)), 1)
-    value = _block(weights, "quality", inputs)
+    value = _block(weights, "quality", inputs, trace)
     gain = GAIN_SCALE*value[:, 0]
     sigma = GAIN_SCALE*np.exp(.5*np.clip(value[:, 1], -10., 10.))
     return gain, sigma, errors, delta, other_error

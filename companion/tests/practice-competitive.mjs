@@ -371,6 +371,68 @@ test("world forecasts expose only paired held-out comparisons and aggregate lear
   }
 });
 
+test("planner impact keeps real replay threats, generated shots and paired goal counts distinct", () => {
+  const blank = { training:0, origins:0, changed:0, won:0, lost:0, tied:0,
+    rejected:0, better:0, equal:0, worse:0, missed:0, regret:0 };
+  const replayDefense = { ...blank, training:19, origins:7, changed:4, won:3, lost:1,
+    rejected:45, better:11, equal:29, worse:5, missed:1, regret:17.3 };
+  const zero = { origins:0, changed:0, gain:0, loss:0, goalsFor:0, goalsAgainst:0, driverFor:0, driverAgainst:0,
+    created:0, lost:0, prevented:0, conceded:0, avoidable:0 };
+  const scores = { origins:5, changed:3, gain:5.7, loss:7, goalsFor:1, goalsAgainst:2, driverFor:0, driverAgainst:3,
+    created:1, lost:0, prevented:2, conceded:1, avoidable:2 };
+  const impact = { ground:zero, aerial:zero, defense:zero, replayDefense:scores };
+  const review = { version:1, ground:blank, aerial:blank, defense:blank, replayDefense, impact };
+  const responses = [400,1000,2000].map(ms => ({ ms, pairs:18, correct:12.5, error:111, base:120 }));
+  const contact = [400,1000,2000].map(ms => ({ ms, samples:56, hits:4, touch:.2, touchBase:.3,
+    timing:73, timingBase:74, velocity:0, velocityBase:270, path:327, pathBase:337 }));
+  const withPrivate = rows => rows.map(h => ({ ...h, replay:"private" })).reverse();
+  const world = { version:1, updates:50, replaySamples:180, simulationSamples:520, trainingGroups:6, transfers:3,
+    planner:{version:1, updates:10, groups:67, ready:false, forecastUpdates:8, responses:withPrivate(responses)},
+    impact:{ replay:withPrivate(contact), matched:[], path:"private" },
+    review:{ ...review, replayDefense:{ ...replayDefense, file:"private" },
+      impact:{ ...impact, replayDefense:{ ...scores, controls:"private" }, another:"private" } } };
+  const architecture = { version:1, large:true, stage:"practice", cycle:1, rung:1, rungs:1, trained:20, offset:360,
+    validation:4, index:24, total:500, skipped:0, waves:5, target:512, champion:18, games:0, planned:0,
+    designs:[{ name:"large", active:true, params:100, updates:22, examples:5401, simSteps:320 }], world };
+  const read = () => competitiveSnapshot({ ...leagueReport(), architecture }).metrics.architecture.world;
+  assert.deepEqual(read().review, review);
+  assert.deepEqual(read().impact, { replay:contact, matched:[] });
+  assert.deepEqual(read().planner.responses, responses);
+  assert.ok(!JSON.stringify(read()).includes("private"));
+  for (const change of [{ gain:-.1 }, { loss:Infinity }, { origins:7 }, { changed:5 }, { changed:0 },
+    { goalsFor:2 }, { goalsAgainst:1 }, { driverFor:1 }, { driverAgainst:4 }, { prevented:1.5 },
+    { created:2,lost:1 }, { avoidable:0 }, { avoidable:3 }]) {
+    world.review.impact.replayDefense = { ...scores, ...change };
+    assert.equal(read().review.impact, undefined);
+    assert.deepEqual(read().review.replayDefense, replayDefense);
+  }
+  world.review.replayDefense = { ...replayDefense, changed:8 };
+  assert.equal(read().review, undefined);
+  world.impact.matched = withPrivate(contact);
+  Object.assign(world.impact.matched[0], { hits:0 });
+  Object.assign(world.impact.matched[1], { pathBase:-1, timingBase:1001, velocity:Infinity });
+  Object.assign(world.impact.matched[2], { touchBase:2.1 });
+  const [early, mid, end] = read().impact.matched;
+  assert.equal(early.touch, null);
+  assert.equal(early.timing, 73);
+  assert.deepEqual([mid.path,mid.timing,mid.velocityBase], [null,null,null]);
+  assert.deepEqual([end.touch,end.path,end.velocity,end.timing], [.2,null,null,null]);
+  world.impact.matched[1].hits = 57;
+  assert.deepEqual(read().impact.matched, []);
+  assert.deepEqual(read().impact.replay, contact);
+  world.impact.replay[1].ms = 400;
+  assert.deepEqual(read().impact.replay, []);
+  const rows = world.planner.responses;
+  Object.assign(rows[0], { pairs:0, correct:0 });
+  rows[1].base = -1;
+  assert.deepEqual(read().planner.responses, [responses[0], {...responses[1],error:null,base:null},
+    {ms:2000,pairs:0,correct:0,error:null,base:null}]);
+  for (const correct of [18.5, 1.2, NaN, -1, "private"]) {
+    rows[1].correct = correct;
+    assert.deepEqual(read().planner.responses, []);
+  }
+});
+
 test("planning separates held-out starts and forecast errors from simulation outcomes", () => {
   const event = { presses:12, matched:5, predicted:8, late:3 };
   const planning = { version:1, mix:[35,35,20,10], focus:"air", replay:21, regulation:7,
@@ -388,6 +450,14 @@ test("planning separates held-out starts and forecast errors from simulation out
   const project = () => competitiveSnapshot({ ...leagueReport(), architecture }).metrics.architecture;
   const read = () => project().designs[0].validation;
   assert.deepEqual(project().planning, planning);
+  architecture.planning = {...planning, observed:7, replayDefense:2};
+  assert.deepEqual(project().planning, architecture.planning);
+  for (const replayDefense of [-1, 1, 2.5, null, "private"]) {
+    architecture.planning.replayDefense = replayDefense;
+    const measured = project().planning;
+    for (const k of ["observed","contrasts","replayDefense"]) assert.equal(measured[k], undefined);
+  }
+  architecture.planning = {...planning, inputs:"private"};
   assert.deepEqual(read().planning, validation);
   assert.equal(JSON.stringify(project()).includes("private"), false);
   const measured = design.validation.planning;

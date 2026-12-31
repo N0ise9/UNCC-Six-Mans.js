@@ -187,7 +187,7 @@ class DesignTrace(Trace):
             results = league_shadow.frames(
                 observed.cpu().numpy(), actions[active].clamp(-1, 1).cpu().numpy(),
                 self.side, self.world.counts["updates"],
-                league_shadow.predictor(self.world, observed, hidden[active]))
+                league_shadow.predictor(self.world, observed, hidden[active], capture=True))
         except (ArithmeticError, RuntimeError, ValueError):
             # Keep the driving trace if an optional forecast is unavailable.
             return

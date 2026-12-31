@@ -1,5 +1,6 @@
 """Learn proposals and measured consequences outside the driving graph."""
 from collections import deque
+from math import isfinite
 
 import torch
 from torch import nn
@@ -8,6 +9,7 @@ import torch.nn.functional as F
 from league_design_cpu import ENTITIES, PRESENT, DEMO
 from league_planner_cpu import ERROR_SCALE, GAIN_SCALE, LAYERS, MODES, counts, ready
 import league_world_cars as players
+from league_branches import COPIES
 from league_world_data import HORIZONS
 
 
@@ -85,6 +87,7 @@ class Planner:
                                            fused=torch.device(device).type == "cuda")
         self.forecast_updates = self.groups = self.updates = 0
         self.calibration = deque(maxlen=64)
+        self.responses = deque(maxlen=64)
         # A bounded, ephemeral buffer of detached features and measured
         # advantages. No held-out rows or raw replay state are stored.
         self.recent = deque(maxlen=32)
@@ -96,6 +99,7 @@ class Planner:
             self.forecast_updates = saved["forecastUpdates"]
             self.groups, self.updates = saved["groups"], saved["updates"]
             self.calibration.extend(saved["calibration"])
+            self.responses.extend(saved.get("responses", ()))
 
     @property
     def ready(self):
@@ -107,7 +111,7 @@ class Planner:
     def state(self):
         return dict(version=1, **self.counts(), forecastUpdates=self.forecast_updates,
                     model=self.model.state_dict(), optimizer=self.optimizer.state_dict(),
-                    calibration=list(self.calibration))
+                    calibration=list(self.calibration), responses=list(self.responses))
 
     def report(self):
         rows = []
@@ -119,7 +123,13 @@ class Planner:
                              ballError=eb/n if n else None, carError=ec/n if n else None,
                              other=other/m if m else None, otherError=eo/m if m else None,
                              otherBase=base/m if m else None))
-        return dict(version=1, **self.counts(), forecastUpdates=self.forecast_updates, calibration=rows)
+        responses = []
+        for i, horizon in enumerate(HORIZONS):
+            pairs, correct, error, base = (sum(r[i][j] for r in self.responses) for j in range(4))
+            responses.append(dict(ms=round(horizon*1000), pairs=int(pairs), correct=correct,
+                                  error=error/pairs if pairs else None, base=base/pairs if pairs else None))
+        return dict(version=1, **self.counts(), forecastUpdates=self.forecast_updates,
+                    calibration=rows, responses=responses)
 
     @torch.no_grad()
     def validate(self, batch, hidden, output, labels):
@@ -131,6 +141,18 @@ class Planner:
         extra = players.metrics(cars, labels) if labels is not None else metrics.new_zeros(3, 4)
         self.calibration.append(torch.cat((metrics, extra), 1).tolist())
 
+    @torch.no_grad()
+    def validate_responses(self, batch, hidden, cars, *, copies=8):
+        """Compare held-out forced controls with identical follow-up policies."""
+        if len(batch.x):
+            predicted = self.model.cars(batch.x, hidden, batch.actions)[0]
+            # Copy zero adapts even within the prefix. Its full command sequence
+            # would be unknown at ranking time. Only test committed proposals.
+            scores = players.response_metrics(predicted, cars, batch, copies, skip_driver=True).tolist()
+            if not all(isfinite(v) for row in scores for v in row):
+                raise FloatingPointError("Invalid rival response forecast")
+            self.responses.append(scores)
+
     def _step(self, loss):
         self.optimizer.zero_grad(set_to_none=True)
         loss.backward()
@@ -138,7 +160,7 @@ class Planner:
         self.optimizer.step()
 
     @torch.enable_grad()
-    def learn(self, batch, hidden, output, labels, *, imitate=True):
+    def learn(self, batch, hidden, output, labels, *, imitate=True, grouped=False, paired=False):
         # Train the error estimate on the miss *before* the dynamics update.
         predicted = tuple(v.detach() for v in output)
         errors, _ = self.model.estimates(batch.x, hidden, batch.actions, predicted)
@@ -149,6 +171,12 @@ class Planner:
         if labels is not None:
             cars = self.model.cars(batch.x, hidden, batch.actions)
             loss = loss+players.objective(cars, labels)
+            if grouped:
+                # In the matched planner simulations, only the 200 ms prefix
+                # differs. PPO also explores after the prefix, so those labels
+                # are less informative about its specific effect.
+                weight = 1. if paired else .25
+                loss = loss+weight*players.response_loss(cars[0], labels, batch, COPIES)
         if imitate:
             loss = loss+self.model.imitation(batch.x, hidden, batch.actions)
         self._step(loss)

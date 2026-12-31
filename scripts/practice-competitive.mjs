@@ -476,8 +476,11 @@ function planningPractice(row) {
       row.pressureAttempts > row.attempts || row.pressureCompleted > row.pressureAttempts ||
       row.pressureCompleted > row.completed) return;
   const focus = ["jump", "boost", "handbrake", "air"].includes(row.focus) ? row.focus : null;
-  if (count(row.observed) && count(row.contrasts) && row.observed + row.contrasts === row.groups)
+  const threats = row.replayDefense === undefined ? 0 : row.replayDefense;
+  if ([row.observed, row.contrasts, threats].every(count) && row.observed + row.contrasts + threats === row.groups) {
     keys.push("observed", "contrasts");
+    if (row.replayDefense !== undefined) keys.push("replayDefense");
+  }
   return { version:1, mix:[...row.mix], focus, ...Object.fromEntries(keys.map(k => [k, row[k]])) };
 }
 
@@ -512,13 +515,38 @@ export function shadowAudit(row) {
       won+lost+tied === changed) return { version:1, origins, changed, won, lost, tied };
 }
 
+function pairedImpact(rows, totals, kinds) {
+  if (!record(rows)) return;
+  const output = {};
+  for (const kind of kinds) {
+    const row = rows[kind], all = totals[kind];
+    if (!record(row)) return;
+    const { origins, changed, gain, loss, goalsFor, goalsAgainst, driverFor, driverAgainst,
+      created, lost, prevented, conceded, avoidable } = row;
+    // Some decisions predate the scoreboard. Require a matched subset of
+    // actual switches and stays, with both changes in score accounted for.
+    const counts = { origins, changed, goalsFor, goalsAgainst, driverFor, driverAgainst,
+      created, lost, prevented, conceded, avoidable };
+    if (!Object.values(counts).every(count) || !points(gain) || !points(loss) ||
+        changed > origins || changed > all.changed || origins-changed > all.origins-all.changed ||
+        (!changed && (gain || loss)) || goalsFor+goalsAgainst > origins || driverFor+driverAgainst > origins ||
+        goalsFor-created !== driverFor-lost || created > goalsFor ||
+        goalsAgainst-conceded !== driverAgainst-prevented || conceded > avoidable || avoidable > goalsAgainst ||
+        Math.max(prevented, created)+Math.max(conceded, lost) > changed) return;
+    output[kind] = { ...counts, gain, loss };
+  }
+  return output;
+}
+
 // A test scores the driver and all seven alternatives. Only a selected
 // alternative enters the pick record. Never treat a rejected play as a pick.
 export function shadowReview(row) {
   if (row?.version !== 1) return;
   const result = {version:1};
+  const kinds = ["ground","aerial","defense"];
+  if (row.replayDefense !== undefined) kinds.push("replayDefense");
   let starts = 0;
-  for (const key of ["ground","aerial","defense"]) {
+  for (const key of kinds) {
     const data = row[key];
     if (!record(data)) return;
     const {training,origins,changed,won,lost,tied,rejected,better,equal,worse,missed,regret} = data;
@@ -530,6 +558,8 @@ export function shadowReview(row) {
         !points(regret) || (!origins && regret) || (!regret && (better || lost))) return;
     result[key] = {training,origins,changed,won,lost,tied,rejected,better,equal,worse,missed,regret};
   }
+  const impact = pairedImpact(row.impact, result, kinds);
+  if (impact) result.impact = impact;
   return result;
 }
 
@@ -541,13 +571,17 @@ export function rankingProgress(row) {
   return progress;
 }
 
-function calibrationScores(rows) {
+function forecastRows(rows) {
   if (!Array.isArray(rows) || rows.length !== 3) return [];
+  const ordered = [400,1000,2000].map(ms => rows.find(item => item?.ms === ms));
+  return ordered.every(record) ? ordered : [];
+}
+
+function calibrationScores(rows) {
   const scores = [];
-  for (const ms of [400,1000,2000]) {
-    const h = rows.find(item => item?.ms === ms);
+  for (const h of forecastRows(rows)) {
     if (!count(h?.samples) || !count(h.others)) return [];
-    const result = { ms, samples:h.samples, others:h.others };
+    const result = { ms:h.ms, samples:h.samples, others:h.others };
     for (const name of ["ball","car","other"]) {
       const error = name+"Error";
       const n = name === "other" ? h.others : h.samples;
@@ -561,14 +595,49 @@ function calibrationScores(rows) {
   return scores;
 }
 
+function contactScores(rows) {
+  const scores = [];
+  for (const h of forecastRows(rows)) {
+    const { ms, samples, hits } = h;
+    if (!count(samples) || !count(hits) || hits > samples) return [];
+    const result = { ms, samples, hits };
+    for (const name of ["touch","timing","velocity","path"]) {
+      // The contact Brier score includes misses. Timing and trajectory
+      // errors use only verified impacts in the corresponding horizon.
+      const n = name === "touch" ? samples : hits;
+      const limit = name === "touch" ? 2 : name === "timing" ? ms : Infinity;
+      const base = name+"Base";
+      const paired = n && [h[name],h[base]].every(v => points(v) && v <= limit);
+      result[name] = paired ? h[name] : null;
+      result[base] = paired ? h[base] : null;
+    }
+    scores.push(result);
+  }
+  return scores;
+}
+
+function responseScores(rows) {
+  const scores = [];
+  for (const { ms, pairs, correct, error, base } of forecastRows(rows)) {
+    // Equal predicted endpoints earn half credit.
+    if (!count(pairs) || !points(correct) || correct > pairs || !count(2*correct)) return [];
+    const paired = pairs && points(error) && points(base) && base > 0;
+    scores.push({ ms, pairs, correct, error:paired ? error : null, base:paired ? base : null });
+  }
+  return scores;
+}
+
 function worldModel(row) {
   const keys = ["updates","replaySamples","simulationSamples","trainingGroups","transfers"];
   if (row?.version !== 1 || !keys.every(k => count(row[k])) || row.transfers > row.updates) return;
   const result = { version:1, ...Object.fromEntries(keys.map(k => [k,row[k]])),
     replay:worldValidation(row.replay,false), alternatives:worldValidation(row.alternatives,true) };
+  if (record(row.impact))
+    result.impact = { replay:contactScores(row.impact.replay), matched:contactScores(row.impact.matched) };
   const p = row.planner, progress = rankingProgress(p);
   if (p?.version === 1 && progress && count(p.forecastUpdates)) {
     result.planner = { version:1, ...progress, forecastUpdates:p.forecastUpdates, calibration:calibrationScores(p.calibration) };
+    if (p.responses !== undefined) result.planner.responses = responseScores(p.responses);
     for (const kind of ["shadow", "previousShadow"]) {
       const audit = shadowAudit(row[kind]);
       if (audit) result[kind] = audit;

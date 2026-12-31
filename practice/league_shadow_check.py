@@ -27,7 +27,8 @@ def _qualified(rows, steps, ids, kinds):
     return valid & torch.where(is_air[:, None], aerial, defense).all(1)
 
 
-def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=None, capture=False):
+def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=None,
+              capture=False, with_goals=False):
     """The first copy is a reactive driver. Only focal alternatives can change."""
     (state, clock), info = probe.prepared
     total, cars = len(info.actors), info.mode*2
@@ -85,8 +86,9 @@ def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=Non
 
     # The extra observation is needed only for the two-second motion label.
     # Neither its reward nor the setup's rewards belong in the comparison.
+    scores = [] if with_goals else None
     rows, _ = practice.play({"large": student}, info.mode, initial, seed, steps+2*HZ+int(capture),
-                            prior=prior, previous=previous, review=drive)
+                            prior=prior, previous=previous, review=drive, scores=scores)
     keep = _qualified(rows, steps, ids, info.kinds[start:stop] if steps else ())
     samples = rows[steps:] if capture else None
     rows = rows[steps:steps+2*HZ]
@@ -97,7 +99,14 @@ def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=Non
     # resume credit, even when only one side of the comparison has ended.
     valid = active.clone()
     valid[1:] &= (terminal[:-1] | ~active[:-1]).cumsum(0) == 0
-    return inputs, commands, changed, earned.masked_fill(~valid, 0.).sum(0), keep, samples
+    goals = None
+    if with_goals:
+        # Use the identical decision interval as the reward. Score only the
+        # first terminal, from the focal car's perspective on either team.
+        blue = torch.stack(scores[steps:steps+2*HZ]).view_as(valid)
+        side = 1-2*(baseline % cars >= info.mode).long()
+        goals = blue.masked_fill(~valid, 0.).sum(0).long()*side[:, None]
+    return inputs, commands, changed, earned.masked_fill(~valid, 0.).sum(0), keep, samples, goals
 
 
 @torch.no_grad()
@@ -130,7 +139,7 @@ def train_pairs(practice, student, handover, seed, propose, *, capture=None):
         if device.type == "cuda":
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(seed)
-        inputs, commands, _, totals, keep, rows = _simulate(
+        inputs, commands, _, totals, keep, rows, _ = _simulate(
             practice, student, handover, seed, COPIES, alternatives, capture=capture is not None)
     if not totals.isfinite().all():
         raise ValueError("Invalid training simulation reward")
@@ -145,12 +154,12 @@ def train_pairs(practice, student, handover, seed, propose, *, capture=None):
 
 
 @torch.no_grad()
-def evaluate_all(practice, student, probe, seed, rank):
+def evaluate_all(practice, student, probe, seed, rank, *, with_goals=False, observe=None):
     """Run every unchosen option too, even when the planner retained the driver."""
     if getattr(probe, "held_out", True) is False:
         raise ValueError("Training starts cannot supply held-out comparisons")
     info = probe.prepared[1]
-    kinds, picks, outcomes = [], [], []
+    kinds, picks, outcomes, goals = [], [], [], []
     choice = None
 
     def decision(x, hidden, action):
@@ -167,15 +176,22 @@ def evaluate_all(practice, student, probe, seed, rank):
     size = 64//PLAYS
     for start in range(0, len(info.actors), size):
         stop = min(len(info.actors), start+size)
-        _, _, _, totals, keep, _ = _simulate(practice, student, probe, seed, PLAYS,
-                                            decision, start=start, stop=stop)
-        labels = (info.kinds[start:stop] if getattr(probe, "warmup", None) is not None
-                  else ("ground",)*(stop-start))
+        _, _, _, totals, keep, rows, score = _simulate(
+            practice, student, probe, seed, PLAYS, decision, start=start, stop=stop,
+            capture=observe is not None, with_goals=with_goals)
+        if observe is not None:
+            observe(rows, keep, info.mode, info.actors[start:stop])
+        source = (info.kinds if getattr(probe, "warmup", None) is not None
+                  else getattr(info, "review_kinds", None))
+        labels = source[start:stop] if source else ("ground",)*(stop-start)
         selected = keep.nonzero().flatten()
         kinds.extend(labels[i] for i in selected.tolist())
         picks.append(choice.index_select(0, selected))
         outcomes.append(totals.index_select(0, selected))
-    return kinds, torch.cat(picks), torch.cat(outcomes)
+        if with_goals:
+            goals.append(score.index_select(0, selected))
+    result = kinds, torch.cat(picks), torch.cat(outcomes)
+    return (*result, torch.cat(goals)) if with_goals else result
 
 
 @torch.no_grad()
@@ -191,7 +207,7 @@ def evaluate(practice, student, probe, seed, select):
             raise ValueError("Expected one choice and six controls per replay group")
         return commands[:, None], choice[:, None] != 0
 
-    _, _, changed, totals, _, _ = _simulate(practice, student, probe, seed, 2, decision)
+    _, _, changed, totals, _, _, _ = _simulate(practice, student, probe, seed, 2, decision)
     changed = changed[:, 0]
     delta = totals[:, 1]-totals[:, 0]
     n, won, lost, invalid = torch.stack((changed.sum(), (changed & (delta > .001)).sum(),

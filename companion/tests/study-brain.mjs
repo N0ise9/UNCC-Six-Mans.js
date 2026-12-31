@@ -120,6 +120,9 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
       v.cars=[...v.cars,...v.cars,...v.cars];
       v.path=Array(15).fill([-4000,-4999,1700]);
       learned(v.shadow,row.mode);
+      v.shadow.network=Buffer.alloc(3453,42).toString("base64");
+      for(const play of v.shadow.options)
+        play.impact={ms:432,velocity:[1001,-3425,543],touch:[.2,.4,.1,.3]};
     });
     save(row);
     const ranked=read(source).sample;
@@ -129,7 +132,7 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
       method:"POST",headers:{ Origin:"null","X-Norm-Token":server.config.token },
     });
     assert.deepEqual((await response.json()).sample,row);
-    save(JSON.stringify(row).padEnd(source==="training"?4_500_001:300_001),source);
+    save(JSON.stringify(row).padEnd(source==="training"?5_100_001:350_001),source);
     assert.equal(read(source).sample,null);
     for (const broken of [undefined, Buffer.alloc(1295).toString("base64"),
       Buffer.alloc(1296, 128).toString("base64"), Buffer.alloc(1296, 1).toString("base64")]) {

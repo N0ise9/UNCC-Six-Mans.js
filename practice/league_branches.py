@@ -8,7 +8,8 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
-from league_design_sim import EXPLORE_TICKS, starts
+from league_design_sim import EXPLORE_TICKS, legal_resets, reset_states, spaced_resets
+from league_replay_defense import threats
 from gpu_match import HZ
 
 
@@ -23,7 +24,11 @@ class Branches(NamedTuple):
     actors: tuple  # local seat per group, blue first
     origins: tuple  # native reset row
     kinds: tuple
-    observed: tuple  # mechanic observed in the source, for diagnostics only
+    observed: tuple  # None for threats, otherwise mechanic observed in source
+
+    @property
+    def review_kinds(self):
+        return tuple("replayDefense" if k == "replayDefense" else "ground" for k in self.kinds)
 
 
 def _situations(frames, pick):
@@ -91,7 +96,7 @@ def _situations(frames, pick):
     return positive, negative, counts(carry, low, high) > 0, features
 
 
-def _choose(frames, pick, seed, focus):
+def _choose(frames, pick, seed, focus, limit):
     yes, no, carries, features = _situations(frames, pick)
     rng = np.random.default_rng(seed)
     # Avoid choosing the same recorded takeoff several times just because
@@ -112,20 +117,20 @@ def _choose(frames, pick, seed, focus):
             index = rng.choice(preferred) if len(preferred) else rng.integers(len(i))
         start, actor = i[index], seat[index]
         used[:] |= np.abs(time-time[start]) < 2.
-        chosen.append((start, int(actor), kind, observed))
+        chosen.append((int(pick[start]), int(actor), kind, observed))
         return features[start, actor]
 
     order = list(KINDS)
     if focus:
         order = [focus]*3 + [k for k in order if k != focus]
-    while len(chosen) < GROUPS:
+    while len(chosen) < limit:
         before = len(chosen)
         for kind in order:
             source = take(yes[kind], kind, True)
-            if len(chosen) == GROUPS:
+            if len(chosen) == limit:
                 break
             take(no[kind], kind, False, source)
-            if len(chosen) == GROUPS:
+            if len(chosen) == limit:
                 break
         if len(chosen) == before:
             break
@@ -133,23 +138,32 @@ def _choose(frames, pick, seed, focus):
 
 
 @torch.no_grad()
-def prepare(frames, seed, device, *, targeted=False, focus=None):
+def prepare(frames, seed, device, *, targeted=False, focus=None, defense=False):
     """Return ((state, clock), info) or None if no legal approaches exist."""
     if focus is not None and focus not in KINDS:
         raise ValueError("Unknown rehearsal focus")
     if not len(frames):
         return None
-    all_starts = starts(frames, len(frames), seed, device, return_indices=True)
-    if all_starts is None:
-        return None
-    states, clock, pick = all_starts
-    groups = _choose(frames, pick, seed, focus if targeted else None)
+    legal = legal_resets(frames)
+    groups = []
+    if defense:
+        # Select threats before the timing sampler reads future actions. Keep
+        # the bulk of each batch available for paired mechanic rehearsals.
+        groups = [(i, seat, "replayDefense", None) for i, seat in
+                  threats(frames, legal, limit=2 if targeted else 4)]
+    pick = spaced_resets(frames, legal, len(frames), seed)
+    if pick is not None:
+        for origin, *_ in groups:
+            pick = pick[np.abs(frames[pick, 0]-frames[origin, 0]) >= 2.]
+        if len(pick):
+            groups.extend(_choose(frames, pick, seed, focus if targeted else None, GROUPS-len(groups)))
     if not groups:
         return None
     source, actors, kinds, observed = zip(*groups, strict=True)
-    info = Branches(int(frames[0, 1]), actors, tuple(int(pick[i]) for i in source), kinds, observed)
-    index = torch.as_tensor(np.repeat(source, COPIES), device=states.device)
-    initial = states.index_select(0, index), clock.index_select(0, index)
+    info = Branches(int(frames[0, 1]), actors, source, kinds, observed)
+    # Transfer only the selected origins, never every qualifying frame.
+    initial = tuple(v.repeat_interleave(COPIES, dim=0) for v in
+                    reset_states(frames, np.asarray(source), device))
     return initial, info
 
 
@@ -261,7 +275,9 @@ def analyze(rows, info):
     keys = ("diverged", "better", "opportunities", "attempts", "completed", "retained",
             "pressureAttempts", "pressureCompleted")
     counts = torch.stack((diverged, better, *_air_stats(rows, info, ids, valid))).tolist()
-    observed = sum(info.observed)
-    stats = dict(groups=len(info.actors), observed=observed, contrasts=len(info.actors)-observed)
+    stats = dict(groups=len(info.actors), observed=info.observed.count(True),
+                 contrasts=info.observed.count(False))
+    if None in info.observed:
+        stats["replayDefense"] = info.observed.count(None)
     stats.update(zip(keys, counts, strict=True))
     return adjustment.flatten(), stats

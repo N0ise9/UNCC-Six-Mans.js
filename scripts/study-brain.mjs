@@ -56,9 +56,21 @@ function shadowPlan(row, driver, mode) {
     const { kind, score, action, ball, car, touch } = play;
     if (!learned && kind === "learned") return;
     const forecast = learned && forecastDetails(play.forecast, mode);
-    options.push({ kind, score, action, ball, car, touch, ...(forecast ? { forecast } : {}) });
+    const hit = play.impact;
+    const impact = learned && count(hit?.ms) && hit.ms <= 1000 &&
+      vector(hit.velocity,3,v => Number.isInteger(v) && within(v,6000)) &&
+      vector(hit.touch,4,v => range(v,1)) && Math.abs(hit.touch.reduce((a,b)=>a+b,0)-1) <= .0001
+      ? { ms:hit.ms, velocity:hit.velocity, touch:hit.touch } : null;
+    options.push({ kind, score, action, ball, car, touch, ...(forecast ? { forecast } : {}),
+      ...(impact ? { impact } : {}) });
   }
-  return { version:1, updates:row.updates, choice:row.choice, options, ...(learned ? { learned } : {}) };
+  const result = { version:1, updates:row.updates, choice:row.choice, options, ...(learned ? { learned } : {}) };
+  if (learned && typeof row.network === "string" && row.network.length === 4604) {
+    const data = Buffer.from(row.network, "base64");
+    if (data.length === 3453 && !data.includes(128) && data.toString("base64") === row.network)
+      result.network = row.network;
+  }
+  return result;
 }
 
 // Attention comes first in both packets. Each head sums to one within
@@ -202,7 +214,8 @@ export function brainReader(home) {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
       // Up to five additional car paths and errors per proposal, still
       // bounded to six LAN frames or one 96-decision training window.
-      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 300_000 : 4_500_000))
+      // Up to 96 training or six LAN frames with a 3,453-unit advisory trace.
+      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 350_000 : 5_100_000))
         return { sample: null };
       // Training supplies one window per update. Reuse its validated
       // projection across polls, including when the trainer is paused.
