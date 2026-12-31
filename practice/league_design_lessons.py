@@ -87,7 +87,7 @@ def batches(frames, device, inverse=None, *, large=False, validation=False):
         # for reconstruction. A gap or missing future is masked separately.
         part = frames[first:stop+(320 if large else 150)]
         rows = torch.as_tensor(part, device=device)
-        x, reset, main = encode(part, device, rows=rows, with_timing=True)
+        x, reset, main = encode(part, device, rows=rows, with_timing=True, align_jumps=large)
         # Share the GPU's tick assignments between both history encodings.
         owner = torch.searchsorted(main, torch.arange(len(x), device=x.device), right=True)-1
         owner_ticks = main[owner]

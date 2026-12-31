@@ -61,16 +61,31 @@ def _future(rows, cars):
     gap = (pos-ball).norm(dim=-1)
     contact, possible = plays.impacts(rows, gap)
     idx = torch.arange(n, device=rows.device)[:, None]
-    hit = torch.where(contact, idx, n).T.contiguous().flip(1).cummin(1).values.flip(1).T
+    # A contested impulse can establish neither a touch nor a miss for
+    # nearby players. Preserve negatives for cars well away from it.
+    ambiguous = (possible & ~contact.any(1))[:, None] & (gap < 325.)
+    events = torch.cat((contact, ambiguous), 1)
+    first = torch.where(events, idx, n).T.contiguous().flip(1).cummin(1).values.flip(1).T
+    hit, unknown = first.chunk(2, 1)
     safe = hit.clamp_max(n-1)
     dt = t[safe]-t[:, None]
     soon = (dt<=1.) & (hit<n) & (segment[safe]==segment[:, None])
-    at, ok = later(1.)
-    result.extend([soon.float().masked_fill(~(ok[:, None] | soon), torch.nan).unsqueeze(-1),
-                   dt.masked_fill(~soon, torch.nan).unsqueeze(-1)])
+    uncertain = unknown.clamp_max(n-1)
+    unclear = ((unknown < n) & (t[uncertain]-t[:, None] <= 1.)
+               & (segment[uncertain] == segment[:, None]))
+    # A later clean hit proves at least one touch, but not its first time.
+    first_known = soon & (hit < unknown)
+    _, ok = later(1.)
+    known = soon | (ok[:, None] & ~unclear)
+    result.extend([soon.float().masked_fill(~known, torch.nan).unsqueeze(-1),
+                   dt.masked_fill(~first_known, torch.nan).unsqueeze(-1)])
     at, ok = later(.25)
+    # The unconditional trajectory above still includes every redirect.
+    # Only credit this touch's own flight until another possible contact.
+    touches = possible.cumsum(0, dtype=torch.int32)
+    isolated = ok & (touches[at] == touches)
     flight = (ball[at[safe], 0]-ball[safe, 0])*direction/1150.
-    result.append(flight.masked_fill(~(soon & ok[safe])[..., None], torch.nan))
+    result.append(flight.masked_fill(~(first_known & isolated[safe])[..., None], torch.nan))
     play = plays.targets(rows, cars, gap, direction, contact, possible, dt, soon, later)
     return torch.cat(result, -1), play
 

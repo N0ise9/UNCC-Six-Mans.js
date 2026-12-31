@@ -79,6 +79,42 @@ class Competency(TestCase):
             self.assertEqual(suite._play(sim, .4, shot), dict(positioning=True, defense=True))
             self.assertEqual(suite._play(sim, .6, shot), dict(positioning=True, defense=False))
 
+    def test_short_coverage_window_at_midpoint_counts_before_contact(self):
+        sim = Simulation(123, 1, reference=True)
+        shot = next(c for c in suite._cases() if c.kind == "defense" and c.x == -1050)
+        qualifies = []
+        covers = suite._covers
+
+        def measure(frame):
+            if covers(frame):
+                qualifies.append(round(frame.time*120))
+                return True
+            return False
+
+        with patch.object(suite, "Adapter", Pursuit), patch.object(suite, "_covers", measure):
+            result = suite._play(sim, .46, shot)
+        self.assertEqual(result, dict(positioning=True, defense=True))
+        # This crossing is visible between two main decisions only.
+        self.assertEqual(qualifies, [180])
+
+    def test_cover_ignores_first_half_contact_and_later_midpoints(self):
+        sim = Simulation(123, 1, reference=True)
+        shot = next(c for c in suite._cases() if c.kind == "defense")
+        midpoints = []
+
+        class Monitor(Pursuit):
+            def midpoint(self, frame):
+                midpoints.append(frame)
+                return super().midpoint(frame)
+
+        def after_contact(frame):
+            return frame.touched or any(f.touched for f in midpoints)
+
+        with patch.object(suite, "Adapter", Monitor), patch.object(suite, "_covers", after_contact):
+            result = suite._play(sim, .4, shot)
+        self.assertTrue(any(f.touched for f in midpoints[:-1]))
+        self.assertEqual(result, dict(positioning=False, defense=True))
+
     def test_replays_same_frozen_packet_with_live_midpoints_and_no_exploration(self):
         learner = DirectLearner("cpu")
         learner.strategy = Strategy("cpu")

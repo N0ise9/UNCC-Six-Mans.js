@@ -36,11 +36,17 @@ def _flight_mask(rows, cars, clear, linked):
             & (cars[..., 10:13].square().sum(-1) < 5.2**2))
 
 
-def _links(frames):
+def _links(frames, *, allow_kickoff_end=False):
     dt = frames[1:, :1]-frames[:-1, :1]
+    same_kickoff = frames[1:, 6:7] == frames[:-1, 6:7]
+    if allow_kickoff_end:
+        # The first touch ends the kickoff inside the same physical play.
+        # A new kickoff always starts a separate scene.
+        same_kickoff |= (frames[:-1, 6:7] == 1.) & (frames[1:, 6:7] == 0.)
     return ((dt > 0.) & (dt <= .055)
             & (frames[1:, 2:3] == frames[:-1, 2:3])
-            & (frames[1:, 4:7] == frames[:-1, 4:7]).all(-1, keepdim=True))
+            & (frames[1:, 4:6] == frames[:-1, 4:6]).all(-1, keepdim=True)
+            & same_kickoff)
 
 
 def steering_intervals(rows):

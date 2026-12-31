@@ -87,7 +87,7 @@ class Retention:
         self.cursor = self.reviewed = self.rehearsals = 0
         self.banks = {k: dict(recent=[], archive=[], older=0, credit=0) for k in _KEYS}
         if saved is not None:
-            if saved.get("version") not in (1, 2, 3) or set(saved["banks"]) != set(_KEYS):
+            if saved.get("version") not in (1, 2, 3, 4) or set(saved["banks"]) != set(_KEYS):
                 raise ValueError("Unknown retention checkpoint")
             self.rng.bit_generator.state = saved["rng"]
             self.cursor, self.reviewed, self.rehearsals = (saved[k] for k in ("cursor", "reviewed", "rehearsals"))
@@ -114,6 +114,15 @@ class Retention:
                         raise ValueError("Invalid retained examples")
                     if saved["version"] < 3:
                         x, labels = _without_legacy_steering(x, labels)
+                    if saved["version"] < 4:
+                        # Single archived decisions cannot prove an isolated
+                        # impact, or reconstruct a disputed jump interval.
+                        # Retain the measured motion and all other controls.
+                        labels = labels.clone()
+                        labels[:, 8+FORECAST-5:8+FORECAST] = torch.nan
+                        prior = labels[:, -3]
+                        conflict = prior.isfinite() & (x[:, INPUTS-12] != prior)
+                        labels[conflict, 5] = torch.nan
                     checked.append((trained, (clocks, x, labels)))
                 self.banks[key] = dict(recent=checked[:len(recent)], archive=checked[len(recent):],
                                        older=older, credit=bank["credit"])
@@ -185,7 +194,7 @@ class Retention:
         return None
 
     def state(self):
-        return dict(version=3, rng=self.rng.bit_generator.state, cursor=self.cursor,
+        return dict(version=4, rng=self.rng.bit_generator.state, cursor=self.cursor,
                     rehearsals=self.rehearsals, reviewed=self.reviewed, banks=self.banks)
 
     def report(self):

@@ -47,6 +47,34 @@ def rollout(n=31, seats=4):
 
 
 class Native(TestCase):
+    def test_first_hit_ending_kickoff_teaches_physics_without_crossing_a_cut(self):
+        from league_reconstruction import _links
+        from match_freedom import INPUTS
+        frames, cars, batch = recorded()
+        batch.x = torch.nn.functional.pad(batch.x, (0, INPUTS-batch.x.shape[1]))
+        frames[:12, 6] = 1.
+        frames[12:, 10] = 750.
+        cars[12, 0, :3] = [0., 100., 200.]
+        self.assertFalse(_links(torch.tensor(frames))[11].item())
+        labels = {}
+        result = replay(batch, frames, 0, capture=labels)
+        self.assertEqual(result.touch[:4].tolist(), [[k]*3 for k in (1, 2, 3, 3)])
+        self.assertEqual(labels["impact"][0, :, 0].tolist(), [1., 1., 1.])
+        self.assertAlmostEqual(float(result.motion[0, 0, 10]), .125)
+        # A contested kickoff still teaches the actual path, never a guessed hitter.
+        cars[12, 2, :3] = [0., -100., 200.]
+        result = replay(batch, frames, 0)
+        self.assertEqual(result.touch[0].tolist(), [-1]*3)
+        self.assertTrue(result.motion[0].isfinite().all())
+        for column in (0, 2, 4, 5, None):
+            with self.subTest(column=column):
+                changed = frames.copy()
+                if column is None:
+                    batch.x[12*4, DEMO] = 1.
+                else:
+                    changed[12:, column] += 1.
+                self.assertGreaterEqual(replay(batch, changed, 0).x[0, 0].item(), 12*4)
+
     def test_physical_changes_use_each_teams_frame_and_boost_unknown_stays_unknown(self):
         frames, cars, batch = recorded()
         cars[12:, :, :6] += (230., -115., 46., -69., 460., 23.)

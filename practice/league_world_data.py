@@ -160,7 +160,9 @@ def replay(batch, frames, start, *, limit=512, capture=None):
     # Native demo/respawn gaps start a new segment. A gap longer than every
     # target makes clock searches safe across segment, score and time resets.
     stamps = (rows[:, 0]*10000.).round().long()
-    linked = _links(rows).squeeze(-1)
+    # As in simulation, follow the ball through first contact. Keep the
+    # stricter control-reconstruction masks on the individual commands.
+    linked = _links(rows, allow_kickoff_end=True).squeeze(-1)
     if x.shape[1] > DEMO:
         demo = x[:, DEMO].view(n, count).bool().any(-1)
         linked &= ~(demo[1:] | demo[:-1])

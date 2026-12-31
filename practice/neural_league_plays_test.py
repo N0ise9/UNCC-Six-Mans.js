@@ -40,6 +40,36 @@ def labels(rows):
 
 
 class PlayLessons(TestCase):
+    def test_personal_touch_masks_contested_misses_and_unknown_first_time(self):
+        rows, cars = play()
+        cars[30, 2, :2] = 0.
+        future = imitation._targets(torch.tensor(rows), infer_air=False)[1]
+        # Only the two possible participants have an ambiguous first hit.
+        self.assertTrue(future[15, [0, 2], -5:].isnan().all())
+        self.assertEqual(future[15, [1, 3], -5].tolist(), [0., 0.])
+        # A clean hit soon afterwards proves a touch within the window,
+        # but does not settle the earlier contact or its travel.
+        rows[35:, 10] = -800.
+        future = imitation._targets(torch.tensor(rows), infer_air=False)[1]
+        self.assertEqual(future[15, 0, -5], 1.)
+        self.assertTrue(future[15, 0, -4:].isnan().all())
+        self.assertTrue(future[31, 0, -5:].isfinite().all())
+
+    def test_personal_flight_ends_at_any_followup_without_hiding_ball_motion(self):
+        rows, cars = play()
+        clean = imitation._targets(torch.tensor(rows), infer_air=False)[1]
+        self.assertTrue(clean[15, 0, -5:].isfinite().all())
+        for seats in ([2], [1, 2]):
+            rows, cars = play()
+            cars[35, 0, 0] = 950.
+            cars[35, seats, :2] = rows[35, 7:9]
+            rows[35:, 10] = -800.
+            rows[35:, 7] = -800.*np.arange(len(rows)-35)/30
+            future = imitation._targets(torch.tensor(rows), infer_air=False)[1]
+            torch.testing.assert_close(future[15, 0, -5:-3], clean[15, 0, -5:-3])
+            self.assertTrue(future[15, 0, -3:].isnan().all())
+            self.assertLess(future[15, 0, 9], 0.)  # actual ball displacement after 1 s
+
     def test_memory_retry_respects_worker_budget_and_keeps_completed_games(self):
         from league_workers import Round, MemoryPressure
         pool = Mock(restarts=0)

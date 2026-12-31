@@ -12,6 +12,7 @@ import torch
 
 import gpu_observations as field
 from league_precision import device_midpoint
+from league_replay_mechanics import observed_jumps
 from league_senses import _RATES, _measure
 from match_freedom import INPUTS
 
@@ -67,7 +68,7 @@ def _timing(frames):
     return reset, np.asarray(main, np.int64)
 
 
-def _physics(rows, reset, direction, layout):
+def _physics(rows, reset, direction, layout, *, align_jumps=False):
     raw = rows[:, 16:].reshape(len(rows), direction.shape[1], 21)
     start = _starts(reset)
     known = ~reset[:, None]
@@ -82,6 +83,14 @@ def _physics(rows, reset, direction, layout):
     # Require both preceding snapshots to belong to this play.
     pressed = ((actions[..., 5:] > .5) & (_lag(actions[..., 5:]) == 0)).any(-1)
     pressed &= known & _lag(known)
+    if align_jumps:
+        # A measured impulse already happened. Suppress the delayed copy
+        # of a second press and close a measured first hold only when the
+        # release arrives. Both the 15 Hz and midpoint histories read this.
+        launch, second, release = observed_jumps(rows, raw)
+        pressed[2:] &= ~second[:-1]
+        pressed[1:] |= launch | second
+        previous[2:, :, 5].masked_fill_(release, 0.)
     previous[..., 5].masked_fill_(pressed, 1.)
     valid[..., 2] |= pressed
 
@@ -103,7 +112,10 @@ def _physics(rows, reset, direction, layout):
                  & (goal | (x.abs() >= 893) | (z >= 643))))
     ground &= field._dot(raw[..., 3:6], up).abs() <= 200
     last_ground = _starts(ground)
-    spent = _starts((actions[..., 5:] > .5).any(-1) & known & ~ground)
+    used = (actions[..., 5:] > .5).any(-1) & known & ~ground
+    if align_jumps:
+        used[1:] |= second
+    spent = _starts(used)
     flip = ((last_ground >= start[:, None]) & (spent < last_ground)
             & (time[:, None]-time[last_ground.clamp_min(0)] <= 1.25))
     boost = raw[..., 13].nan_to_num().clamp(0, 100)
@@ -334,7 +346,7 @@ def _renderer(cars, history, inputs):
 
 
 @torch.no_grad()
-def encode(frames, device, *, rows=None, with_timing=False):
+def encode(frames, device, *, rows=None, with_timing=False, align_jumps=False):
     """Optionally return the very same device boundaries and indices used by the encoder."""
     frames = np.asarray(frames, dtype=np.float32)
     if frames.ndim != 2 or frames.shape[1] not in (58, 100, 142):
@@ -359,7 +371,10 @@ def encode(frames, device, *, rows=None, with_timing=False):
     boundaries = torch.as_tensor(reset, device=rows.device)
     index = torch.as_tensor(main, device=rows.device)
     d, _, layout, *_ = field._constants(rows.device, count)
-    cars, ball, previous, touched, pads, valid = _physics(rows, boundaries, d, layout)
+    # This preprocessing stays outside the cached observation graph. Both
+    # paths pass the resulting car state and command history as fresh inputs.
+    cars, ball, previous, touched, pads, valid = _physics(
+        rows, boundaries, d, layout, align_jumps=align_jumps)
     f, b, p, hits = (v.index_select(0, index) for v in (cars, ball, previous, touched))
     history = _History(f, b, p, hits, valid[index], boundaries[index], d)
     opening = field.spawn_role(f)[history.start]

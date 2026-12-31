@@ -23,6 +23,7 @@ class Learning:
         self.stability = Stability(saved.get("stability"))
         self.contenders = Contenders(folder, source)
         self.keys = saved.get("keys", [])
+        self.prior_progress = saved.get("priorProgress")
         self.next_check = saved.get("next", 0)
         self.unavailable = saved.get("unavailable", False)
         self.mentored = saved.get("mentored", 0)
@@ -35,7 +36,8 @@ class Learning:
         # Keep replay labels and pin identities inside the local checkpoint.
         return dict(version=1, retention=self.retention.state(), stability=self.stability.state(),
                     keys=self.keys, next=self.next_check, unavailable=self.unavailable,
-                    mentored=self.mentored, retryCounts=list(self.retry_counts))
+                    mentored=self.mentored, retryCounts=list(self.retry_counts),
+                    priorProgress=self.prior_progress)
 
     def report(self, student, examples):
         return dict(version=1, retention=self.retention.report(), contenders=self.contenders.report(),

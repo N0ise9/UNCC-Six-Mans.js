@@ -103,6 +103,11 @@ def _play(sim, weights, case):
     touched = covered = False
 
     def refine(tick, frames):
+        nonlocal covered
+        # Sample both 30 Hz control observations. The midpoint already
+        # includes contacts in the first half of this decision.
+        if defense and not touched and not frames[0].touched and _covers(frames[0]):
+            covered = True
         return adapter.midpoint(frames[0]), idle
 
     for _ in range(4*MOTOR_HZ):

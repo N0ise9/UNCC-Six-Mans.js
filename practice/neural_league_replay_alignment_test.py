@@ -104,6 +104,45 @@ class ReplayAlignment(TestCase):
         self.assertTrue(new_labels[:, steering].isfinite().all())
         self.assertTrue(old["banks"]["pro", 2]["recent"][0][1][2][:, 1].isfinite().all())
 
+    def test_legacy_retention_masks_only_unverifiable_contact_and_conflicting_jump(self):
+        bank = Retention()
+        sample = retained(1)
+        sample.play[:, -3] = 0.
+        sample.x[::2, -12] = 1.
+        bank.observe(sample, 2, "pro", 1)
+        old = dict(bank.state(), version=3)
+        migrated = Retention(old)
+        migrated.observe(sample, 2, "pro", 2)
+        recent = Retention(migrated.state()).state()["banks"]["pro", 2]["recent"]
+        _, x, first = recent[0][1]
+        second = recent[1][1][2]
+        self.assertTrue(first[:, 8+FORECAST-5:8+FORECAST].isnan().all())
+        self.assertTrue(first[:, 8:8+FORECAST-5].isfinite().all())
+        self.assertTrue(torch.equal(first[:, 5].isnan(), x[:, INPUTS-12] == 1.))
+        self.assertTrue(second[:, 5].isfinite().all())
+        self.assertTrue(second[:, 8:8+FORECAST].isfinite().all())
+        self.assertTrue(old["banks"]["pro", 2]["recent"][0][1][2][:, 5].isfinite().all())
+
+    def test_v2_archives_incompatible_diagnostics_only_once(self):
+        from league_learning import Learning
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        previous = dict(positioning=7, defense=18, jump=.43)
+        panel = dict(rows=[dict(trained=45, values=previous)], best=previous)
+        design = dict(name="large", drills=dict(positioning=7, defense=18))
+        search = dict(replayAlignment=2, trained=46, progress=panel, designs=[design])
+        saved = dict(search=search, students=dict(large=dict(metrics=[])), learning=dict(version=1))
+        migrate(saved)
+        self.assertEqual(panel["best"], dict(defense=18))
+        self.assertEqual(design["drills"], dict(defense=18))
+        self.assertEqual(panel["rows"][0]["values"], dict(defense=18))
+        panel["rows"][0]["values"]["positioning"] = 21
+        migrate(saved)
+        self.assertEqual(panel["rows"][0]["values"]["positioning"], 21)
+        restored = Learning(folder, folder, "source", saved["learning"])
+        self.assertEqual(restored.state()["priorProgress"]["rows"][0]["values"]["positioning"], 7)
+
     def test_migration_keeps_games_weights_and_drills_and_rebaselines_once(self):
         keys, development = ["held-out"], ["rate panel"]
         progress = dict(keys=keys, rows=[dict(trained=29, values=dict(steer=.1)),

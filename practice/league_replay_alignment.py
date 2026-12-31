@@ -3,43 +3,48 @@ from league_progress import DRILLS
 from league_stability import Stability
 
 
-VERSION = 2  # Prior files used same-packet steering.
+VERSION = 3  # v2 aligned steering. v3 aligns jump history and measures midpoint coverage.
 
 
 def migrate(saved):
     """Keep the exact games, weights, optimizer state and independent results.
 
-    The prior steering changed as well as the target. Every replay prediction
-    now has a different input, so comparing even a button score to an older
-    panel can misstate progress. Physical drills and match results still
+    The previous command influences all replay predictions. Start a fresh
+    panel on the same games. Physical drills other than shot coverage still
     compare like for like. Retention handles its own sample format separately.
     """
     if saved is None:
         return
     search = saved["search"]
     version = search.get("replayAlignment", 1)
-    if type(version) is not int or version not in (1, VERSION):
+    if type(version) is not int or version not in (1, 2, VERSION):
         raise ValueError("Unknown large-driver replay alignment")
     if version == VERSION:
         return
 
     trained = search["trained"]
+    learning = saved.get("learning")
+    if learning is not None and "progress" in search:
+        # Keep the retired measurements in the checkpoint, out of the live
+        # trend lines. No replay bytes or additional weights are copied.
+        old = search["progress"]
+        learning["priorProgress"] = dict(alignment=version, best=old["best"], rows=old["rows"])
     saved["students"]["large"]["metrics"] = []
     for design in search["designs"]:
         if design["name"] == "large":
             design["validation"] = None
+            if design.get("drills"):
+                design["drills"].pop("positioning", None)
     search.pop("practiceTiming", None)
     panel = search.get("progress")
     if panel is not None:
         def drills(values):
-            return {k: v for k, v in values.items() if k in DRILLS}
-        for row in panel["rows"]:
-            row["values"] = drills(row["values"])
-        panel["rows"] = [row for row in panel["rows"] if row["values"]]
+            return {k: v for k, v in values.items() if k in DRILLS and k != "positioning"}
+        panel["rows"] = [dict(row, values=values) for row in panel["rows"]
+                         if (values := drills(row["values"]))]
         panel["best"] = drills(panel["best"])
         panel["next"] = trained
 
-    learning = saved.get("learning")
     if learning is not None:
         previous = Stability(learning.get("stability"))
         fresh = Stability()
