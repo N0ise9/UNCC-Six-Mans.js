@@ -17,6 +17,7 @@ from league_sequences import SequenceLessons
 from league_skill_schedule import SkillSchedule
 from league_world_data import HORIZONS, Samples
 from league_ball_blend import Blender
+from league_interactions import Interactions, WARMUP as INTERACTION_WARMUP
 
 
 WINDOW = 64
@@ -177,6 +178,8 @@ class World:
         self.optimizer = torch.optim.AdamW(self.models.parameters(), lr=.0005, weight_decay=.0001,
                                             fused=torch.device(device).type == "cuda")
         self.pending = None
+        self.pending_interactions = None
+        self.interactions = Interactions(device, saved and saved.get("interactions"))
         self.counts = dict.fromkeys(COUNTERS, 0)
         if saved is not None:
             if saved["version"] != 1 or set(saved["counts"]) != set(COUNTERS):
@@ -249,6 +252,7 @@ class World:
     def state(self):
         return dict(version=1, counts=dict(self.counts), models=self.models.state_dict(),
                     blender=self.blender.state(), beforeBlend=self.before_blend,
+                    interactions=self.interactions.state(),
                     boundedPaths=True, beforeBounds=self.before_bounds,
                     optimizer=self.optimizer.state_dict(), replay=list(self.replay.rows),
                     alternatives=list(self.alternatives.rows), shadow=dict(self.shadow),
@@ -259,7 +263,7 @@ class World:
 
     def report(self):
         return dict(version=1, **self.counts, replay=self.replay.result(),
-                    ballForecast=self.blender.report(),
+                    ballForecast=self.blender.report(), interactions=self.interactions.report(),
                     alternatives=self.alternatives.result(), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.report(),
                     review=self.review.state(), impact=self.impact.report(), lessons=self.lessons.counts.copy(),
@@ -280,7 +284,7 @@ class World:
         return tuple(outputs)
 
     def _blend(self, x, hidden, commands, action, base, contact, *, trace=None, train=False,
-               other=None):
+               other=None, audit=None, prior_only=False):
         if other is None and self.planner.forecast_updates:
             with torch.no_grad():
                 other = self.planner.model.cars(x, hidden, commands)[:2]
@@ -288,7 +292,16 @@ class World:
         output = motion, action[1]
         # Fit to full errors even outside the arena. Evaluation and planning
         # share the physically bounded path of each predictor.
-        return output if train else self.blender.project(x, output)
+        if train:
+            return output
+        prior, logits = self.blender.project(x, output)
+        if prior_only or not self.interactions.updates:
+            return prior, logits
+        refined, result = self.interactions.model(x, hidden, commands, prior, other,
+                                                  trace=trace, updates=self.interactions.updates)
+        if audit is not None:
+            audit.update(prior=prior, output=refined, result=result)
+        return refined, logits
 
     def forecast(self, x, hidden, commands, *, trace=None, other=None):
         """Same ball estimate for proposals, matched planner fitting and Brain."""
@@ -305,12 +318,16 @@ class World:
         return mixed, self.blender.project(batch.x, base)
 
     @torch.no_grad()
-    def validate(self, student, batch, *, grouped=False, cars=None, impact=None, rebound=None):
+    def validate(self, student, batch, *, grouped=False, cars=None, impact=None, rebound=None,
+                 interactions=None):
         if len(batch.x):
             hidden = self.embedding(student, batch)
             events = []
             action, base = self._raw(hidden, batch, events)
-            mixed = self._blend(batch.x, hidden, batch.actions, action, base, events[0])
+            audit = {}
+            mixed = self._blend(batch.x, hidden, batch.actions, action, base, events[0], audit=audit)
+            if interactions is not None and audit and not grouped:
+                self.interactions.observe(batch, interactions, events[0], **audit)
             base = self.blender.project(batch.x, base)
             output = mixed, base
             if impact is not None and not grouped:
@@ -337,7 +354,7 @@ class World:
 
     @torch.enable_grad()
     def learn(self, student, batch, *, simulation=False, grouped=False, cars=None, forecast_only=False,
-              impact=None, rebound=None):
+              impact=None, rebound=None, interactions=None):
         if not len(batch.x):
             return
         if grouped and (not simulation or len(batch.x) % COPIES):
@@ -354,10 +371,17 @@ class World:
         # Fit the mixture to the experts' pre-update errors. Never allow
         # the action path to train the independent no-command comparison.
         action = tuple(v.detach() for v in outputs[0])
-        mixed = self._blend(batch.x, hidden, batch.actions, action, outputs[1], events[0], train=True)
+        other = None
+        if self.planner.forecast_updates:
+            with torch.no_grad():
+                other = self.planner.model.cars(batch.x, hidden, batch.actions)[:2]
+        mixed = self._blend(batch.x, hidden, batch.actions, action, outputs[1], events[0],
+                            train=True, other=other)
         self.blender.learn(mixed[0], batch.motion, grouped)
         with torch.no_grad():
             mixed = self.blender.project(batch.x, mixed)
+        refined = self.interactions.learn(batch, hidden, mixed[0], other, interactions)
+        mixed = refined, mixed[1]
         losses = [objective(out, batch, grouped=grouped) for out in outputs]
         if impact is not None:
             losses.extend(league_impact.loss(event, out[0], batch.motion, impact, grouped)
@@ -380,6 +404,7 @@ class World:
         # Only a bounded training sample survives until the same game's
         # rehearsal. Keep all four members of every selected alternative.
         self.pending = Samples(*(v[:256].detach().clone() for v in batch)), grouped
+        self.pending_interactions = interactions[:256].detach().clone() if interactions is not None else None
 
     def supervision(self, student):
         """Teach the driver through a small auxiliary loss on the real outcome.
@@ -399,6 +424,14 @@ class World:
         action = torch.func.functional_call(model, frozen, (batch.x, hidden, batch.actions), {"trace": trace})
         with torch.no_grad():
             base = self.models[1](batch.x, hidden, torch.zeros_like(batch.actions))
-        output = self._blend(batch.x, hidden, batch.actions, action, base, trace["contact"])
+            other = (self.planner.model.cars(batch.x, hidden, batch.actions)[:2]
+                     if self.planner.forecast_updates else None)
+        output = self._blend(batch.x, hidden, batch.actions, action, base, trace["contact"],
+                             other=other, prior_only=True)
         weight = .1*min(1., (updates-WARMUP)/(FULL-WARMUP))
-        return weight*objective(output, batch, grouped=grouped)
+        loss = objective(output, batch, grouped=grouped)
+        if self.pending_interactions is not None and self.interactions.updates > INTERACTION_WARMUP:
+            ramp = min(1., (self.interactions.updates-INTERACTION_WARMUP)/FULL)
+            loss = loss+.12*ramp*self.interactions.supervision(
+                batch, hidden, output[0], other, self.pending_interactions)
+        return weight*loss
