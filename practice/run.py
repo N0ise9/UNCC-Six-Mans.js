@@ -62,6 +62,25 @@ def match_status():
 
 
 def status():
+    league = HOME / "competitive"
+    if (league / "enabled").is_file() and (league / "league/large.enabled").is_file():
+        print(f"Autonomous League | {league / 'league'}")
+        try:
+            report = json.loads((league / "status.json").read_bytes())
+        except FileNotFoundError:
+            print("Waiting for the first large network report.")
+            return
+        current = report.get("architecture") or {}
+        print(f"Last report {report.get('updatedAt', 'unknown')} | {report.get('phase', 'unknown')}")
+        if report.get("error"):
+            print(report["error"])
+        if current.get("large"):
+            update = current["offset"] + current["trained"]
+            print(f"Learner {update:,} | champion {current['champion']:,} | {current['stage']}")
+            print(f"Trained on {current['trained']:,} replays | {current['validation']:,} held out")
+            if current["stage"] != "practice":
+                print(f"Candidate {current['candidate']:,} | {current['games']}/{current['planned']} games")
+        return
     if (HOME / "academy/enabled").is_file():
         folder = HOME / "academy"
         try:

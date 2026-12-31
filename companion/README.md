@@ -149,13 +149,11 @@ Use the mechanics list to jump to a flight, recovery, carry, wall play or turn. 
 
 ### Studying successive matches on one Windows PC
 
-After [setting up practice](../practice/README.md#after-a-restart), double-click **Start Norm Practice.cmd** in the project folder to resume the study, Neural Norm training, replay sampling and the LAN watcher. **Practice AI** opens when the report is ready. During self-play, the dashboard shows the neural generation driving the cars. All copies use the same controller with independent observations.
+After [setting up practice](../practice/README.md#windows-setup), double-click **Start Norm Practice.cmd** to open the local study dashboard and resume the selected trainer. The large network uses **Autonomous League** for replay learning, simulations and [champion checks](../practice/README.md#qualifying-for-approval).
 
-Use [the quality checks](../practice/README.md#checking-progress) to compare the same simulated starts across measured generations. Review [qualification results](../practice/README.md#qualifying-for-approval) for independent tests against reference opponents and the incumbent in each mode. A LAN preview can be newer than the last approved model.
+Use [Learning progress](../practice/docs/autonomous-league.md#learning-progress) to compare the same held-out games between checks. [Brain](../practice/docs/autonomous-league.md#reading-the-large-network) shows decisions in training or LAN play. Start a [LAN session](../practice/docs/lan.md) separately. The default Norm driver uses the latest published champion.
 
-The **Practice AI** tab shows how [Neural Norm](../practice/README.md#neural-training) uses replays and simulations. It reports training progress, post-touch outcomes, joint passing and difficulty by mode. It checks `practice-data.js` every second by default and respects an explicit opt-out. The local study can run independently of the practice car.
-
-The [**Watch Norm** tab](../practice/README.md#watch-norm-attempt-a-drill) runs individual drills with a saved neural controller. Choose **Preview here** for a field view, or **Watch in Rocket League** to request ten simulated attempts in a private offline exhibition. Only the game button can request that exhibition. Return to the offline main menu first if a match is in progress.
+For installations that predate Academy, see [Practice AI and Watch Norm](../practice/docs/legacy-neural.md#watch-norm-attempt-a-drill).
 
 From the same source checkout, run `npm run review:study -- --watch` while playing to study the selected Companion account. The study reads Companion files and saved replays on this PC. It runs separately from the game and Companion. It cannot tell who is driving or read another program's internal predictions. Normal recordings, stats, sync and personal learning keep working. The study adds no Windows startup entry.
 

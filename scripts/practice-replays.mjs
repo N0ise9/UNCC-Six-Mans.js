@@ -1,86 +1,11 @@
-import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { addGame, modes, pairs, save } from "./practice-corpus.mjs";
-import { fitReplayMotion, poolReplayMotion } from "./practice-motion.mjs";
+import { save } from "./practice-corpus.mjs";
 import { sceneRefresh } from "./practice-scenes.mjs";
-
-const action = { release: "strike", keepClose: "control", closeDown: "challenge", hold: "shadow",
-  push: "support", cover: "cover" };
-const mean = a => a[1] / a[0];
-const variance = a => Math.max(0, a[2] / a[0] - mean(a) ** 2) / (a[0] - 1);
-
-// Compare the same choices within the same role and position. The separate
-// validation set must also favor the winner. These are associations, not
-// causal estimates, so they only break close calls in the driving policy.
-export function fitChoices(train, check) {
-  const values = {};
-  let compared = 0;
-  for (const [key, a] of Object.entries(train)) {
-    const state = key.slice(0, key.lastIndexOf("/"));
-    const [role, scenario, cover] = state.split("/");
-    const [left, right] = pairs[scenario];
-    if (!key.endsWith("/" + left)) continue;
-    const other = state + "/" + right;
-    const b = train[other], c = check[key], d = check[other];
-    if (!b || !c || !d || Math.min(a[0], b[0]) < 12 || Math.min(c[0], d[0]) < 6) continue;
-    compared++;
-    const delta = mean(a) - mean(b);
-    const test = mean(c) - mean(d);
-    if (Math.abs(delta) < Math.max(0.05, 2 * Math.sqrt(variance(a) + variance(b))) ||
-        Math.sign(delta) * test < 0.025) continue;
-    const winner = delta > 0 ? left : right;
-    if (winner === "push" && (scenario === "teammatePush" || role === "last" || cover === "0")) continue;
-    if (winner === "closeDown" && role === "last" && cover === "0") continue;
-    const bonus = Math.min(0.14, Math.abs(delta) * 0.5);
-    values[state] = [action[winner], action[delta > 0 ? right : left], +bonus.toFixed(4)];
-  }
-  return { values, compared };
-}
-
-export function includeStudy(corpus, games, duplicates = new Set()) {
-  const seen = new Set();
-  let used = 0;
-  for (const g of games) {
-    if (!g || !Number.isSafeInteger(g.at) || g.at <= 0 || !Number.isSafeInteger(g.end) ||
-        !modes.includes(g.size) || !Array.isArray(g.observations) || g.observations.length > 512) continue;
-    const key = g.size + "/" + g.at;
-    if (seen.has(key) || duplicates.has(key)) continue;
-    const digest = createHash("sha256").update("local-study/" + key).digest("hex");
-    if (addGame(corpus, digest, g.size, g.end - g.at, g.observations, g.motion)) {
-      seen.add(key);
-      used++;
-    }
-  }
-  return used;
-}
-
-export function fitReplays(snapshot, games = [], duplicates = new Set()) {
-  if (snapshot.through || snapshot.scanned !== snapshot.base) throw Error("Incomplete scan.");
-  // Study data can roll off. Re-merge it from scratch on a private copy.
-  const corpus = structuredClone(snapshot.corpus);
-  const local = includeStudy(corpus, games, duplicates);
-  const sharedMotion = poolReplayMotion(modes.map(size => corpus[size].train.motion));
-  const models = {};
-  for (const size of modes) {
-    const { train, check } = corpus[size];
-    const moves = fitReplayMotion(train.motion, check.motion, sharedMotion);
-    const choices = fitChoices(train.actions, check.actions);
-    models[size] = {
-      tactics: choices.values, motion: moves.values,
-      metrics: {
-        trained: train.games, held: check.games, decisions: train.decisions + check.decisions,
-        followups: train.followups + check.followups, movements: train.movements + check.movements,
-        compared: choices.compared, validated: Object.keys(choices.values).length, forecast: moves.metrics,
-      },
-    };
-  }
-  return { version: 1, library: snapshot.scanned - snapshot.skipped, skipped: snapshot.skipped, local, models };
-}
 
 const practiceDir = fileURLToPath(new URL("../practice/", import.meta.url));
 
@@ -99,8 +24,6 @@ export function neuralTrainer(dir = practiceDir, launch = spawn, watch = true) {
   });
 }
 
-// Only the neural worker consumes these snapshots. Keep the older rule
-// fitting helpers importable for archived data without running them here.
 export async function runLearner({ watch, train, collect, neural, stopped, wait = sleep, warn = console.warn }) {
   if (train && !neural) {
     throw Object.assign(Error("Neural training requires neural311 and neural_train.py."), { code: "ENEURAL" });

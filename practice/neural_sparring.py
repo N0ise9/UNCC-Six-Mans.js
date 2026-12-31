@@ -4,13 +4,14 @@ from pathlib import Path
 
 import numpy as np
 
+import nexto_source
+
 
 def available(folder):
     """Verify the local source without importing or executing any vendor files."""
-    from neural_teacher_pilot import NEXTO_FILES, verified_source
     try:
-        for name in NEXTO_FILES:
-            verified_source(Path(folder), name)
+        for name in nexto_source.NEXTO_FILES:
+            nexto_source.verified_source(Path(folder), name)
     except (OSError, TypeError, ValueError):
         return False
     return True
@@ -20,20 +21,18 @@ def available(folder):
 def _opponent(folder):
     # vendor() checks the bytes it actually loads, even after a successful
     # availability check. Never unpickle a user-selected checkpoint here.
-    from neural_teacher_pilot import NEXTO_FILES, translated, vendor
-    module, actions, model = vendor(folder, "Nexto", NEXTO_FILES)
+    module, actions, model = nexto_source.vendor(folder)
     for param in model.parameters():
         param.requires_grad_(False)
     lookup = actions.make_lookup_table()
     lookup.setflags(write=False)
-    return module, model, lookup, tuple(map(translated, lookup))
+    return module, model, lookup, tuple(map(nexto_source.translated, lookup))
 
 
 class NextoTeam:
     """One CPU inference for the selected RocketSim seats on a single side."""
 
     def __init__(self, folder, sim, slots):
-        from neural_teacher_pilot import seat_order
         self.sim, self.slots = sim, tuple(slots)
         n = len(sim._cars)
         if (not self.slots or any(type(i) is not int or not 0 <= i < n for i in self.slots)
@@ -43,16 +42,15 @@ class NextoTeam:
         self.obs = module.NextoObsBuilder()
         self.quat = module.rotation_to_quaternion
         self.previous = np.zeros((len(self.slots), 8), dtype=np.float32)
-        self.order = np.asarray([seat_order(sim, i) for i in self.slots])
+        self.order = np.asarray([nexto_source.seat_order(sim, i) for i in self.slots])
         self.rows = np.arange(len(self.slots))[:, None]
 
     def _inputs(self, frame):
         import torch
-        from neural_teacher_pilot import nexto_views
         # Build all perspectives once, then give each driver the same entity
         # order as its single-seat counterpart (self, allies, opponents).
         n = self.order.shape[1]
-        views = nexto_views(self.sim, frame, range(n), self.obs, self.quat)
+        views = nexto_source.nexto_views(self.sim, frame, range(n), self.obs, self.quat)
         selected = [views[i] for i in self.slots]
         self.obs.add_actions(selected, self.previous)
         q, entities, mask = [np.concatenate(column, dtype=np.float32) for column in zip(*selected)]

@@ -37,7 +37,7 @@ class Views:
 
         module = _opponent(HOME / "sparring" / "nexto")[0]
         builder = module.NextoObsBuilder()
-        # Match neural_teacher_pilot.pad_values even where the published
+        # Match nexto_source.pad_values even where the published
         # location is rounded differently from the native pad center.
         native = {(x, round(y / 10), i >= 28): i for i, (x, y) in enumerate(PADS)}
         pad_order = [native[round(x), round(y / 10), z > 72]

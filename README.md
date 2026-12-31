@@ -12,9 +12,9 @@ Each guild is isolated from the others:
 
 The bot uses one shared Discord client and one shared outbound work scheduler so post-ack message edits, follow-up replies, and status updates stay coordinated across guilds.
 
-## Norm practice car
+## Norm training and LAN play
 
-The [offline practice car](practice/README.md) learns tactical choices during simulated drills and RLBot exhibitions. Its training files stay on the host PC. The Discord bot and Companion run independently.
+Start [Autonomous League](practice/README.md) with **Start Norm Practice.cmd**. Norm learns from replays and simulated matches on the training PC. **Play Rocket League with Norm.cmd** starts the separate LAN session. The Discord bot and Companion run independently.
 
 ## Norm Companion App
 

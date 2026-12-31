@@ -35,6 +35,7 @@ function fixture() {
   window.fetch = async (url, options) => {
     const route = new URL(url).pathname;
     window.calls.push({ url, options, route, endpoint: window.endpoint });
+    if (route === "/resources") return { ok: true, json: () => ({}) };
     if (window.offline) throw Error();
     if (window.failure) return { ok: false, json: () => ({ error: "Generation unavailable." }) };
     if (route.startsWith("/lan/save/")) {
@@ -57,6 +58,8 @@ async function verify() {
     $(id).dispatchEvent(new Event("change"));
   };
   const layout = () => check(document.documentElement.scrollWidth <= innerWidth + 1, "Overflow at " + innerWidth);
+  // The shared header can poll hardware independently of the LAN tab.
+  const lineupRequests = () => window.calls.filter((c) => c.route !== "/resources");
   const saves = () => window.calls.filter((c) => c.route.startsWith("/lan/save/")).map((c) => c.route);
   const save = $("lanSave"), scan = $("lanScan"), blue = $("lanBlueModel"), orange = $("lanOrangeModel");
   const refresh = async () => {
@@ -65,13 +68,13 @@ async function verify() {
   };
   try {
     if (location.hash !== "#lan") {
-      check(!window.calls.length, "Scanned outside LAN teams");
+      check(!lineupRequests().length, "Scanned outside LAN teams");
       document.querySelector('a[href="#lan"]').click();
     }
     await until(() => !$("lan").hidden && !blue.disabled);
     check($("studyNav").hidden && $("overview").hidden && $("practice").hidden && $("watch").hidden &&
       document.querySelector('.tabs a[aria-current="page"]').hash === "#lan", "Wrong tab");
-    check(window.calls.length === 1 && window.calls[0].route === "/lan/list", "Wrong initial request");
+    check(lineupRequests().length === 1 && lineupRequests()[0].route === "/lan/list", "Wrong initial request");
     check(blue.value === "norm" && orange.value === "norm" && blue.options[0].text === "Latest generation" &&
       blue.options[1].value === "norm-230225" && save.disabled, "Wrong default or generation order");
     check($("lanActive").hidden && !$("lanNexto").hidden && $("lanHost").textContent.includes("running"), "Wrong host state");
@@ -122,8 +125,9 @@ async function verify() {
     window.offline = true;
     await refresh();
     check(save.disabled && blue.disabled && $("lanMessage").textContent.includes("Start Norm Practice"), "Allowed stale controls");
-    for (const { url, options, endpoint } of window.calls) {
-      check(url.startsWith("http://127.0.0.1:" + endpoint.port + "/lan/") && options.method === "POST" &&
+    for (const { url, options, endpoint, route } of window.calls) {
+      check((route === "/resources" || route.startsWith("/lan/")) &&
+        url === "http://127.0.0.1:" + endpoint.port + route && options.method === "POST" &&
         options.headers["X-Norm-Token"] === endpoint.token && !options.body && options.credentials === "omit" &&
         options.redirect === "error" && options.referrerPolicy === "no-referrer", "Unsafe request");
     }

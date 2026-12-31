@@ -51,7 +51,7 @@ class Sparring:
     def drive(self, f, controls):
         inputs = self.view(f.cars, f.ball, f.pads, self.previous)
         self.previous.copy_(self.rival.pick(inputs))
-        # Same eight axes and buttons as neural_teacher_pilot.translated.
+        # Same eight axes and buttons as nexto_source.translated.
         # Overwrite *after* the selector, even on the first kickoff frame.
         controls.view(-1, 8).index_copy_(0, self.seats, self.previous)
 
