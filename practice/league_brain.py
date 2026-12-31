@@ -8,9 +8,14 @@ import torch
 
 from gpu_match import HZ
 from gpu_observations import _constants, _flight
-from match_brain import _activity, _axes
+from match_brain import _activity, _attitude, _axes
 from match_moves import Decision, STATE, center
 from policy import save_snapshot
+
+
+# RocketGPU's default CarConfig uses the published dimensions plus the
+# collision margin of 2.5 units per full dimension. The offset is local.
+GPU_HITBOX = (120.50738, 86.69941, 38.659073, 13.87566, 0., 20.754988)
 
 
 def watch(home, generation, update):
@@ -75,6 +80,7 @@ class Trace:
                 value, reward, actions, credits, boost, raw=None, moves=None):
         frames = []
         me = getattr(self, "car", size*side)
+        roster = (me, *(j for j in range(2*size) if j != me))
         for i, state in enumerate(states):
             cars = state[11:].reshape(-1, 19)
             def car(j):
@@ -99,7 +105,9 @@ class Trace:
                 value=round(float(value[i]), 4), reward=round(float(reward[i]), 5),
                 credits=[round(float(v), 6) for v in credits[i]],
                 ball=list(map(round, state[2:8])), path=route,
-                cars=[car(me), *(car(j) for j in range(2*size) if j != me)],
+                cars=[car(j) for j in roster],
+                attitude=[None if cars[j, 18] else _attitude(cars[j, 9:15]) for j in roster],
+                hitboxes=[GPU_HITBOX]*len(roster),
                 read=[round(float(cars[me, 15]), 3), round(hypot(*cars[me, 3:6])),
                       round(float(y[21])*3, 3), round(float(y[21])*3+float(y[25])*4, 3),
                       int(y[27]), int(y[13]), round(float(y[26])*2)]))

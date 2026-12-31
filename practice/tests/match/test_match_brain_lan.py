@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+from math import pi
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,7 @@ from time import time
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from rlbot import config
+from rlbot import config, flat
 
 from arena import Controls
 from bot import AGENT_ID, MatchBot
@@ -81,7 +82,10 @@ class LanBrainTests(TestCase):
         client.initialize()
         for second, mode in enumerate(("learner", "champion"), start=1):
             self.session.control_mode = mode
-            client.get_output(packet(float(second), name="Private bot name"))
+            client.get_output(packet(float(second), name="Private bot name",
+                                     physics=flat.Physics(rotation=flat.Rotator(.5*pi, 0., .5*pi)),
+                                     hitbox=flat.BoxShape(121., 84., 38.),
+                                     hitbox_offset=flat.Vector3(14., 0., 21.)))
             self.brain.pending.result(5)
             data = json.loads(self.path.read_bytes())
             self.assertEqual((data["source"], data["generation"], data["mode"]), ("lan", 17, 1))
@@ -91,6 +95,8 @@ class LanBrainTests(TestCase):
             self.assertIsNone(row["reward"])
             self.assertEqual([car[0] for car in row["cars"]], [0, 1])
             self.assertTrue(all(len(car) == 6 for car in row["cars"]))
+            self.assertEqual(row["hitboxes"], [[121., 84., 38., 14., 0., 21.], None])
+            self.assertEqual(row["attitude"], [[0., 0., 1., 0., 1., 0.], None])
             self.assertNotIn("Private bot name", self.path.read_text())
             self.session.experience.offer.assert_not_called()
         client.match_config.freeplay = True

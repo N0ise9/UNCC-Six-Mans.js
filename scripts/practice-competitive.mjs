@@ -722,6 +722,29 @@ function adaptivePractice(row) {
   return { version:1, batches:row.batches, updates:row.updates, skills, defense };
 }
 
+function tacticalForecasts(row) {
+  const counts = ["updates", "replaySamples", "simulationSamples", "goals", "transfers"];
+  if (row?.version !== 1 || !counts.every(key => count(row[key]))) return;
+  const result = {version:1, ...Object.fromEntries(counts.map(key => [key, row[key]]))};
+  for (const source of ["validation", "simulation"]) {
+    const data = row[source];
+    if (!count(data?.batches) || data.batches > 64 || !Array.isArray(data.horizons) ||
+        (data.horizons.length !== 4 && (data.batches || data.horizons.length))) return;
+    const horizons = [];
+    for (const [i, h] of data.horizons.entries()) {
+      if (h?.ms !== (i+1)*1000 || !count(h.samples) || !count(h.goals)) return;
+      const values = {ms:h.ms, samples:h.samples, goals:h.goals};
+      for (const key of ["ball", "car", "ballBase", "carBase", "first", "second", "possession", "opponent", "goal"]) {
+        if (h[key] !== null && !points(h[key])) return;
+        values[key] = h[key];
+      }
+      horizons.push(values);
+    }
+    result[source] = {batches:data.batches, horizons};
+  }
+  return result;
+}
+
 function worldModel(row) {
   const keys = ["updates","replaySamples","simulationSamples","trainingGroups","transfers"];
   if (row?.version !== 1 || !keys.every(k => count(row[k])) || row.transfers > row.updates) return;
@@ -736,6 +759,8 @@ function worldModel(row) {
   if (ball) result.ballForecast = ball;
   const interactions = interactionForecast(row.interactions);
   if (interactions) result.interactions = interactions;
+  const tactics = tacticalForecasts(row.tactics);
+  if (tactics) result.tactics = tactics;
   if (record(row.impact))
     result.impact = { replay:contactScores(row.impact.replay), matched:contactScores(row.impact.matched) };
   const lessons = ["attack","defense","generated","updates","uses"];
@@ -756,6 +781,7 @@ function worldModel(row) {
     }
     const review = shadowReview(row.review);
     if (review) result.review = review;
+    if (count(row.reviewSince)) result.reviewSince = row.reviewSince;
   }
   return result;
 }

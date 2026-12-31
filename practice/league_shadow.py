@@ -5,6 +5,8 @@ are available. No future frames or realized rewards enter the ranking.
 """
 import numpy as np
 
+import league_tactics_cpu as tactics_cpu
+
 
 PLAYS = 8
 SLOTS = 6  # 200 ms at 30 Hz
@@ -200,7 +202,46 @@ def frames(x, actions, side, updates, predict):
         _activity(rows, trace, choice, sign)
         if details is not None and "interaction.updates" in trace:
             _interactions(rows, trace, choice, sign, valid)
+        if details is not None and "tactics" in trace:
+            _tactics(rows, trace["tactics"], choice, sign, valid, ball, car)
     return rows
+
+
+def _tactics(rows, trace, choice, sign, valid, ball, car):
+    """Keep all eight alternatives, packing hidden layers for the selected play only."""
+    from league_brain_activity import _pack
+    updates, scene, states, raw = trace
+    n = len(rows)
+    if (type(updates) is not int or updates < tactics_cpu.WARMUP or
+            scene.shape != (n*PLAYS, 192) or states.shape != (n*PLAYS, 4, 96) or
+            raw.shape != (n*PLAYS, 4, 31)):
+        raise ValueError("Invalid tactical activity")
+    ids = np.arange(n)*PLAYS+choice
+    # Gather a whole clip on device, with a single transfer for the new data.
+    if isinstance(scene, np.ndarray):
+        data = np.concatenate((scene[ids], states[ids].reshape(n, -1), raw.reshape(n, -1)), 1)
+    else:
+        import torch
+        ids = torch.as_tensor(ids, device=scene.device)
+        data = torch.cat((scene.index_select(0, ids), states.index_select(0, ids).flatten(1),
+                          raw.reshape(n, -1)), 1).detach().cpu().numpy()
+    if not np.isfinite(data).all():
+        raise ValueError("Nonfinite tactical activity")
+    raw = data[:, 576:].reshape(n, PLAYS, 4, 31)
+    activity = zip(_pack(data[:, :192], 0), _pack(data[:, 192:576], 0),
+                   _pack(raw[np.arange(n), choice].reshape(n, -1), 0), strict=True)
+    cars, balls, errors, *probs = tactics_cpu.decode(raw, ball, car, sign)
+    first, second, possession, goal, opponents = (v.astype(float).round(5).tolist() for v in probs)
+    for i, (row, net) in enumerate(zip(rows, activity, strict=True)):
+        row["tacticalActivity"] = list(net)
+        slots = np.flatnonzero(valid[i, 2:]).tolist()
+        for j, play in enumerate(row["options"]):
+            play["tactics"] = dict(updates=updates, horizons=[
+                dict(ms=ms, car=cars[i, j, k].tolist(), ball=balls[i, j, k].tolist(),
+                     carError=int(errors[i, j, k, 0]), ballError=int(errors[i, j, k, 1]),
+                     first=first[i][j][k], second=second[i][j][k], possession=possession[i][j][k],
+                     goal=goal[i][j][k], opponents=[opponents[i][j][k][s] for s in slots])
+                for k, ms in enumerate((1000, 2000, 3000, 4000))])
 
 
 # Inference-only telemetry for the selected proposal. The full eight paths
@@ -326,6 +367,9 @@ def predictor(world, x, hidden, *, capture=False):
                                        .register_forward_hook(observe(key)))
                 other = model.cars(sx, sh, commands)[:2]
                 outputs = world.forecast(sx, sh, commands, trace=trace, other=other)
+                tactics = getattr(world, "tactics", None)
+                if trace is not None and tactics is not None and tactics.updates >= tactics_cpu.WARMUP:
+                    trace["tactics"] = (tactics.updates, *tactics.model(sx, sh, commands, *outputs))
                 outputs += model.forecast(sx, sh, driver, commands, outputs, other=other)
             finally:
                 for handle in handles:

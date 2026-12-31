@@ -115,6 +115,7 @@ def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=Non
         totals = totals+GOAL*(missing > 0)-CONCEDE*(missing < 0)
         if evidence is not None:
             evidence.update(credits=torch.stack(credits[steps:steps+2*HZ]), ids=ids,
+                            score_events=scores[steps:],
                             goals=goals, valid=valid, scored=first)
     return inputs, commands, changed, totals, keep, samples, goals
 

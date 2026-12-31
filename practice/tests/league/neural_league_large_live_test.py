@@ -153,9 +153,14 @@ class LargeLive(TestCase):
         view = DesignTrace(Trace(self.home, 55, 850), "large", 0, 1, 1)
         state = SimpleNamespace(ball=torch.zeros(1, 9), cars=torch.zeros(1, 2, 19),
                                 scores=torch.zeros(1, 2), events=torch.zeros(1, 2, 7))
+        state.cars[0, 0, 9:15] = torch.tensor([0., 1., 0., 0., 0., -1.])
+        state.cars[0, 1, 9:15] = torch.tensor([0., 0., 1., -1., 0., 0.])
         score = SimpleNamespace(credits=torch.zeros(1, 2, 8))
         rows = []
         for i in range(3):
+            if i == 1:
+                state.cars[0, 1, 18] = 1.
+                state.cars[0, 0, 9:15] = 0.
             row = SimpleNamespace(x=torch.zeros(2, INPUTS), past=torch.zeros(2, *league_memory.SHAPE),
                                   a=torch.zeros(2, 8), earned=torch.zeros(2), value=torch.zeros(2),
                                   terminal=torch.tensor([False, i == 1]))
@@ -175,6 +180,10 @@ class LargeLive(TestCase):
         self.assertEqual((clip["architecture"], clip["hiddenWidth"]), ("large", 512))
         self.assertEqual(len(clip["frames"]), 2)
         first = clip["frames"][0]
+        self.assertEqual(first["attitude"], [[0., 0., 1., -1., 0., 0.], [0., 1., 0., 0., 0., -1.]])
+        self.assertEqual(clip["frames"][1]["attitude"], [None, None])
+        self.assertEqual(len(first["hitboxes"]), 2)
+        self.assertEqual(first["hitboxes"][0], (120.50738, 86.69941, 38.659073, 13.87566, 0., 20.754988))
         self.assertEqual((len(first["h1"]), len(first["h2"])), (96, 96))
         self.assertEqual(len(b64decode(first["network"])), WIDTH)
         hidden = self.model(row.x, row.past)[1]

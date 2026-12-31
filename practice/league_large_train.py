@@ -178,6 +178,7 @@ class LargeTraining(Search):
         if "world" in s and (not saved or not saved.get("world")):
             raise ValueError("Missing trained world model")
         self.world = World(student.bias.device, saved and saved.get("world"))
+        self.world.start_reward_review(s["offset"]+s["trained"])
         self.teams = Teamwork(self.home, s, student.bias.device)
         s["world"] = self.world.report()
         s.update(regulationSeats=GROUP*SEATS, history=league_memory.SHORT,

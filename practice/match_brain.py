@@ -1,5 +1,5 @@
 """One anonymous, disposable decision trace. No weights or labels leave the trainer."""
-from math import hypot
+from math import cos, hypot, isfinite, sin
 from time import time, time_ns
 
 import numpy as np
@@ -18,6 +18,23 @@ def _activity(row):
 def _axes(command):
     return [round(float(v), 4) for v in (command.throttle, command.steer, command.pitch,
                                         command.yaw, command.roll)]
+
+
+def _attitude(axes):
+    """World-space forward and roof vectors, including vertical and inverted cars."""
+    fx, fy, fz, ux, uy, uz = map(float, axes)
+    if (abs(fx*fx+fy*fy+fz*fz-1.) < .005 and abs(ux*ux+uy*uy+uz*uz-1.) < .005
+            and abs(fx*ux+fy*uy+fz*uz) < .005):
+        return [round(x, 5) for x in (fx, fy, fz, ux, uy, uz)]
+
+
+def _orientation(c):
+    if c.demolished or not all(map(isfinite, (c.pitch, c.yaw, c.roll))):
+        return None
+    cp, sp = cos(c.pitch), sin(c.pitch)
+    cy, sy = cos(c.yaw), sin(c.yaw)
+    cr, sr = cos(c.roll), sin(c.roll)
+    return _attitude((cp*cy, cp*sy, sp, -cr*sp*cy-sr*sy, -cr*sp*sy+sr*cy, cp*cr))
 
 
 def decision(weights, x, frame, command, tick, reward=None, *, expected=None, move=None):
@@ -64,13 +81,16 @@ def decision(weights, x, frame, command, tick, reward=None, *, expected=None, mo
     route = [list(map(round, p)) for _, p in path[5::6]]
     if len(path) % 6:
         route.append(list(map(round, path[-1][1])))
+    roster = (frame.me, *frame.others)
     row = dict(tick=int(tick), clock=None if frame.remaining is None else round(frame.remaining, 2),
                 score=list(map(int, frame.scores)), inputs=_activity(x), h1=_activity(h1), h2=_activity(h2),
                 action=_axes(command)+[int(command.jump), int(command.boost), int(command.handbrake)],
                 policy=_axes(center)+[round(float(v), 4) for v in chance], value=round(float(out[-1]), 4),
                 reward=None if reward is None else round(float(reward), 5),
                 ball=list(map(round, (*frame.ball, *frame.velocity))),
-                cars=[car(c) for c in (frame.me, *frame.others)], path=route,
+                cars=[car(c) for c in roster], path=route,
+                attitude=[_orientation(c) for c in roster],
+                hitboxes=[c.hitbox for c in roster],
                 read=[round(frame.me.boost, 1), round(hypot(*frame.me.vel)),
                       round(float(x[21])*3, 3), round(float(x[21])*3+float(x[25])*4, 3),
                       int(x[27]), int(x[13]), round(float(x[26])*2)])

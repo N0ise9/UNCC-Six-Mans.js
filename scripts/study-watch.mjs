@@ -29,6 +29,17 @@ const { attachDecisionStates } = require("../src/runtime/walkthroughOutcomes.ts"
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const script = (name, obj) => "window." + name + "=" + JSON.stringify(obj).replaceAll("<", "\\u003c") + ";\n";
 const template = (name) => fs.readFileSync(path.join(project, "scripts", name), "utf8");
+// Bundle once for the local file:// dashboard. The 2D view and the learner
+// never load a WebGL renderer. The browser needs no network connection.
+export function spectatorBundle() {
+  const { outputFiles } = require("esbuild").buildSync({
+    entryPoints: [path.join(project, "scripts", "study-spectator.js")],
+    bundle: true, format: "iife", globalName: "NormSpectator", minify: true,
+    write: false, platform: "browser", target: "es2022", legalComments: "inline",
+  });
+  const license = fs.readFileSync(path.join(path.dirname(require.resolve("three")), "..", "LICENSE"), "utf8");
+  return "/*\n" + license + "\n*/\n" + outputFiles[0].text;
+}
 const json = (file, fallback) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : fallback);
 const slotCount = 6;
 const first = (a, b) => a.at - b.at;
@@ -435,6 +446,11 @@ async function main() {
   const controlsFile = path.join(root, "training-controls.js");
   let controls;
   try {
+    try {
+      save(path.join(root, "study-spectator.js"), spectatorBundle());
+    } catch (error) {
+      console.warn("3D camera unavailable. Continuing in 2D.", error.message);
+    }
     const local = path.join(process.env.LOCALAPPDATA, "Norm Practice");
     const folder = fs.existsSync(local) ? fs.realpathSync.native(local) : local;
     const academy = fs.existsSync(path.join(folder, "academy", "enabled"));

@@ -45,6 +45,28 @@ function signedPacket(text, size) {
   return data.length === size && !data.includes(128) && data.toString("base64") === text;
 }
 
+const distribution = (values, size) => vector(values, size, p => range(p, 1)) &&
+  Math.abs(values.reduce((a, b) => a+b, 0)-1) <= .0001;
+
+// Keep each proposal independent. Invalid extra predictions must never
+// remove a valid short forecast, or shift opponent indices in an uneven game.
+function tacticalForecast(data, forecast) {
+  if (!forecast || !count(data?.updates) || !data.updates ||
+      !Array.isArray(data.horizons) || data.horizons.length !== 4) return;
+  const rivals = forecast.others.filter(c => !c.ally).length;
+  const horizons = [];
+  for (const [i, row] of data.horizons.entries()) {
+    if (row?.ms !== (i+1)*1000 || !position(row.ball) || !position(row.car) ||
+        !range(row.ballError, 50_000) || !range(row.carError, 50_000) ||
+        !distribution(row.first, 4) || !distribution(row.second, 4) ||
+        !distribution(row.possession, 3) || !distribution(row.goal, 3) ||
+        !vector(row.opponents, rivals, values => distribution(values, 3))) return;
+    const { ms, ball, car, ballError, carError, first, second, possession, goal, opponents } = row;
+    horizons.push({ ms, ball, car, ballError, carError, first, second, possession, goal, opponents });
+  }
+  return { updates:data.updates, horizons };
+}
+
 // Only the planner's pick has conditional paths. Match the visible cars in
 // that exact proposal, including LAN games with uneven teams or demolitions.
 function interactionTrace(row, forecast) {
@@ -76,6 +98,7 @@ function shadowPlan(row, driver, ownSize, rivalSize) {
     const { kind, score, action, ball, car, touch } = play;
     if (!learned && kind === "learned") return;
     const forecast = learned && forecastDetails(play.forecast, ownSize, rivalSize);
+    const tactics = tacticalForecast(play.tactics, forecast);
     const blend = learned && vector(play.blend,3,v => range(v,1)) &&
       Math.abs(play.blend.reduce((a,b) => a+b,0)-1) <= .0001;
     const hit = play.impact;
@@ -84,6 +107,7 @@ function shadowPlan(row, driver, ownSize, rivalSize) {
       vector(hit.touch,4,v => range(v,1)) && Math.abs(hit.touch.reduce((a,b)=>a+b,0)-1) <= .0001
       ? { ms:hit.ms, velocity:hit.velocity, touch:hit.touch } : null;
     options.push({ kind, score, action, ball, car, touch, ...(forecast ? { forecast } : {}),
+      ...(tactics ? { tactics } : {}),
       ...(impact ? { impact } : {}), ...(blend ? { blend:play.blend } : {}) });
   }
   const result = { version:1, updates:row.updates, choice:row.choice, options, ...(learned ? { learned } : {}) };
@@ -91,6 +115,9 @@ function shadowPlan(row, driver, ownSize, rivalSize) {
     result.network = row.network;
     const interactions = interactionTrace(row.interactions, options[row.choice].forecast);
     if (interactions) result.interactions = interactions;
+    if (options[row.choice].tactics &&
+        vector(row.tacticalActivity, 3, (data, i) => signedPacket(data, [192,384,124][i])))
+      result.tacticalActivity = row.tacticalActivity;
   }
   return result;
 }
@@ -137,7 +164,21 @@ function frame(row, side, ownSize, rivalSize, lan) {
   const [boost, speed, eta, rival, danger, kickoff, role] = read;
   if (!range(boost, 100) || !range(speed, 3000) || !range(eta, 3) || !range(rival, 4) ||
       !bit(danger) || !bit(kickoff) || ![0, 1, 2].includes(role)) return null;
-  return { tick, clock, score, inputs, h1, h2, action, policy, value, reward, ball, cars, path, read };
+  const data = { tick, clock, score, inputs, h1, h2, action, policy, value, reward, ball, cars, path, read };
+  // Legacy clips have yaw alone. A malformed pose or box loses only its
+  // optional geometry and can never shift another car into that seat.
+  if (Array.isArray(row.attitude) && row.attitude.length === cars.length) {
+    data.attitude = row.attitude.map((axes, i) => {
+      if (cars[i][5] || !vector(axes, 6, v => within(v, 1.005))) return null;
+      const [x,y,z,u,v,w] = axes;
+      return Math.abs(x*x+y*y+z*z-1) < .006 && Math.abs(u*u+v*v+w*w-1) < .006 &&
+        Math.abs(x*u+y*v+z*w) < .006 ? axes : null;
+    });
+  }
+  if (Array.isArray(row.hitboxes) && row.hitboxes.length === cars.length)
+    data.hitboxes = row.hitboxes.map(box =>
+      vector(box, 6, (v, i) => i < 3 ? v > 0 && range(v, 300) : within(v, 150)) ? box : null);
+  return data;
 }
 
 const clipLimit = 15 * 15; // 15 seconds at 15 decisions per second.
@@ -273,8 +314,8 @@ export function brainReader(home) {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
       // Up to five additional car paths and errors per proposal, still
       // bounded to six LAN frames or one 225-decision self-play clip.
-      // Each pick adds 2,304 activity bytes and up to seven conditional paths.
-      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 380_000 : 13_200_000))
+      // Each of the eight proposals can carry four more tactical deadlines.
+      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 500_000 : 18_000_000))
         return { sample: null };
       // Reuse the validated projection across polls, including when paused.
       const stamp = [stat.ino, stat.mtimeMs, stat.size].join("/");

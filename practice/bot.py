@@ -30,9 +30,15 @@ def vector(value: flat.Vector3) -> Vec:
 def car(index: int, player: flat.PlayerInfo) -> Car:
     body = player.physics
     rot = body.rotation
+    box, offset = getattr(player, "hitbox", None), getattr(player, "hitbox_offset", None)
+    shape = None
+    if box is not None and offset is not None:
+        values = (box.length, box.width, box.height, *vector(offset))
+        if min(values[:3]) > 0. and all(map(isfinite, values)):
+            shape = values
     return Car(index, player.team, vector(body.location), vector(body.velocity),
                rot.yaw, player.boost, player.air_state == flat.AirState.OnGround,
-               rot.pitch, rot.roll, player.demolished_timeout > 0, vector(body.angular_velocity))
+               rot.pitch, rot.roll, player.demolished_timeout > 0, vector(body.angular_velocity), shape)
 
 
 def flip(player: flat.PlayerInfo) -> bool:

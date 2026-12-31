@@ -20,6 +20,7 @@ from league_skill_schedule import SkillSchedule
 from league_world_data import HORIZONS, Samples
 from league_ball_blend import Blender
 from league_interactions import Interactions, WARMUP as INTERACTION_WARMUP
+from league_tactics import Tactics, WARMUP as TACTICAL_WARMUP
 
 
 WINDOW = 64
@@ -38,6 +39,7 @@ class _Transfer(NamedTuple):
     seen: int         # Total replay origins across this game's chunks.
     grouped: bool     # Only the simulation suffix can contain matched groups.
     competitive: int
+    tactics: torch.Tensor | None
 
 
 def _strata(size, take, device, rng, group=1):
@@ -54,7 +56,7 @@ def _strata(size, take, device, rng, group=1):
 
 
 @torch.no_grad()
-def _stage(previous, batch, labels, simulation, grouped, competitive, update):
+def _stage(previous, batch, labels, simulation, grouped, competitive, update, tactics=None):
     """Bound the same-game sample without dropping earlier chunks or human play.
 
     The replay corpus and regulation/alternative fields have separate example
@@ -78,20 +80,27 @@ def _stage(previous, batch, labels, simulation, grouped, competitive, update):
     keep = min(prior, TRANSFER_LIMIT-take)
     idx = _strata(n, take, batch.x.device, rng, group)
     sample = Samples(*(v.index_select(0, idx) for v in batch))
-    events = None if labels is None else labels.index_select(0, idx)
     measured = int(competitive.index_select(0, idx).sum()) if competitive is not None else 0
     if keep:
         old = _strata(prior, keep, batch.x.device, rng)
         sample = Samples(*(torch.cat((v.index_select(0, old), w))
                            for v, w in zip(previous.batch, sample, strict=True)))
-        earlier = previous.interactions
-        if earlier is not None or events is not None:
-            if earlier is None:
-                earlier = events.new_full((prior, *events.shape[1:]), torch.nan)
-            if events is None:
-                events = earlier.new_full((take, *earlier.shape[1:]), torch.nan)
-            events = torch.cat((earlier.index_select(0, old), events))
-    return _Transfer(sample, events, keep if simulation else keep+take, seen, grouped, measured)
+
+    def subset(values, key):
+        events = None if values is None else values.index_select(0, idx)
+        if not keep:
+            return events
+        earlier = getattr(previous, key)
+        if earlier is None and events is None:
+            return None
+        if earlier is None:
+            earlier = events.new_full((prior, *events.shape[1:]), torch.nan)
+        if events is None:
+            events = earlier.new_full((take, *earlier.shape[1:]), torch.nan)
+        return torch.cat((earlier.index_select(0, old), events))
+
+    return _Transfer(sample, subset(labels, "interactions"), keep if simulation else keep+take,
+                     seen, grouped, measured, subset(tactics, "tactics"))
 
 
 def _exposure(saved):
@@ -259,6 +268,7 @@ class World:
         self.pending = None
         self.exposure = _exposure(saved.get("exposure") if saved else None)
         self.interactions = Interactions(device, saved and saved.get("interactions"))
+        self.tactics = Tactics(device, saved and saved.get("tactics"))
         self.counts = dict.fromkeys(COUNTERS, 0)
         if saved is not None:
             if saved["version"] != 1 or set(saved["counts"]) != set(COUNTERS):
@@ -313,10 +323,22 @@ class World:
         # Preserve the previous audit separately. Its scoreboard stopped
         # at demos, and it sampled no attacking or pre-shot replay starts.
         self.prior_review = saved.get("priorReview") if saved else None
+        self.review_since = saved.get("reviewSince") if saved else None
+        self.before_rewards = saved.get("beforeRewards") if saved else None
         if saved and "review" in saved and "lessons" not in saved:
             self.prior_review = dict(review=self.review.state(), shadow=self.shadow.copy())
             self.review = Review()
             self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
+
+    def start_reward_review(self, update):
+        # Old two-second deltas include superseded reward weights. Retain
+        # the entire audit without presenting it as a new-policy comparison.
+        if self.review_since is None:
+            self.before_rewards = dict(review=self.review.state(), shadow=self.shadow.copy())
+            self.review = Review()
+            self.shadow = dict.fromkeys(self.shadow, 0)
+            self.shadow["version"] = 1
+            self.review_since = update
 
     def record_shadow(self, result):
         keys = ("origins", "changed", "won", "lost", "tied")
@@ -332,7 +354,8 @@ class World:
         return dict(version=1, counts=dict(self.counts), models=self.models.state_dict(),
                     exposure=self.exposure.copy(),
                     blender=self.blender.state(), beforeBlend=self.before_blend,
-                    interactions=self.interactions.state(),
+                    interactions=self.interactions.state(), tactics=self.tactics.state(),
+                    reviewSince=self.review_since, beforeRewards=self.before_rewards,
                     boundedPaths=True, beforeBounds=self.before_bounds,
                     optimizer=self.optimizer.state_dict(), replay=list(self.replay.rows),
                     alternatives=list(self.alternatives.rows), shadow=dict(self.shadow),
@@ -345,6 +368,7 @@ class World:
         return dict(version=1, **self.counts, replay=self.replay.result(),
                     exposure=dict(version=1, **self.exposure),
                     ballForecast=self.blender.report(), interactions=self.interactions.report(),
+                    tactics=self.tactics.report(), reviewSince=self.review_since,
                     alternatives=self.alternatives.result(), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.report(),
                     review=self.review.state(), impact=self.impact.report(), lessons=self.lessons.counts.copy(),
@@ -400,7 +424,7 @@ class World:
 
     @torch.no_grad()
     def validate(self, student, batch, *, grouped=False, cars=None, impact=None, rebound=None,
-                 interactions=None):
+                 interactions=None, tactics=None):
         if len(batch.x):
             hidden = self.embedding(student, batch)
             events = []
@@ -411,6 +435,7 @@ class World:
                 self.interactions.observe(batch, interactions, events[0], **audit)
             base = self.blender.project(batch.x, base)
             output = mixed, base
+            self.tactics.validate(batch, hidden, mixed, tactics, simulation=grouped)
             if impact is not None and not grouped:
                 self.impact.observe(batch, impact, output, events)
                 if rebound is not None:
@@ -435,7 +460,7 @@ class World:
 
     @torch.enable_grad()
     def learn(self, student, batch, *, simulation=False, grouped=False, cars=None, forecast_only=False,
-              impact=None, rebound=None, interactions=None, competitive=None):
+              impact=None, rebound=None, interactions=None, competitive=None, tactics=None):
         if not len(batch.x):
             return
         if grouped and (not simulation or len(batch.x) % COPIES):
@@ -467,6 +492,7 @@ class World:
             mixed = self.blender.project(batch.x, mixed)
         refined = self.interactions.learn(batch, hidden, mixed[0], other, interactions)
         mixed = refined, mixed[1]
+        self.tactics.learn(batch, hidden, mixed, tactics, simulation=simulation, grouped=grouped)
         losses = [objective(out, batch, grouped=grouped) for out in outputs]
         if impact is not None:
             losses.extend(league_impact.loss(event, out[0], batch.motion, impact, grouped)
@@ -492,7 +518,7 @@ class World:
                 competitive = competitive & usable
                 self.exposure["competitiveSamples"] += int(competitive.sum())
         self.pending = _stage(self.pending, batch, interactions, simulation, grouped, competitive,
-                              self.counts["updates"])
+                              self.counts["updates"], tactics)
 
     @property
     def pending_interactions(self):
@@ -509,7 +535,7 @@ class World:
         updates = self.counts["updates"]
         if self.pending is None or updates <= WARMUP:
             return None
-        batch, labels, replay, _, grouped, competitive = self.pending
+        batch, labels, replay, _, grouped, competitive, tactics = self.pending
         hidden = self.embedding(student, batch)
         model = self.models[0]
         frozen = {k: v.detach() for k, v in model.named_parameters()}
@@ -532,10 +558,20 @@ class World:
             loss = share*part(slice(replay), False)+(1.-share)*part(slice(replay, None), True)
         else:
             loss = objective(output, batch, grouped=grouped)
+        refined = None
         if labels is not None and self.interactions.updates > INTERACTION_WARMUP:
             ramp = min(1., (self.interactions.updates-INTERACTION_WARMUP)/FULL)
-            loss = loss+.12*ramp*self.interactions.supervision(
-                batch, hidden, output[0], other, labels)
+            interaction_loss, refined = self.interactions.supervision(
+                batch, hidden, output[0], other, labels, return_forecast=True)
+            loss = loss+.12*ramp*interaction_loss
+        if tactics is not None and self.tactics.updates > TACTICAL_WARMUP:
+            ramp = min(1., (self.tactics.updates-TACTICAL_WARMUP)/FULL)
+            with torch.no_grad():
+                if refined is None and self.interactions.updates:
+                    refined, _ = self.interactions.model(batch.x, hidden, batch.actions, output[0], other,
+                                                         updates=self.interactions.updates)
+                prior = output if refined is None else (refined, output[1])
+            loss = loss+.1*ramp*self.tactics.supervision(batch, hidden, prior, tactics)
         simulation = len(batch.x)-replay
         self.exposure["replayToDriver"] += replay
         self.exposure["alternativeToDriver" if grouped else "regulationToDriver"] += simulation

@@ -8,6 +8,7 @@ from gpu_match import HZ
 from league_branches import COPIES
 from league_fuel import DEMO
 import league_interaction_targets as interactions
+import league_tactical_targets as tactics
 from league_play_targets import impacts
 from league_reconstruction import _links
 from match_policy import BASE_WIDTH
@@ -153,6 +154,7 @@ def replay(batch, frames, start, *, limit=512, capture=None):
             capture["impact"] = x.new_empty(0, len(HORIZONS), 5)
             capture["rebound"] = x.new_empty(0, len(HORIZONS), dtype=torch.bool)
             capture["interactions"] = x.new_empty(0, 6, len(HORIZONS), interactions.WIDTH)
+            capture["tactics"] = x.new_empty(0, len(tactics.HORIZONS), tactics.WIDTH)
         return Samples(x[:0], batch.history[:0], x.new_empty(0, 6, 8), x.new_empty(0, 3, 13),
                        x.new_empty(0, 3, dtype=torch.long))
     rows = torch.as_tensor(frames[offset:offset+n], dtype=x.dtype, device=x.device)
@@ -166,7 +168,7 @@ def replay(batch, frames, start, *, limit=512, capture=None):
     if x.shape[1] > DEMO:
         demo = x[:, DEMO].view(n, count).bool().any(-1)
         linked &= ~(demo[1:] | demo[:-1])
-    dt = torch.where(linked, stamps.diff(), 30000)
+    dt = torch.where(linked, stamps.diff(), 50000)
     clock = torch.cat((stamps.new_zeros(1), dt.cumsum(0)))
     now = clock[tick]
     wanted = now[:, None]+clock.new_tensor([round(k*10000/(2*HZ)) for k in range(6)]
@@ -224,6 +226,8 @@ def replay(batch, frames, start, *, limit=512, capture=None):
         capture["interactions"] = interactions.labels(
             cars[:, None, :, :6], rows[:, None, 7:13], field, tick, middle,
             future[..., :3], endpoint[..., :3], axes, tokens, _directions(native, count, x), event)
+        capture["tactics"] = tactics.replay(
+            cars, rows, hits, possible, impulse, clock, tick, tokens, _directions(native, count, x))
     return Samples(x[idx], batch.history[idx], actions, motion, touch)
 
 
@@ -244,8 +248,10 @@ def _gather(rows, slots):
 
 @torch.no_grad()
 def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES,
-        phase=0, competitive=None):
-    """Use executed simulation commands. Preserve whole matched groups in order."""
+        phase=0, competitive=None, goals=None):
+    """Preserve matched groups. Optional goals[t, field] is +1 blue, -1 orange
+    or 0 for no goal during the decision made from rows[t].
+    """
     if not rows or mode not in (1, 2, 3) or limit < 1:
         raise ValueError("Expected a rollout, team size and positive sample limit")
     first = rows[0]
@@ -253,6 +259,11 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES,
     device = first.x.device
     if seats % count:
         raise ValueError("Incomplete simulation roster")
+    if goals is not None:
+        if not torch.is_tensor(goals):
+            goals = torch.stack(goals)
+        if goals.shape != (n, seats//count) or goals.device != device:
+            raise ValueError("Expected one signed scoring event per tick and field")
     if competitive is not None and (info is not None or capture is None or
             competitive.shape != (seats,) or competitive.dtype != torch.bool or competitive.device != device):
         raise ValueError("Expected one competitive flag per regulation seat")
@@ -264,14 +275,19 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES,
         slot = torch.arange(len(actors), device=device)*count+actors
         tick = torch.zeros_like(slot)
         x, past = first.x[slot], first.past[slot]
-        rows = rows[:_STEPS[-1]+1]
+        # Longer rollouts also supervise the 3 s and 4 s tactical outcomes.
+        horizon = round(tactics.HORIZONS[-1]*HZ) if capture is not None else _STEPS[-1]
+        rows = rows[:horizon+1]
         n = len(rows)
+        if goals is not None:
+            goals = goals[:n]
     else:
         if n <= _STEPS[0]:
             if capture is not None:
                 capture["cars"] = first.x.new_empty(0, 5, len(HORIZONS), 3)
                 capture["impact"] = first.x.new_empty(0, len(HORIZONS), 5)
                 capture["interactions"] = first.x.new_empty(0, 6, len(HORIZONS), interactions.WIDTH)
+                capture["tactics"] = first.x.new_empty(0, len(tactics.HORIZONS), tactics.WIDTH)
                 if competitive is not None:
                     capture["competitive"] = competitive[:0]
             return Samples(first.x[:0], first.past[:0], first.a.new_empty(0, 6, 8),
@@ -287,6 +303,8 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES,
     # A scored goal resets the field even when the regulation match continues
     # and terminal is false. An earlier cut never poisons a later fresh start.
     cut = terminal[:-1] | ~active[:-1] | ~active[1:] | (kickoff[1:] & ~kickoff[:-1])
+    if goals is not None:
+        cut |= goals[:-1] != 0
     segment = torch.cat((terminal[:1]*0, cut)).cumsum(0)
     field = slot//count
     future = tick[:, None]+tick.new_tensor(_STEPS)
@@ -340,12 +358,18 @@ def sim(rows, mode, info=None, *, limit=1024, capture=None, copies=COPIES,
         capture["interactions"] = interactions.labels(
             cars, balls, field, tick, middle, positions, center[end, field[:, None]],
             axes, tokens, direction, event)
+        capture["tactics"] = tactics.sim(
+            cars, balls, hits, clock, segment, active, tokens, field, tick, direction, goals)
+        # Never fit a goal that interrupted the command prefix. Grouped
+        # rows must retain their place even when every target is unknown.
+        capture["tactics"].masked_fill_(~valid[:, :1, None], torch.nan)
     if info is None:
         use = valid.any(1).nonzero().flatten()
         if capture is not None:
             capture["cars"] = capture["cars"][use]
             capture["impact"] = capture["impact"][use]
             capture["interactions"] = capture["interactions"][use]
+            capture["tactics"] = capture["tactics"][use]
             if competitive is not None:
                 capture["competitive"] = competitive[slot[use]]
         return Samples(*(v[use] for v in (x, past, actions, motion, touch)))

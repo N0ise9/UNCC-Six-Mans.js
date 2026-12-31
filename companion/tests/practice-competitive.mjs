@@ -418,12 +418,30 @@ test("world forecasts expose only paired held-out comparisons and aggregate lear
   world.interactions={...interactions,trust:[1.1,0,0]};
   assert.equal(project().interactions.trust,undefined);
   delete world.interactions;
+  const simulated=[1000,2000,3000,4000].map(ms=>({ms,samples:98,ball:190,ballBase:240,car:130,carBase:160,
+    first:.2,second:.3,possession:.38,goal:.01,goals:1,opponent:.55}));
+  const tactical={version:1,updates:120,replaySamples:2100,simulationSamples:875,goals:3,transfers:32,
+    validation:{batches:2,horizons:simulated.map(h=>({...h,goal:null,goals:0}))},
+    simulation:{batches:3,horizons:simulated}};
+  world.tactics=structuredClone(tactical);
+  world.tactics.simulation.horizons[0].replay=world.tactics.file="private";
+  assert.deepEqual(project().tactics,tactical);
+  for(const change of [v=>v.version=2,v=>v.validation.batches=-1,v=>v.transfers=.2,
+    v=>v.simulation.horizons[2].goal=-1,v=>v.validation.horizons[1].ms=0,v=>v.validation.horizons.pop()]){
+    world.tactics=structuredClone(tactical);
+    change(world.tactics);
+    assert.equal(project().tactics,undefined,String(change));
+  }
+  delete world.tactics;
   const planner={version:1,updates:63,groups:400,ready:true,forecastUpdates:100,minUpdates:32,minGroups:256,
     calibration:[400,1000,2000].map(ms=>({ms,samples:20,ball:114,ballError:105,car:85,carError:75,
       others:32,other:130,otherError:120,otherBase:160}))};
   const audit={version:1,origins:37,changed:33,won:18,tied:5,lost:10};
   world.planner={...planner,weights:"private",calibration:planner.calibration.map(c=>({...c,file:"private"})).reverse()};
   world.shadow=world.previousShadow={...audit,file:"private"};
+  world.reviewSince=422;
+  assert.equal(project().reviewSince,422);
+  delete world.reviewSince;
   assert.deepEqual(project().planner,planner);
   assert.deepEqual(project().shadow,audit);
   assert.deepEqual(project().previousShadow,audit);

@@ -200,15 +200,16 @@ class Interactions:
         self.samples += usable
         return out.detach()
 
-    def supervision(self, batch, hidden, prior, other, labels):
+    def supervision(self, batch, hidden, prior, other, labels, *, return_forecast=False):
         # Backpropagate only through the student's causal features. The
         # frozen estimator must explain measured events, not maximize its
         # own guessed success or promote an untested proposed play.
         frozen = {k: v.detach() for k, v in self.model.named_parameters()}
-        _, result = torch.func.functional_call(
+        forecast, result = torch.func.functional_call(
             self.model, frozen, (batch.x, hidden, batch.actions, prior.detach(), other)
         )
-        return objective(result, labels, batch, prior.detach())
+        loss = objective(result, labels, batch, prior.detach())
+        return (loss, forecast.detach()) if return_forecast else loss
 
     @torch.no_grad()
     def observe(self, batch, labels, baseline, prior, output, result):

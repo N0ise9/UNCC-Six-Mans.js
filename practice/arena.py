@@ -18,6 +18,8 @@ class Car:
     roll: float = 0.0
     demolished: bool = False
     angular: Vec = (0.0, 0.0, 0.0)
+    # Optional display geometry, full local dimensions followed by center offset.
+    hitbox: tuple[float, float, float, float, float, float] | None = None
 
     @property
     def direction(self) -> int:

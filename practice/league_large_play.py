@@ -204,6 +204,7 @@ class Regulation:
     @torch.no_grad()
     def play(self, ticks, trace):
         self.reward_tally.zero_()
+        self.score_events = []
         rows, cuts, scores, settlements = [], [], [], []
         totals = self.totals.clone()
         before = self.comparison.clone()
@@ -220,6 +221,7 @@ class Regulation:
                 self.graph.replay()
                 row = Step(*(v.clone() for v in self.output))
             self.marks.append(self.mark.clone())
+            self.score_events.append(self.goal_delta[:, 0]-self.goal_delta[:, 1])
             if self.launch is not None:
                 self.launch_marks.append(self.launch_mark.clone())
             settlements.append(self.reward.settlement.clone())
@@ -297,15 +299,16 @@ class LeaguePractice:
         initial, info = probe.prepared
         prior, previous = probe.seats()
         device = student.bias.device
-        # Only simulate the two-second scoring window. Replay validation
-        # cannot move the exploration stream used by subsequent training.
+        # Observe the full four seconds on the held-out starts. The separate
+        # eight-way reward comparison below retains its two-second window.
         with torch.random.fork_rng(devices=[device]), torch.cuda.device(device):
             torch.cuda.manual_seed(seed)
-            rows, _ = self.handovers.play({"large": student}, info.mode, initial, seed, 2*HZ+1,
-                                          prior=prior, previous=previous, sources=branch_sources(info, device))
-            labels = {}
-            data = league_world_data.sim(rows, info.mode, info, capture=labels)
-            world.validate(student, data, grouped=True, cars=labels["cars"])
+            scores, labels = [], {}
+            rows, _ = self.handovers.play({"large": student}, info.mode, initial, seed, 4*HZ+1,
+                                          prior=prior, previous=previous, sources=branch_sources(info, device),
+                                          scores=scores)
+            data = league_world_data.sim(rows, info.mode, info, capture=labels, goals=scores)
+            world.validate(student, data, grouped=True, cars=labels["cars"], tactics=labels["tactics"])
             del rows
             if world.planner.ready:
                 self._audit(student, world, probe, seed)
@@ -322,11 +325,11 @@ class LeaguePractice:
         world.record_shadow(world.review.assess(kinds, choice, totals, goals=goals))
 
     @staticmethod
-    def _matched(rows, keep, info, copies):
+    def _matched(rows, keep, info, copies, goals=None):
         # Preserve complete groups. Every seat starts in the same state and
         # drives reactively after the focal car's 200 ms intervention.
         labels = {}
-        observed = league_world_data.sim(rows, info.mode, info, capture=labels, copies=copies)
+        observed = league_world_data.sim(rows, info.mode, info, capture=labels, copies=copies, goals=goals)
         use = keep.repeat_interleave(copies).nonzero().flatten()
         data = league_world_data.Samples(*(t.index_select(0, use) for t in observed))
         return data, {k: t.index_select(0, use) for k, t in labels.items()}
@@ -356,7 +359,8 @@ class LeaguePractice:
         # This rollout starts *after* the common setup. Preserve complete
         # four-way groups so a failed launch never contributes a partial label.
         keep = capture["keep"]
-        data, labels = self._matched(capture["rows"], keep, info, branches.COPIES)
+        data, labels = self._matched(capture["rows"], keep, info, branches.COPIES,
+                                     goals=capture.get("score_events"))
         measured = world.lessons.collect(probe, capture, pairs)
         kinds = info.kinds if getattr(probe, "warmup", None) is not None else info.review_kinds
         trained = tuple(k for k, ok in zip(kinds, keep.tolist(), strict=True) if ok)
@@ -387,6 +391,7 @@ class LeaguePractice:
         if mode:
             rows, bootstrap, events = self.regulation(student, mode, seed, regulation, viewer)
             game = self.pool[mode]
+            scores = game.score_events
             stats = dict(regulation=1, touches=events[0], goals=events[1]+events[2],
                          finished=events[5], draws=events[6])
             if planning is not None:
@@ -397,15 +402,16 @@ class LeaguePractice:
             # replace the ongoing regulation match in the Brain feed.
             prior, previous = handover.seats() if handover is not None else (None, None)
             sources = branch_sources(info, student.bias.device) if info is not None else None
+            scores = [] if world is not None else None
             capture = {}
             if world is not None and info is not None and handover is not None:
                 if handover.held_out is not False:
                     raise ValueError("Only training handovers may teach the driver")
-                capture = dict(scores=[], credits=[], trajectory={})
+                capture = dict(credits=[], trajectory={})
             rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS,
-                                             prior=prior, sources=sources, previous=previous, **capture)
+                                             prior=prior, sources=sources, previous=previous, scores=scores, **capture)
             if capture:
-                world.sequences.collect(handover, rows, **capture)
+                world.sequences.collect(handover, rows, scores=scores, **capture)
                 del capture
             bootstrap = ends["large"][1]
             stats = dict(handovers=1)
@@ -427,7 +433,7 @@ class LeaguePractice:
                 stats.update(league_launch.rehearse(student, rows, game.launch_marks))
         if world is not None:
             labels = {}
-            data = league_world_data.sim(rows, mode, info, capture=labels, phase=regulation,
+            data = league_world_data.sim(rows, mode, info, capture=labels, phase=regulation, goals=scores,
                                          competitive=game.competitive if game else None)
             world.learn(student, data, simulation=True, grouped=info is not None, **labels)
             # Only training handovers enter this path. The separate validation

@@ -33,6 +33,30 @@ function home(t) {
   return { root, folder, save, read: brainReader(root) };
 }
 
+test("Brain preserves forward and roof vectors and local hitboxes in displayed car order", t => {
+  const { save, read } = home(t);
+  for (const source of ["training", "lan"]) {
+    const data = trace(source), row = data.frames[0];
+    row.attitude = [[0,0,1,-1,0,0], [0,-1,0,0,0,-1]];
+    row.hitboxes = [[120,86,39,14,0,21], [128,85,34,8,0,18]];
+    save(data);
+    let actual = read(source).sample.frames[0];
+    assert.deepEqual(actual.attitude, row.attitude);
+    assert.deepEqual(actual.hitboxes, row.hitboxes);
+    row.attitude[0] = [1,0,0,1,0,0];
+    row.hitboxes[1][0] = -1;
+    save(data);
+    actual = read(source).sample.frames[0];
+    assert.deepEqual(actual.attitude, [null, row.attitude[1]]);
+    assert.deepEqual(actual.hitboxes, [row.hitboxes[0], null]);
+    row.attitude.length = row.hitboxes.length = 1;
+    save(data);
+    actual = read(source).sample.frames[0];
+    assert.equal(actual.attitude, undefined);
+    assert.equal(actual.hitboxes, undefined);
+  }
+});
+
 test("league traces preserve zero and reject impossible or mislabeled driver identities", t => {
   const { save, read } = home(t);
   for (const leagueUpdate of [0, 50, -1, 10006, "test"]) {
@@ -70,6 +94,19 @@ function shadow(action) {
 }
 
 const audit = { version:1, origins:100, changed:15, won:5, lost:7, tied:3 };
+
+function tactical(plan) {
+  plan.tacticalActivity=[192,384,124].map(n=>Buffer.alloc(n,46).toString("base64"));
+  for(const play of plan.options){
+    play.tactics={updates:478,horizons:[1,2,3,4].map(t=>({
+      ms:t*1000,car:[1200,-2200,310],ball:[2050,1000,400],ballError:640,carError:350,
+      first:[.10983,.64313,.14025,.10679],second:[.64313,.10983,.14025,.10679],
+      possession:[.34987,.34211,.30802],goal:[.99825,.00111,.00064],
+      opponents:play.forecast.others.filter(v=>!v.ally).map(()=>[.30802,.34987,.34211]),
+    }))};
+  }
+  return plan;
+}
 
 function interactions(seats) {
   const players = Array.from({length:seats},()=>[.43213,.01452,.78903,.02345,.16431,.12345]);
@@ -230,6 +267,7 @@ test("a 15-second self-play clip and six LAN frames can carry bounded large-netw
       learned(v.shadow,row.mode);
       v.shadow.network=Buffer.alloc(3453,42).toString("base64");
       v.shadow.interactions=interactions(6);
+      tactical(v.shadow);
       for(const play of v.shadow.options)
         play.impact={ms:432,velocity:[1001,-3425,543],touch:[.2,.4,.1,.3]};
     });
@@ -241,7 +279,7 @@ test("a 15-second self-play clip and six LAN frames can carry bounded large-netw
       method:"POST",headers:{ Origin:"null","X-Norm-Token":server.config.token },
     });
     assert.deepEqual((await response.json()).sample,row);
-    save(JSON.stringify(row).padEnd(source==="training"?13_200_001:380_001),source);
+    save(JSON.stringify(row).padEnd(source==="training"?18_000_001:500_001),source);
     assert.equal(read(source).sample,null);
     for (const broken of [undefined, Buffer.alloc(1295).toString("base64"),
       Buffer.alloc(1296, 128).toString("base64"), Buffer.alloc(1296, 1).toString("base64")]) {
@@ -314,6 +352,30 @@ test("only complete world forecasts and reconciled held-out totals survive, inde
   const raw=structuredClone(expanded);
   raw.interactions.weights=raw.interactions.futures[1].name="private";
   assert.deepEqual(project(raw).frames[0].shadow,expanded);
+  const long=tactical(structuredClone(expanded));
+  const privateData=structuredClone(long);
+  privateData.options[0].tactics.horizons[0].player="private";
+  assert.deepEqual(project(privateData).frames[0].shadow,long);
+  for(const change of [
+    t=>t.updates=-1,t=>t.horizons.pop(),t=>t.horizons[2].ms=2000,t=>t.horizons[3].first[0]=.3,
+    t=>t.horizons[1].second=[-.01,1.01,0,0],t=>t.horizons[1].carError=-1,t=>t.horizons[1].ball[0]=50001,
+    t=>t.horizons[2].opponents.push([1,0,0]),t=>t.horizons[3].opponents[0].push("name"),
+    t=>t.horizons[0].possession=null,t=>t.horizons[0].goal[1]=1,
+  ]){
+    const bad=structuredClone(long);
+    change(bad.options[bad.choice].tactics);
+    const out=project(bad).frames[0].shadow;
+    assert.equal(out.options[out.choice].tactics,undefined,String(change));
+    assert.equal(out.tacticalActivity,undefined);
+    assert.deepEqual(out.options[0].tactics,long.options[0].tactics);
+  }
+  for(const change of [v=>v.pop(),v=>v[2]=Buffer.alloc(124,128).toString("base64")]){
+    const bad=structuredClone(long);
+    change(bad.tacticalActivity);
+    const out=project(bad).frames[0].shadow;
+    assert.equal(out.tacticalActivity,undefined);
+    assert.deepEqual(out.options,long.options);
+  }
   for(const change of [
     v=>v.network=Buffer.alloc(2304,128).toString("base64"),v=>v.network=v.network.slice(0,-4),
     v=>v.version=2,v=>v.updates=-1,v=>v.players.splice(1,1),v=>v.players[0][1]=-1,

@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { modelReport } from "../../scripts/study-watch.mjs";
+import { modelReport, spectatorBundle } from "../../scripts/study-watch.mjs";
 import { watchSkills } from "../../scripts/practice-skills.mjs";
 
 const browser = [
@@ -383,7 +383,7 @@ function fixture(before, after, fastRevision) {
 
 // Executed by Chrome next to the real dashboard script. A virtual clock
 // exercises the real timer interval without a wall-clock wait in CI.
-async function verify(firstVisit, skills) {
+async function verify(firstVisit, skills, checkSpectator) {
   const byId = (id) => document.getElementById(id);
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   function check(ok, reason) {
@@ -2584,8 +2584,14 @@ async function verify(firstVisit, skills) {
       const ballForecast={version:1,updates:91,batches:4,horizons:horizons.map(({ms})=>({
         ms,flight:{samples:58,ball:ms/10,action:117.5,base:118},rebound:{...touchError,ball:0},
         self:touchError,ally:touchError,rival:touchError,unknown:{samples:0,ball:null,action:null,base:null}}))};
+      const tacticalHorizons=[1,2,3,4].map(i=>({ms:1000*i,samples:64,ball:30*i,ballBase:33*i,
+        car:26*i,carBase:27*i,first:.12,second:.36,possession:.4,goal:null,goals:0,opponent:.15}));
       Object.assign(architecture.world,{updates:125,replaySamples:32768,simulationSamples:2048,trainingGroups:20,
         ballForecast,
+        tactics:{updates:119,replaySamples:1520,simulationSamples:826,transfers:28,goals:12,
+          validation:{batches:4,horizons:tacticalHorizons},
+          simulation:{batches:2,horizons:tacticalHorizons.map(h=>({...h,goal:.086,goals:5}))}},
+        reviewSince:333,
         interactions:{version:1,updates:32,samples:7800,batches:3,trust:[0,.3,.45],
           horizons:horizons.map(({ms})=>({ms,samples:98,hits:27,first:.32,base:.35,
             velocity:444,velocityBase:550,ball:318,ballBase:345,ballRaw:255,
@@ -2654,6 +2660,15 @@ async function verify(firstVisit, skills) {
         "Interaction scores confused calibration with training samples or first touch with player behavior");
       layout();
       interactions.querySelector("summary").click();
+      const tactics=byId("leagueTactics");
+      check(visible("leagueTactics")&&!tactics.open&&tactics.textContent.includes("119 model updates")&&
+        byId("leagueRankResult").textContent.includes("since update 333"),"Missing outlook or fresh reward boundary");
+      tactics.querySelector("summary").click();
+      const measured=[...byId("leagueTacticTables").querySelectorAll("tbody tr")];
+      check(measured.length===8&&measured[3].textContent.includes("120 / 132")&&measured[3].textContent.endsWith("——")&&
+        measured[7].textContent.endsWith("0.0865"),"Incorrect deadline or unsupported goal labels in outlook");
+      layout();
+      tactics.querySelector("summary").click();
       check(visible("leaguePlanner")&&byId("leagueRankTotals").textContent.includes("500 training starts")&&
         byId("leaguePlayLessons").textContent.includes("200 ms moves")&&
         byId("leaguePlayLessons").textContent.includes("6 driver updates from verified plays")&&
@@ -2693,6 +2708,7 @@ async function verify(firstVisit, skills) {
       delete architecture.world.adaptive;
       delete architecture.world.ballForecast;
       delete architecture.world.interactions;
+      delete architecture.world.tactics;
       Object.assign(architecture.world.sequences,{attack:0,defense:0,ticks:0,uses:0,trainedTicks:0,updates:0});
       window.fastRevision++;
       byId("refresh").click();
@@ -3277,6 +3293,7 @@ async function verify(firstVisit, skills) {
     const v2 = training.frames[0];
     const proposal={choice:1,updates:999,learned:{ready:true,updates:58,groups:771},
       network:btoa(String.fromCharCode(...new Uint8Array(3453).fill(64))),
+      tacticalActivity:[192,384,124].map(n=>btoa(String.fromCharCode(...new Uint8Array(n).fill(64)))),
       interactions:{version:1,updates:57,network:btoa(String.fromCharCode(...new Uint8Array(2304).fill(32))),
         players:[[.5,.15,.21,.03,.04,.3],[.4,.1,0,.1,.33,.5]],
         futures:[.2,.3,.5].map((p,i)=>({p,path:[[100,200,90],[310,250,110],[800,900,100*i]]}))},
@@ -3285,6 +3302,9 @@ async function verify(firstVisit, skills) {
         return {kind:i?"learned":"driver",action:v2.action,score:i,ball:path,car:path,touch:[1,0,0,0],
           blend:i===1?[.3,.5,.2]:i===2?[.65,.2,.15]:undefined,
           impact:{touch:[.1,.7,0,.2],ms:371,velocity:[0,1000,0]},
+          tactics:i?{updates:420,horizons:[1,2,3,4].map(h=>({ms:h*1000,car:[0,100,230],ball:[0,200,400*h],
+            carError:15,ballError:200,first:[.3,.3,0,.4],second:[.6,.3,0,.1],possession:[.7,.2,.1],
+            goal:[.8-i*.01,i*.01,.2],opponents:[[.1,.3,.6]]}))}:undefined,
           forecast:{gain:0,sigma:.1,others:[{ally:false,start:[0,0,0],path,error:[20,30,40]}],
             ballError:[20,30,40],carError:[5,6,7]}};
       })};
@@ -3308,6 +3328,20 @@ async function verify(firstVisit, skills) {
     odds.onpointermove({clientX:oddsBounds.left+1,clientY:oddsBounds.top+1});
     check(byId("brainWorldRead").textContent.includes("No touch · Probability")&&
       byId("brainWorldRead").textContent.includes("+0.337"),"Interaction activation offset mismatch");
+    const outcome=byId("brainTactics"),outlookMaps=byId("brainTacticFlow").querySelectorAll("canvas");
+    check(visible("brainTactics")&&outlookMaps.length===3&&visible("brainTacticUnit")&&
+      byId("brainTacticSummary").textContent==="Score 1% · Concede 20%","Missing forecast for planner pick");
+    const outputs=outlookMaps[2],outputBounds=outputs.getBoundingClientRect();
+    outputs.onpointermove({clientX:outputBounds.left+1,clientY:outputBounds.top+1});
+    check(byId("brainWorldRead").textContent.includes("1 s · Car X")&&
+      byId("brainWorldRead").textContent.includes("+1.016"),"Outlook activation offset mismatch");
+    outcome.querySelector("summary").click();
+    byId("brainAhead").children[2].click();
+    byId("brainLongPath").click();
+    check(byId("brainPathTimes").textContent.includes("1 → 2 → 3 s")&&byId("brainTacticError").textContent.includes("1,200 / 200")&&
+      byId("brainOutlook").textContent.includes("Pulling away 60%"),"Incorrect tactical deadline or rival response");
+    layout();
+    byId("brainLongPath").click();
     branch.click();
     check(byId("brainBranch").textContent.includes("90 → 110 → 200")&&branch.getAttribute("aria-pressed")==="true",
       "Conditional path missing from first-touch comparison");
@@ -3316,11 +3350,12 @@ async function verify(firstVisit, skills) {
       "R1|40%|10%|0%|10%|33%","Incorrect rival behavior forecasts");
     layout();
     byId("brainChoices").children[2].click();
-    check(!visible("brainInteractions")&&byId("brainBallMix").textContent.includes("With controls 65%")&&
+    check(!visible("brainInteractions")&&byId("brainTacticSummary").textContent.includes("Score 2%")&&
+      byId("brainBallMix").textContent.includes("With controls 65%")&&
       byId("brainResponse").textContent.includes("400 uu")&&byId("brainWorldPick").textContent.includes("2 of 8"),
       "Preview changed the original model pick or lost rival response");
     byId("brainChoices").children[0].click();
-    check(!visible("brainBallMix"),"Legacy play inherited another option’s blend");
+    check(!visible("brainBallMix")&&!visible("brainTactics"),"Legacy play inherited another option’s forecasts");
     check(byId("brainParameterCount").textContent==="4,854,374" &&
       byId("brainContextAttention").textContent.includes("25 s · 100%") &&
       byId("brainContextFlow").querySelectorAll("canvas").length===4 &&
@@ -3338,10 +3373,13 @@ async function verify(firstVisit, skills) {
       graph.textContent.includes("Memory 25 s") && graph.textContent.includes("Memory Match") &&
       graph.textContent.includes("Attention")&&graph.textContent.includes("Player interactions")&&
       graph.textContent.includes("Collision")&&graph.textContent.includes("Touch odds")&&
+      graph.textContent.includes("Four-second outlook")&&byId("brainLinkScope").textContent.includes("933,037")&&
       byId("brainLinkScope").textContent.includes("4,854,374"),
       "Missing play memory in the connected network");
     check(graph.getBBox().y+graph.getBBox().height<=graph.viewBox.baseVal.height,
       "Interaction rows clipped by the connected network");
+    byId("brainOrdered").click();
+    check(byId("brainBlockStages").textContent.includes("Outlook"),"Full map missing the tactical signals");
     byId("brainMaps").click();
     training.frames=[v2];
     training.leagueUpdate++;
@@ -3372,6 +3410,30 @@ async function verify(firstVisit, skills) {
       nowPlaying()==="Practice update "+(training.leagueUpdate-1)&&
       !byId("brainRewardNote").textContent.includes("replay"),"Clip inherited old labels or showed a later update");
     breakdown(220);
+    if(checkSpectator){
+      byId("brainDepth").click();
+      await until(()=>visible("brainView3d")&&!visible("brainField")&&byId("brainFocus").options.length>0,
+        "3D camera failed to initialize");
+      check(byId("brainCameraNote").textContent.includes("Heading only"),"Legacy clip invented roll");
+      // Keep the entire car and ball in frame on vertical aerials and
+      // when the camera holds its heading through a close pass.
+      for(const [ahead,dz] of [[0,1860],[0,-1775],[-350,80],[200,750],[2000,0]]){
+        for(const zoom of [.36,1,6]){
+          const {range,lift,tilt}=window.NormSpectator.ballFraming(ahead,dz,zoom);
+          for(const [x,z,radius] of [[range,-lift,75],[range+ahead,dz-lift,91.25]]){
+            const angle=Math.abs(Math.atan2(z,x)-tilt)+Math.asin(radius/Math.hypot(x,z));
+            check(angle<=31*Math.PI/180,"Ball cam clipped the play at height "+dz);
+          }
+        }
+      }
+      for(const camera of ["chase","broadcast","orbit","ball"])change("brainCamera",camera);
+      byId("brainNear").click();
+      byId("brainResetCamera").click();
+      check(visible("brainView3d")&&byId("brainCameraScrub").value==="220"&&
+        byId("brainPause").textContent==="Resume","Switching cameras moved playback");
+      byId("brainFlat").click();
+      check(visible("brainField")&&!visible("brainView3d"),"Overhead map was lost");
+    }
     check(nowPlaying()===first&&byId("brainNetworkTime").textContent.startsWith("Main decision 283 "),
       "Scrubbing lost the offset or showed the wrong learner update");
     await segment(game+1,0,[0,0],[0,0]);
@@ -4355,6 +4417,7 @@ test(
     const page = path.join(dir, "Study.html");
     const mobile = path.join(dir, "Mobile.html");
     const source = await readFile(new URL("../../scripts/study-report.html", import.meta.url), "utf8");
+    await writeFile(path.join(dir,"study-spectator.js"),spectatorBundle());
     // Desktop Chrome imposes a minimum outer width. Use a child viewport
     // so the mobile layout is tested at precisely 360 CSS pixels.
     await writeFile(
@@ -4376,13 +4439,14 @@ test(
       [2560, "#practice", false], [1440, ""], [360, ""]]) {
       await writeFile(
         page,
-        source.replace("</body>", () => "<script>(" + verify + ")(" + firstVisit + "," + JSON.stringify(watchSkills) + ")</script></body>")
+        source.replace("</body>", () => "<script>(" + verify + ")(" + firstVisit + "," +
+          JSON.stringify(watchSkills) + "," + (width===1160) + ")</script></body>")
       );
       const { stdout } = await promisify(execFile)(
         browser,
         [
           "--headless",
-          "--disable-gpu",
+          ...(width===1160?["--enable-unsafe-swiftshader","--use-gl=angle","--use-angle=swiftshader"]:["--disable-gpu"]),
           "--disable-extensions",
           "--disable-background-networking",
           "--no-first-run",
