@@ -198,6 +198,8 @@ def frames(x, actions, side, updates, predict):
     trace = getattr(predict, "trace", None)
     if trace is not None:
         _activity(rows, trace, choice, sign)
+        if details is not None and "interaction.updates" in trace:
+            _interactions(rows, trace, choice, sign, valid)
     return rows
 
 
@@ -206,6 +208,59 @@ def frames(x, actions, side, updates, predict):
 ACTIVITY = ("scene", "cmd", "action", "states", "decoded", "read", "event", "contact",
             "redirect", "correction", "generate", "cars.scene", "cars.player", "cars.mix",
             "errors", "quality")
+INTERACTION_ACTIVITY = (("scene", (64,)), ("player", (6, 64)), ("team", (6, 64)),
+                        ("collision", (6, 3, 32)), ("events", (6, 3, 21)),
+                        ("branches", (7, 64)), ("paths", (7, 3, 3)), ("odds", (7,)))
+
+
+def _interactions(rows, trace, choice, sign, valid):
+    """Pack the selected proposal only. Keep live seats in forecast.others order."""
+    from league_brain_activity import _pack
+    updates = trace["interaction.updates"]
+    if type(updates) is not int or updates < 1:
+        raise ValueError("Invalid interaction update count")
+    n = len(rows)
+    ids = np.arange(n)*PLAYS+choice
+    parts = []
+    for key, shape in INTERACTION_ACTIVITY:
+        layer = trace.get("interaction."+key)
+        if getattr(layer, "shape", None) != (n*PLAYS, *shape):
+            raise ValueError("Invalid interaction activity "+key)
+        parts.append(layer)
+    # A single device transfer for all new channels across the whole clip.
+    if isinstance(parts[0], np.ndarray):
+        values = np.concatenate([v[ids].reshape(n, -1) for v in parts], axis=1)
+    else:
+        import torch
+        ids = torch.as_tensor(ids, device=parts[0].device)
+        values = torch.cat([v.index_select(0, ids).flatten(1) for v in parts], 1).detach().cpu().numpy()
+    if values.shape != (n, 2304) or not np.isfinite(values).all():
+        raise ValueError("Invalid interaction activity")
+    start = 0
+    layers = {}
+    for key, shape in INTERACTION_ACTIVITY:
+        end = start+int(np.prod(shape))
+        layers[key] = values[:, start:end].reshape(n, *shape)
+        start = end
+    odds = layers["odds"]
+    paths = layers["paths"]
+    if (np.abs(paths).max() > 50000 or (odds < 0.).any() or (odds > 1.).any()
+            or (odds[:, 2:][~valid] > 1e-6).any() or (np.abs(odds.sum(1)-1.) > 1e-5).any()):
+        raise ValueError("Invalid interaction branches")
+    # First event by one second, including the 200 ms control prefix. Behaviors
+    # are independent. Only first-touch odds form a probability distribution.
+    behavior = 1./(1.+np.exp(-np.clip(layers["events"][:, :, 1, :5], -80., 80.)))
+    players = np.concatenate((behavior, odds[:, 1:, None]), -1).astype(float).round(5)
+    probabilities = odds.astype(float).round(5)
+    absolute = np.rint(paths*sign).astype(int)
+    # Use field units for packed activations so 3D predictions don't all saturate.
+    paths /= (4100., 5200., 2050.)
+    for i, (row, net) in enumerate(zip(rows, _pack(values, 0), strict=True)):
+        slots = [0, *(np.flatnonzero(valid[i])+1).tolist()]
+        row["interactions"] = dict(version=1, updates=updates, network=net,
+            players=players[i, slots].tolist(), futures=[
+                dict(p=float(probabilities[i, j]), path=absolute[i, j].tolist())
+                for j in (0, *(k+1 for k in slots))])
 
 
 def _activity(rows, trace, choice, sign):

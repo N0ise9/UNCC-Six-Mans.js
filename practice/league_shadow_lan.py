@@ -9,6 +9,7 @@ from zipfile import ZIP_STORED
 
 import numpy as np
 
+import league_interactions_cpu as interaction_model
 import league_planner_cpu as advisor
 from league_large_cpu import Policy, WIDTH
 from match_exchange import values
@@ -18,6 +19,7 @@ from match_policy import BASE_WIDTH
 FILE = "brain-shadow.npz"
 VERSION = 1
 _BLENDED_VERSION = 3
+_INTERACTION_VERSION = 4
 _MAX_BYTES = 24*1024*1024
 _SECONDS = np.array([.4, 1., 2.], np.float32).reshape(1, 3, 1)
 _SHAPES = {
@@ -71,6 +73,14 @@ def _validate_blend(dynamics, baseline, blender):
         raise ValueError("Invalid ball blender weights")
 
 
+def _validate_interactions(weights):
+    shapes = interaction_model.SHAPES
+    if (weights.keys() != shapes.keys() or any(
+            v.dtype != np.float32 or v.shape != shapes[k] or not np.isfinite(v).all()
+            for k, v in weights.items()) or (weights["trust"] < 0.).any() or (weights["trust"] > 1.).any()):
+        raise ValueError("Invalid interaction weights")
+
+
 def publish(home, student, world):
     """Learner side only. Pair the world with its own encoder in one atomic write."""
     path = home/"match"/FILE
@@ -104,12 +114,24 @@ def publish(home, student, world):
             arrays.update({"baseline."+k: v for k, v in baseline.items()})
             arrays.update({"blender."+k: v for k, v in weights.items()})
             header[0] = _BLENDED_VERSION
+        interactions = getattr(world, "interactions", None)
+        if interactions is not None and interactions.updates:
+            # The contact branches require the paired ball and player forecasts.
+            if (len(header) != 5 or header[0] != _BLENDED_VERSION
+                    or type(interactions.updates) is not int or not 0 < interactions.updates < 2**63):
+                raise ValueError("Incomplete interaction observer")
+            weights = {k: v.detach().cpu().numpy() for k, v in interactions.model.state_dict().items()}
+            _validate_interactions(weights)
+            arrays.update({"interactions."+k: v for k, v in weights.items()})
+            header = np.asarray([_INTERACTION_VERSION, *header[1:], interactions.updates], np.int64)
         path.parent.mkdir(parents=True, exist_ok=True)
         handle = NamedTemporaryFile(dir=path.parent, delete=False)
         temporary = Path(handle.name)
         try:
             with handle:
                 np.savez(handle, allow_pickle=False, header=header, **arrays)
+                if handle.tell() > _MAX_BYTES:
+                    raise ValueError("Observer exceeds the LAN snapshot budget")
             replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -135,7 +157,7 @@ def _load(path):
         raise ValueError("Invalid observer archive")
     with np.load(BytesIO(data), allow_pickle=False) as archive:
         files = archive.zip.infolist()
-        if (len(files) > 120+len(_IMPACT) or len(set(archive.files)) != len(files)
+        if (len(files) > 120+len(_IMPACT)+len(interaction_model.SHAPES) or len(set(archive.files)) != len(files)
                 or any(f.compress_type != ZIP_STORED or not f.filename.endswith(".npy") for f in files)
                 or sum(f.file_size for f in files) > _MAX_BYTES):
             raise ValueError("Invalid observer files")
@@ -150,9 +172,11 @@ def _load(path):
                         or min(shape) < 1 or prod(shape)*dtype.itemsize != member.file_size-part.tell()):
                     raise ValueError("Invalid observer array extent")
         header = archive["header"]
-        if (header.dtype != np.int64 or header.shape not in ((3,), (5,))
-                or header[0] not in (2 if len(header) == 5 else VERSION, _BLENDED_VERSION)
+        versions = {3: (VERSION, _BLENDED_VERSION), 5: (2, _BLENDED_VERSION), 6: (_INTERACTION_VERSION,)}
+        if (header.dtype != np.int64 or header.ndim != 1 or header.size not in versions
+                or header[0] not in versions[header.size]
                 or (header[3:] < 0).any()
+                or (header.size == 6 and not header[5])
                 or header[1] != 3 or header[2] <= 0):
             raise ValueError("Incompatible observer version")
         policy = {k[7:]: archive[k] for k in archive.files if k.startswith("policy.")}
@@ -160,21 +184,28 @@ def _load(path):
         planner = {k[8:]: archive[k] for k in archive.files if k.startswith("planner.")}
         baseline = {k[9:]: archive[k] for k in archive.files if k.startswith("baseline.")}
         blender = {k[8:]: archive[k] for k in archive.files if k.startswith("blender.")}
-        if len(header) == 5:
+        interactions = {k[13:]: archive[k] for k in archive.files if k.startswith("interactions.")}
+        if len(header) >= 5:
             _validate_planner(planner)
         _validate(world)
-        if header[0] == _BLENDED_VERSION:
+        if header[0] in (_BLENDED_VERSION, _INTERACTION_VERSION):
             _validate_blend(world, baseline, blender)
         elif baseline or blender:
             raise ValueError("Unexpected legacy blend weights")
-        fields = len(policy)+len(world)+len(planner)+len(baseline)+len(blender)+1
-        if bool(planner) != (len(header) == 5) or fields != len(files):
+        if header[0] == _INTERACTION_VERSION:
+            _validate_interactions(interactions)
+        elif interactions:
+            raise ValueError("Unexpected legacy interaction weights")
+        fields = len(policy)+len(world)+len(planner)+len(baseline)+len(blender)+len(interactions)+1
+        if bool(planner) != (len(header) >= 5) or fields != len(files):
             raise ValueError("Unexpected observer field")
-    for value in (*world.values(), *planner.values(), *baseline.values(), *blender.values()):
+    for value in (*world.values(), *planner.values(), *baseline.values(), *blender.values(), *interactions.values()):
         value.flags.writeable = False
     encoder = Policy(dict(name=Policy.name, version=int(header[1]), weights=policy))
-    counts = advisor.counts(*map(int, header[3:])) if planner else None
+    counts = advisor.counts(*map(int, header[3:5])) if planner else None
     pair = int(header[2]), encoder, world
+    if interactions:
+        return (*pair, planner, counts, baseline, blender, interactions, int(header[5]))
     if blender:
         return (*pair, planner or None, counts, baseline, blender)
     return (*pair, planner, counts) if planner else pair
@@ -282,7 +313,8 @@ class Observer:
         from league_shadow import frames
         updates, policy, world, *extra = self.pair
         planner, counts = extra[:2] if extra else (None, None)
-        baseline, blender = extra[2:] if len(extra) == 4 else (None, None)
+        baseline, blender = extra[2:4] if len(extra) >= 4 else (None, None)
+        interactions, steps = extra[4:] if len(extra) == 6 else (None, None)
         # The watched champion may be many updates behind the learner. Its
         # hidden units are not interchangeable with the world's input space.
         hidden = policy.trace(x, history)[1]
@@ -295,6 +327,10 @@ class Observer:
             sx, sh = np.repeat(x[None], n, axis=0), np.repeat(hidden[None], n, axis=0)
             other = advisor.other_cars(planner, sx, sh, c[0], trace=trace)
             outputs = _forecast(world, baseline, blender, x, hidden, c, trace=trace, other=other)
+            if interactions is not None:
+                result = interaction_model.forecast(interactions, steps, sx, sh, c[0],
+                                                    outputs[0][0], outputs[1][0], trace=trace, other=other)
+                outputs = tuple(v[None] for v in result)
             values = advisor.forecast(planner, sx, sh, np.repeat(action, n, axis=0), c[0],
                                       outputs[0][0], outputs[1][0], trace=trace, other=other)
             return (*outputs, *(v[None] for v in values))
