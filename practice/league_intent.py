@@ -60,6 +60,18 @@ def _commands(actions, end, valid):
     return changed.float().masked_fill_(~known, torch.nan)
 
 
+def simulated_commands(actions, hz):
+    """Match replay onset/release labels on one contiguous simulation clip."""
+    # For a deadline between two commands we need coverage through the
+    # later packet, but the packet itself is outside the prediction window.
+    at = torch.arange(len(actions), device=actions.device)[:, None]
+    spans = actions.new_tensor(HORIZONS)*hz
+    end = (at+spans.floor().long()).clamp_max(len(actions)-1)
+    valid = at+spans.ceil().long() < len(actions)
+    buttons = _commands(actions[:, None], end, valid)
+    return buttons.flatten(1)
+
+
 def _tactics(rows, cars, end, valid, proof, cutoff):
     n, c = cars.shape[:2]
     ball, velocity = rows[:, None, 7:10], rows[:, None, 10:13]

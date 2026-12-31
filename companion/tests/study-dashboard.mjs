@@ -2444,6 +2444,7 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Planning confused attempts, held-out timing, simulation outcomes or opponent results");
       check(visible("leagueWorld")&&byId("leagueWorld").textContent.includes("Advisory")&&
+        !visible("leagueSequences")&&
         byId("leagueWorldTotals").textContent.includes("Warmup 0 / 64")&&
         byId("leagueWorldReplay").textContent.includes("Waiting")&&
         byId("leagueWorldSim").textContent.includes("Waiting")&&!byId("leagueWorldPairs").textContent,
@@ -2460,6 +2461,8 @@ async function verify(firstVisit, skills) {
             others:298,other:102,otherError:114,otherBase:155}))},
         shadow:{version:1,origins:30,changed:20,won:12,lost:3,tied:5},
         lessons:{attack:23,defense:17,generated:30,updates:6,uses:72},
+        sequences:{groups:80,attack:13,defense:7,ticks:750,updates:9,uses:27,trainedTicks:960,
+          horizonMs:6400,maxMs:4000,hz:15},
         previousShadow:{version:1,origins:80,changed:42,won:12,lost:22,tied:8},
         review:{version:1,
           replayDefense:{training:6,origins:1,changed:1,won:1,lost:0,tied:0,rejected:6,better:0,equal:1,worse:5,missed:0,regret:0},
@@ -2485,11 +2488,16 @@ async function verify(firstVisit, skills) {
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueWorld").textContent),
         "World model mixed forecast sources, invented missing scores, or confused pairs with game wins");
       check(visible("leaguePlanner")&&byId("leagueRankTotals").textContent.includes("500 training starts")&&
+        byId("leaguePlayLessons").textContent.includes("200 ms moves")&&
         byId("leaguePlayLessons").textContent.includes("6 driver updates from verified plays")&&
         byId("leagueRankResult").textContent.includes("80% better excluding ties")&&
         byId("leagueRankHistory").textContent.includes("22 worse")&&
         cells("leagueCalibration",1).endsWith("159 / 210|135 / 111|102 / 114|298|155"),
         "Planner mixed old and new results or mislabeled calibration");
+      check(visible("leagueSequences")&&
+        byId("leagueSequenceScope").textContent==="80 replay starts · 6.4 s trials · up to 4 s per clip"&&
+        byId("leagueSequenceStats").textContent==="20 selected (13 attack, 7 defense) · 2.5 s average · 27 uses including repeats · 9 driver updates",
+        "Longer plays mixed selected clips with rehearsals or used the wrong duration");
       check(visible("leagueReview")&&!byId("leagueReview").open&&
         byId("leagueReviewSummary").textContent.includes("3 of 6 driver picks"),"Wrong scope for missed alternatives");
       byId("leagueReview").querySelector("summary").click();
@@ -2504,11 +2512,14 @@ async function verify(firstVisit, skills) {
       layout();
       architecture.world.alternatives=null;
       delete architecture.world.planner;
+      Object.assign(architecture.world.sequences,{attack:0,defense:0,ticks:0,uses:0,trainedTicks:0,updates:0});
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>!byId("leagueWorldPairs").textContent&&byId("leagueWorldSim").textContent.includes("Waiting"),
         "Missing test data inherited earlier world model scores");
       check(!visible("leaguePlanner"),"Legacy report retained learned ranking data");
+      check(visible("leagueSequences")&&byId("leagueSequenceStats").textContent==="Waiting for the first qualifying play.",
+        "Empty training data retained the previous sequence statistics");
       delete architecture.world;
       byId("leagueTechnical").querySelector("summary").click();
       check(!byId("leaguePlanning").checkVisibility()&&visible("leagueOverview"), "Closing details hid the overview");

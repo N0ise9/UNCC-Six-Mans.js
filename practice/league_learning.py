@@ -100,9 +100,14 @@ class Learning:
         lesson = world.lessons.loss(student) if world is not None else None
         if lesson is not None:
             loss = loss+.35*lesson[0]
+        sequence = world.sequences.loss(student) if world is not None else None
+        if sequence is not None:
+            loss = loss+.25*sequence[0]
         student.update(loss, .5*student.rate(examples)*SOURCE_WEIGHT[source])
         if lesson is not None:
             world.lessons.applied(lesson[1])
+        if sequence is not None:
+            world.sequences.applied(*sequence[1:])
         if auxiliary is not None:
             world.counts["transfers"] += 1
         self.mentored += int(mentor is not None)

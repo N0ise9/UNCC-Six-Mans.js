@@ -629,6 +629,17 @@ function responseScores(rows) {
   return scores;
 }
 
+function sequenceLessons(row) {
+  const keys = ["groups","attack","defense","ticks","updates","uses","trainedTicks","horizonMs","maxMs","hz"];
+  if (!record(row) || !keys.every(k => count(row[k]))) return;
+  const {groups, attack, defense, ticks, updates, uses, trainedTicks, horizonMs, maxMs, hz} = row;
+  const selected = attack+defense, limit = maxMs*hz/1000;
+  if (!hz || maxMs < 1000 || maxMs > horizonMs || selected > groups ||
+      ticks < selected*hz || ticks > selected*limit || trainedTicks < uses*hz || trainedTicks > uses*limit ||
+      uses < updates || (uses && (!updates || !selected))) return;
+  return Object.fromEntries(keys.map(k => [k,row[k]]));
+}
+
 function worldModel(row) {
   const keys = ["updates","replaySamples","simulationSamples","trainingGroups","transfers"];
   if (row?.version !== 1 || !keys.every(k => count(row[k])) || row.transfers > row.updates) return;
@@ -640,6 +651,8 @@ function worldModel(row) {
   if (record(row.lessons) && lessons.every(k => count(row.lessons[k])) &&
       row.lessons.uses >= 4*row.lessons.updates && row.lessons.uses <= 24*row.lessons.updates)
     result.lessons = Object.fromEntries(lessons.map(k => [k,row.lessons[k]]));
+  const sequences = sequenceLessons(row.sequences);
+  if (sequences) result.sequences = sequences;
   const p = row.planner, progress = rankingProgress(p);
   if (p?.version === 1 && progress && count(p.forecastUpdates)) {
     result.planner = { version:1, ...progress, forecastUpdates:p.forecastUpdates, calibration:calibrationScores(p.calibration) };

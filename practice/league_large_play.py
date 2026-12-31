@@ -13,6 +13,7 @@ from league_brain import DesignTrace
 import league_memory
 from league_design_sim import Practice, Step, distribution, starts
 from league_large_lessons import reinforce
+from league_sequences import TICKS
 from league_precision import device_midpoint
 from league_rewards import Reward
 from league_senses import DeviceSenses
@@ -24,7 +25,6 @@ import league_world_data
 
 
 SEATS = 192
-TICKS = 96
 HANDOVER = 4
 GROUP = 3
 
@@ -342,8 +342,16 @@ class LeaguePractice:
                 trace = DesignTrace(viewer, "large", field, car//mode, mode, car=car)
             prior, previous = handover.seats() if handover is not None else (None, None)
             sources = branch_sources(info, student.bias.device) if info is not None else None
+            capture = {}
+            if world is not None and info is not None and handover is not None:
+                if handover.held_out is not False:
+                    raise ValueError("Only training handovers may teach the driver")
+                capture = dict(scores=[], credits=[], trajectory={})
             rows, ends = self.handovers.play({"large": student}, mode, initial, seed, TICKS, trace,
-                                             prior=prior, sources=sources, previous=previous)
+                                             prior=prior, sources=sources, previous=previous, **capture)
+            if capture:
+                world.sequences.collect(handover, rows, **capture)
+                del capture
             if trace:
                 trace.publish(student, rows)
             bootstrap = ends["large"][1]

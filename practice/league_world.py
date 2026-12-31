@@ -13,6 +13,7 @@ from league_planner import Planner
 import league_impact
 from league_planning_review import Review
 from league_play_lessons import PlayLessons
+from league_sequences import SequenceLessons
 from league_world_data import HORIZONS, Samples
 
 
@@ -187,6 +188,7 @@ class World:
         self.planner = Planner(device, saved and saved.get("planner"))
         self.review = Review(saved and saved.get("review"))
         self.lessons = PlayLessons(saved and saved.get("lessons"))
+        self.sequences = SequenceLessons(saved and saved.get("sequences"))
         self.impact = league_impact.Tests(saved and saved.get("impact"))
         self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
         # Old comparisons used the hand-written ranking. Keep those results
@@ -224,13 +226,15 @@ class World:
                     alternatives=list(self.alternatives.rows), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.state(),
                     review=self.review.state(), impact=self.impact.state(),
-                    priorReview=self.prior_review, lessons=self.lessons.counts.copy())
+                    priorReview=self.prior_review, lessons=self.lessons.counts.copy(),
+                    sequences=self.sequences.counts.copy())
 
     def report(self):
         return dict(version=1, **self.counts, replay=self.replay.result(),
                     alternatives=self.alternatives.result(), shadow=dict(self.shadow),
                     previousShadow=dict(self.previous_shadow), planner=self.planner.report(),
-                    review=self.review.state(), impact=self.impact.report(), lessons=self.lessons.counts.copy())
+                    review=self.review.state(), impact=self.impact.report(), lessons=self.lessons.counts.copy(),
+                    sequences=self.sequences.report())
 
     @staticmethod
     def embedding(student, batch):

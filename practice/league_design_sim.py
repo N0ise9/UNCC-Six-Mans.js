@@ -284,6 +284,8 @@ class _Rollout:
         # The Brain samples these before a goal resets the field. The credits
         # come from actual physics, never from the rest of the recorded game.
         self.events, self.cars = f.events.clone(), f.cars.clone()
+        # Preserve the scoring touch before the field resets on a goal.
+        self.touches = f.touched.clone()
         self.earned = self.score.step(f, f.scores, torch.zeros_like(f.scores), goal,
                                       torch.zeros_like(goal), self.x, used, late_pitch=final[..., 2],
                                       first_dodge=self.dodged, boost_commands=(self.controls, final, self.mid))
@@ -428,7 +430,7 @@ class Practice:
 
     @torch.no_grad()
     def play(self, students, size, initial, seed, ticks, trace=None, *, prior=None, sources=None, previous=None,
-             review=None, scores=None, credits=None):
+             review=None, scores=None, credits=None, trajectory=None):
         caller = torch.cuda.current_stream()
         if self.stream is None:
             self.stream = torch.cuda.Stream(device=caller.device)
@@ -436,13 +438,13 @@ class Practice:
         with torch.cuda.stream(self.stream):
             try:
                 return self._play(students, size, initial, seed, ticks, trace, prior, sources, previous,
-                                  review, scores, credits)
+                                  review, scores, credits, trajectory)
             finally:
                 # All model updates and the reader run on the caller's stream.
                 self.stream.synchronize()
 
     def _play(self, students, size, initial, seed, ticks, trace, prior=None, sources=None, previous=None,
-              review=None, scores=None, credits=None):
+              review=None, scores=None, credits=None, trajectory=None):
         state, clock = initial
         seats = len(state)*size*2
         groups = {name: slice(i*seats, (i+1)*seats) for i, name in enumerate(students)}
@@ -483,7 +485,7 @@ class Practice:
             a, p, v = (torch.cat(values) for values in zip(*output, strict=True))
             return a.view(n, size*2, 8), p, v
 
-        rollout = []
+        rollout, touches = [], []
         for t in range(ticks):
             if sources is not None and t in (0, EXPLORE_TICKS):
                 # Rebind both main and midpoint calls on each handoff and
@@ -496,10 +498,16 @@ class Practice:
                 scores.append(batch.scoring_side[:n].clone())
             if credits is not None:
                 credits.append(batch.score.credits[:n].clone())
+            if trajectory is not None:
+                touches.append(batch.touches[:n].ne(0))
             rollout.append(row)
             history = league_memory.advance(
                 history, row.x, row.terminal | ~row.active, active=row.active,
                 done=(~batch.live[:n])[:, None].expand(n, 2*size).flatten())
+        if trajectory is not None:
+            # A post-step safety check needs the actual last state. Never use
+            # this observation for training an extra, unexecuted command.
+            trajectory.update(end=batch.x[:n].flatten(0, 1).clone(), touches=torch.stack(touches))
         if review is not None:
             return rollout, {}  # No bootstrap for these evaluation-only rows.
         x = batch.x[:n].flatten(0, 1)

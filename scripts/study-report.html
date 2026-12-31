@@ -1776,6 +1776,10 @@ header>.right{max-width:490px}
                   <p id="leagueWorldPairs"></p>
                 </div>
               </div>
+              <div id="leagueSequences" hidden>
+                <div class="row"><b>Longer plays</b><small id="leagueSequenceScope"></small></div>
+                <p id="leagueSequenceStats"></p>
+              </div>
               <div id="leaguePlanner" hidden>
                 <div class="row"><b id="leagueRankState"></b><small id="leagueRankTotals"></small></div>
                 <p id="leagueRankResult"></p>
@@ -8334,6 +8338,17 @@ header>.right{max-width:490px}
     const sim=world.alternatives;
     $('leagueWorldPairs').textContent=sim?.pairs?'Ball paths matched at 1 s · '+pc(sim.correct,sim.pairs)+
       ' across '+fmt(sim.pairs)+(sim.pairs===1?' pair':' pairs')+' · 50% by chance':'';
+    const seq=world.sequences;
+    $('leagueSequences').hidden=!seq;
+    if(seq){
+      const selected=seq.attack+seq.defense;
+      $('leagueSequenceScope').textContent=fmt(seq.groups)+' replay starts · '+fmt(seq.horizonMs/1000,1)+
+        ' s trials · up to '+fmt(seq.maxMs/1000,1)+' s per clip';
+      $('leagueSequenceStats').textContent=selected?
+        fmt(selected)+' selected ('+fmt(seq.attack)+' attack, '+fmt(seq.defense)+' defense) · '+
+        fmt(seq.ticks/seq.hz/selected,2)+' s average · '+fmt(seq.uses)+' uses including repeats · '+
+        fmt(seq.updates)+' driver updates':'Waiting for the first qualifying play.';
+    }
     const planner=world.planner;
     $('leaguePlanner').hidden=!planner;
     if(!planner)return;
@@ -8350,7 +8365,7 @@ header>.right{max-width:490px}
       'Waiting for held-out comparisons of the learned ranking.';
     const lessons=world.lessons;
     $('leaguePlayLessons').hidden=!lessons;
-    if(lessons)$('leaguePlayLessons').textContent=fmt(lessons.updates)+' driver updates from verified plays · '+
+    if(lessons)$('leaguePlayLessons').textContent='200 ms moves · '+fmt(lessons.updates)+' driver updates from verified plays · '+
       fmt(lessons.attack)+' attacks, '+fmt(lessons.defense)+' defensive plays from replay starts · '+
       fmt(lessons.generated)+' generated examples selected';
     $('leagueRankHistory').textContent=world.previousShadow?.origins?'Previous scoring formula · '+result(world.previousShadow):'';

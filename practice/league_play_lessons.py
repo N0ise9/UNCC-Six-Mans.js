@@ -8,6 +8,17 @@ from league_rewards import KEYS
 from league_shadow import SLOTS
 
 
+def driving_errors(student, x, hidden, raw, target):
+    """One error per executed control, using only the axes that can act."""
+    raw = joint_raw(student.model, hidden, raw, target[:, 5:])
+    terms = control_loss(raw, target, student.bias)
+    ground = x[:, 11] > .5
+    steer = terms[:, 1]*ground
+    air = terms[:, 2:5].sum(1)*(~ground | (target[:, 5] > .5))
+    buttons = terms[:, 5]+terms[:, 6]*(x[:, 10] > 0)+terms[:, 7]*ground
+    return terms[:, 0]+steer+.4*air+.65*buttons
+
+
 def outcomes(capture, totals):
     """Return ranking targets and eligible demonstrations for the matched starts.
 
@@ -117,13 +128,7 @@ class PlayLessons:
         # Midpoint and main tick share the same pre-action memory. Recompute
         # hidden states with the current driver, including its action heads.
         raw, hidden = student.model(x, history.repeat_interleave(2, 0))
-        raw = joint_raw(student.model, hidden, raw, target[:, 5:])
-        terms = control_loss(raw, target, student.bias)
-        ground = x[:, 11] > .5
-        steer = terms[:, 1]*ground
-        air = terms[:, 2:5].sum(1)*(~ground | (target[:, 5] > .5))
-        buttons = terms[:, 5]+terms[:, 6]*(x[:, 10] > 0)+terms[:, 7]*ground
-        return (terms[:, 0]+steer+.4*air+.65*buttons).mean(), len(batch)
+        return driving_errors(student, x, hidden, raw, target).mean(), len(batch)
 
     def applied(self, size):
         self.counts["updates"] += 1

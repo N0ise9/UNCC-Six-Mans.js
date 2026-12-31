@@ -39,6 +39,42 @@ def carry(height, tick=6):
 
 
 class Intent(TestCase):
+    def test_simulated_commands_match_replay_edges_at_30_hz(self):
+        f, a, _ = timeline(n=94, hz=30)
+        clip = a[:, 0]
+        clip[3:4, 5] = 1.    # A one-frame jump exactly at 100 ms.
+        clip[8:30, 6] = 1.   # First packet after 250 ms.
+        clip[:7, 7] = 1.     # Release before 250 ms.
+        clip[15:90, 7] = 1.
+        labels = intent.simulated_commands(clip, 30)
+        replay = intent.targets(f, a)[:, 0, :intent.COMMANDS]
+        torch.testing.assert_close(labels, replay, equal_nan=True)
+        command = labels.reshape(len(clip), len(intent.HORIZONS), 6)
+        self.assertEqual(command[0, :, 0].tolist(), [1, 1, 1, 1, 1])
+        self.assertEqual(command[0, :, 1].tolist(), [0, 0, 1, 1, 1])
+        self.assertEqual(command[0, :, 5].tolist(), [0, 1, 1, 1, 1])
+        self.assertTrue(command[0, :, [2, 3, 4]].isnan().all())
+        self.assertEqual(command[3, 0, 3], 1.)
+
+    def test_simulated_commands_require_full_coverage_inside_each_clip(self):
+        clip = torch.zeros(91, 8)
+        clip[1:, 5] = 1.
+        clip[:1, 6] = 1.
+        for i, ticks in enumerate((3, 8, 15, 30, 90)):
+            with self.subTest(horizon=intent.HORIZONS[i]):
+                # Even observed edges are withheld if the clip ends early.
+                early = intent.simulated_commands(clip[:ticks], 30)
+                self.assertTrue(early[:, 6*i:].isnan().all())
+                labels = intent.simulated_commands(clip[:ticks+1], 30)
+                group = labels[:, 6*i:6*i+6]
+                self.assertEqual(group[0, [0, 4, 2]].tolist(), [1, 1, 0])
+                self.assertTrue(group[1:].isnan().all())
+                self.assertTrue(labels[:, 6*i+6:].isnan().all())
+        for n in (0, 1):
+            labels = intent.simulated_commands(clip[:n], 30)
+            self.assertEqual(labels.shape, (n, intent.COMMANDS))
+            self.assertTrue(labels.isnan().all())
+
     def test_button_edges_are_timed_not_held_or_backfilled(self):
         for hz in (20, 40):
             f, a, _ = timeline(hz=hz)

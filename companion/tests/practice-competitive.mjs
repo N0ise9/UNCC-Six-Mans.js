@@ -408,6 +408,17 @@ test("planner impact keeps real replay threats, generated shots and paired goal 
   assert.deepEqual(read().review.impact.replayPressure, zero);
   world.lessons.uses = 9;
   assert.equal(read().lessons, undefined);
+  assert.equal(read().sequences, undefined);
+  const sequences = {groups:80, attack:13, defense:7, ticks:750, updates:9, uses:27, trainedTicks:960,
+    horizonMs:6400, maxMs:4000, hz:15};
+  world.sequences = {...sequences, controls:"private", clips:["private"]};
+  assert.deepEqual(read().sequences, sequences);
+  for (const change of [{groups:19},{attack:1.5},{defense:-1},{hz:0},{ticks:299},{ticks:1201},
+    {uses:8},{updates:0},{trainedTicks:404},{trainedTicks:1621},{maxMs:7000},{horizonMs:"private"}]) {
+    world.sequences = {...sequences,...change};
+    assert.equal(read().sequences, undefined);
+    assert.deepEqual(read().review.replayDefense, replayDefense);
+  }
   for (const change of [{ gain:-.1 }, { loss:Infinity }, { origins:7 }, { changed:5 }, { changed:0 },
     { goalsFor:2 }, { goalsAgainst:1 }, { driverFor:1 }, { driverAgainst:4 }, { prevented:1.5 },
     { created:2,lost:1 }, { avoidable:0 }, { avoidable:3 }]) {
