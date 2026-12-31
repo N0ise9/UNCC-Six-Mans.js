@@ -137,6 +137,25 @@ test("large network keeps mirrored games apart from confirmation while GPU pract
   assert.deepEqual(changed.buttons.jump,button);
   assert.equal(changed.buttons.other,undefined);
   assert.deepEqual(report.simStats, simStats);
+  const transfer = { competitiveDecisions:321, competitiveGoals:8, explorationGoals:5,
+    competitiveTouches:54, explorationTouches:36, playClips:3, playCommands:75, replayedEdges:12, matchedEdges:9 };
+  architecture.simStats = { ...simStats, ...transfer, clip:"private" };
+  assert.deepEqual(project().simStats, { ...simStats, ...transfer });
+  for (const change of [{competitiveGoals:-1},{explorationGoals:12},{competitiveTouches:88},
+    {explorationTouches:.5},{explorationGoals:undefined}]) {
+    architecture.simStats = { ...simStats, ...transfer, ...change };
+    assert.equal(project().simStats.competitiveGoals, undefined);
+    assert.equal(project().simStats.explorationTouches, undefined);
+    assert.equal(project().simStats.matchedEdges, 9);
+  }
+  for (const change of [{playCommands:2},{playClips:-1},{replayedEdges:226},{matchedEdges:13},{matchedEdges:NaN}]) {
+    architecture.simStats = { ...simStats, ...transfer, ...change };
+    assert.equal(project().simStats.matchedEdges, undefined);
+    assert.equal(project().simStats.replayedEdges, undefined);
+    assert.equal(project().simStats.competitiveGoals, 8);
+  }
+  architecture.simStats = { ...simStats, competitiveDecisions:1433 };
+  assert.deepEqual(project().simStats, simStats);
   assert.deepEqual(report.comparison.byMode[2], score);
   assert.equal(report.designs[0].match, null);
   assert.equal(JSON.stringify(report).includes("private"), false);

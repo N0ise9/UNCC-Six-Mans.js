@@ -240,9 +240,10 @@ class Session:
 
 class Driver:
     """One independent history and controller. Packet order need not alternate teams."""
-    def __init__(self, session):
+    def __init__(self, session, *, seat_phase=0):
         self.seat = None
         self.session = session
+        self.seat_phase = seat_phase
         self.counts, self.skills = Counter(), Counter()
         self.reset()
 
@@ -267,6 +268,7 @@ class Driver:
             if not same_game:
                 self.seat.motor.reset()
         self.window = self.last_tick = None
+        self.phase = 0
         self.was_kickoff = None
         self.touch = False
         self.remainder = 0.
@@ -300,10 +302,22 @@ class Driver:
         self.touch |= f.touched
         if self.last_tick == tick:
             return self.last
+        window, within = divmod(tick, 8)
+        # All seats share a lock. Spread large-network inference over the
+        # physics ticks, but keep the game clock, team roles and Brain on
+        # the original 15 Hz windows. Kickoffs and the first decision after
+        # a reset are immediate. Ease in one tick at a time so a late seat
+        # never holds its kickoff for five extra ticks on the transition.
+        phase = 0
+        if (self.seat_phase and lan and self.autonomous and getattr(self.actor.design, "name", None) == "large"
+                and not f.kickoff and self.was_kickoff is False and window == self.window+1
+                and tick-self.last_tick < 4):
+            phase = min(self.seat_phase, self.phase+1)
         self.last_tick = tick
-        window = tick//8
-        if self.window != window or (not self.autonomous and self.was_kickoff != f.kickoff):
+        if ((self.window != window and within >= phase)
+                or (not self.autonomous and self.was_kickoff != f.kickoff)):
             self.window = window
+            self.phase = phase
             self.was_kickoff = f.kickoff
             frame = replace(f, touched=self.touch)
             self.touch = False
@@ -338,7 +352,8 @@ class Driver:
             frame = replace(f, touched=self.touch)
             action = None if self.autonomous else self.seat.motor.refine(frame)
             if self.direct is not None:
-                if tick % 8 >= 4 and self.direct.fast_obs is not None:
+                # A late seat's midpoint can fall inside the next window.
+                if tick - 8*self.window >= self.phase+4 and self.direct.fast_obs is not None:
                     self.direct.midpoint(frame)
                 action = self.direct.refine(frame, action)
 

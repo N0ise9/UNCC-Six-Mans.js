@@ -2406,6 +2406,7 @@ async function verify(firstVisit, skills) {
         byId("leagueDesignMatches").textContent.includes("Residual")&&
         byId("leagueDesignMatches").textContent.includes("3–0–3")&&
         byId("leagueLargeOutcomes").textContent.includes("12 matches completed")&&
+        !visible("leaguePlayTransfer")&&!byId("leaguePlayTransferNote").textContent&&
         byId("leagueLargeUpdates").textContent.includes("2,100 examples")&&
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Large driver capacity, practice counts or assessment got mixed with previous designs");
@@ -2414,6 +2415,8 @@ async function verify(firstVisit, skills) {
         "Older practice displayed planning scores");
       architecture.world={version:1,updates:0,replaySamples:0,simulationSamples:0,trainingGroups:0,transfers:0,
         replay:null,alternatives:null};
+      Object.assign(architecture.simStats, {competitiveDecisions:734,competitiveGoals:18,explorationGoals:10,
+        competitiveTouches:54,explorationTouches:36,playClips:3,playCommands:75,replayedEdges:12,matchedEdges:9});
       architecture.planning={version:1,mix:[35,35,20,10],replay:21,regulation:7,alternatives:4,targeted:2,
         focus:"air",unavailable:2,groups:12,diverged:10,observed:9,contrasts:3,better:21,opportunities:8,
         attempts:6,completed:4,retained:3,pressureAttempts:3,pressureCompleted:2};
@@ -2425,6 +2428,14 @@ async function verify(firstVisit, skills) {
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>visible("leaguePlanningTest"),"Missing held-out planning tests");
+      const transfer=byId("leaguePlayTransfer"),transferNote=byId("leaguePlayTransferNote");
+      check(visible("leaguePlayTransfer")&&transfer.textContent.includes("18–10 goals")&&
+        transfer.textContent.includes("60% of touches for competitive Norm")&&
+        transfer.textContent.includes("3 successful clips rehearsed")&&
+        transfer.textContent.includes("75% of button changes matched before rehearsal")&&
+        transferNote.textContent.includes("734 competitive decisions")&&transferNote.textContent.includes("9 of 12")&&
+        transferNote.textContent.includes("75 commands"),"Self-play compared the wrong teams or misstated practice agreement");
+      Object.assign(architecture.simStats,{competitiveTouches:0,explorationTouches:0,replayedEdges:0,matchedEdges:0});
       check(visible("playtimeDetails")&&byId("playtimePractice").textContent==="25h 00m 00s"&&
         byId("playtimeLan").textContent==="0h 01m 00s"&&byId("playtimeTotal").textContent==="25h 01m 01s",
         "Timer wrapped at a day, lost partial seconds or closed during refresh");
@@ -2493,6 +2504,8 @@ async function verify(firstVisit, skills) {
       window.fastRevision++;
       byId("refresh").click();
       await until(()=>byId("leagueWorldTotals").textContent.includes("61 driver updates"),"Missing world model refresh");
+      check(!transfer.textContent.includes("%")&&!transferNote.textContent.includes("9 of 12"),
+        "Missing touch or button samples retained stale measurements");
       check(byId("leagueWorld").closest("details")===byId("leagueTechnical")&&
         byId("leagueWorldPractice").textContent.includes("32,768")&&
         byId("leagueWorldReplayScope").textContent==="4 test batches"&&

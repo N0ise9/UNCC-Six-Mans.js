@@ -11,6 +11,7 @@ from gpu_fields import Fields
 from gpu_match import Clock, HZ, SECONDS
 from league_brain import MatchFeed
 import league_memory
+import league_execution as execution
 from league_design_sim import Practice, Step, distribution, starts
 from league_large_lessons import reinforce
 from league_sequences import TICKS
@@ -80,6 +81,10 @@ class Regulation:
             self.reward = Reward(f)
             self.previous = f.ball.new_zeros(f.n, f.c, 8)
             self.history = f.ball.new_zeros(seats, *student.model.history_shape)
+            self.exploring, lineup = execution.lineups(f.n, size, f.device)
+            self.competitive = lineup.flatten()
+            self.sides = lineup[:, ::size]
+            self.comparison = self.history.new_zeros(4, dtype=torch.long)
             self.opening = obs.spawn_role(f.cars)
             self.constants = obs._constants(f.device, f.c)
             self.x = self.observe()
@@ -115,7 +120,7 @@ class Regulation:
         t.kickoff.fill_(True)
         t.last_ball.copy_(f.ball)
         for v in (t.wait, t.paused, t.air, t.extra, t.overtime, t.scores,
-                  self.previous, self.history, self.totals):
+                  self.previous, self.history, self.totals, self.comparison):
             v.zero_()
         self.reward.reset()
         self.context.reset(all_fields)
@@ -129,7 +134,8 @@ class Regulation:
         x, h = self.x.clone(), self.history.clone()
         alive = ~f.cars[..., 18].bool()
         def sample(observation):
-            return distribution(self.student.model, self.student.bias, observation.flatten(0, 1), h)
+            return distribution(self.student.model, self.student.bias, observation.flatten(0, 1), h,
+                                competitive=self.competitive)
         a, first, value = sample(x)
         controls = a.view(f.n, f.c, 8).clamp(-1, 1)
         f.half_step(controls, False)
@@ -145,6 +151,8 @@ class Regulation:
         delta, winner, restart, done, events = t.advance(f)
         self.totals.add_(events.sum(0).long())
         self.match_done, self.goal_delta = done, delta
+        touches = f.touched.view(f.n, 2, self.size).sum(-1)
+        self.comparison.add_(execution.comparison(self.sides, delta, touches))
         self.events, self.cars = f.events.clone(), f.cars.clone()
         post = SimpleNamespace(n=f.n, c=f.c, cars=self.cars, ball=f.ball.clone(),
                                touched=f.touched.clone(), events=self.events,
@@ -153,6 +161,7 @@ class Regulation:
         earned = self.reward.step(post, delta, winner, restart, t.kickoff, x, used,
                                   late_pitch=final[..., 2], first_dodge=dodged, next_fields=f,
                                   boost_commands=(controls, final, mid))
+        self.mark = execution.evidence(post, self.reward.credits, restart)
         self.context.reset(restart)
         self.extra.reset(restart)
         self.opening.copy_(torch.where(restart[:, None], obs.spawn_role(f.cars), self.opening))
@@ -177,6 +186,8 @@ class Regulation:
     def play(self, ticks, trace):
         rows, cuts, scores = [], [], []
         totals = self.totals.clone()
+        before = self.comparison.clone()
+        self.marks = []
         for _ in range(ticks):
             if trace:
                 i = trace.field
@@ -187,6 +198,7 @@ class Regulation:
             else:
                 self.graph.replay()
                 row = Step(*(v.clone() for v in self.output))
+            self.marks.append(self.mark.clone())
             if trace:
                 trace.after(self, self.reward, self.final)
                 cuts.append(self.match_done[i].clone())
@@ -202,6 +214,8 @@ class Regulation:
             n = int(ends[0, 0])+1 if len(ends) else ticks
             trace.match.update(done=bool(len(ends)), score=scores[n-1].int().tolist())
             trace.publish(self.student, rows[:n])
+        self.outcomes = dict(zip(("competitiveGoals", "explorationGoals", "competitiveTouches",
+                                  "explorationTouches"), (self.comparison-before).tolist(), strict=True))
         return rows, bootstrap, (self.totals-totals).tolist()
 
     def close(self):
@@ -235,7 +249,7 @@ class LeaguePractice:
                         warnings.warn(f"Running ordinary GPU self-play after capture failed: {exc}")
                         self.pool[mode] = Regulation(mode, student, seed, seats=SEATS*GROUP, capture=False)
                 game = self.pool[mode]
-                trace = self.feed.select(viewer, mode, game.timer, scene)
+                trace = self.feed.select(viewer, mode, game.timer, scene, exploring=game.exploring)
                 result = game.play(TICKS, trace)
                 if trace:
                     self.feed.advance(trace)
@@ -319,7 +333,7 @@ class LeaguePractice:
     def run(self, student, frames, seed, scene, regulation, pending, viewer=None, *, planning=None,
             handover=None, world=None):
         began = monotonic()
-        initial = info = adjustment = None
+        initial = info = adjustment = game = None
         if planning is not None:
             kind = block(planning["replay"], pending)
             planning["replay"] += 1
@@ -338,6 +352,7 @@ class LeaguePractice:
             return None, {}, 0., pending
         if mode:
             rows, bootstrap, events = self.regulation(student, mode, seed, regulation, viewer)
+            game = self.pool[mode]
             stats = dict(regulation=1, touches=events[0], goals=events[1]+events[2],
                          finished=events[5], draws=events[6])
             if planning is not None:
@@ -365,7 +380,15 @@ class LeaguePractice:
                 planning[kind] += 1
                 for name, value in evidence.items():
                     planning[name] = planning.get(name, 0)+value
-        samples, optimized, steps = reinforce(student, rows, bootstrap, adjustment=adjustment)
+        samples, optimized, steps = reinforce(student, rows, bootstrap, adjustment=adjustment,
+                                              competitive=game.competitive if game else None)
+        if game:
+            # Keep the playtime counter inclusive of all live seats. Optimizer
+            # totals still report only the stochastic actions actually fitted.
+            measured = int((torch.stack([r.active for r in rows]) & game.competitive).sum())
+            samples += measured
+            stats.update(game.outcomes, competitiveDecisions=measured)
+            stats.update(execution.rehearse(student, rows, game.marks, game.competitive))
         if world is not None:
             labels = {}
             data = league_world_data.sim(rows, mode, info, capture=labels)

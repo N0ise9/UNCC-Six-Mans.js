@@ -72,7 +72,7 @@ def starts(frames, count, seed, device, *, return_indices=False):
     return (*initial, pick) if return_indices else initial
 
 
-def distribution(model, bias, x, history, actual=None, *, sources=None):
+def distribution(model, bias, x, history, actual=None, *, sources=None, competitive=None):
     """Likelihood of the sampled command, including conditional axes and unclipped noise."""
     raw, hidden = model(x, history)
     _, _, shift = _parameters(raw, torch.tanh)
@@ -87,6 +87,12 @@ def distribution(model, bias, x, history, actual=None, *, sources=None):
         # its analog distribution on the buttons it actually selected.
         uniform = torch.rand_like(logits).index_select(0, sources)
         buttons = (uniform < logits.sigmoid()).to(logits.dtype)
+    if competitive is not None:
+        if actual is not None or sources is not None:
+            raise ValueError("Competitive seats are for regulation collection only")
+        # Resolve all three switches BEFORE looking up their joint stick offsets,
+        # just as the frozen exam and LAN driver do. No extra network pass.
+        buttons = torch.where(competitive[:, None], (logits >= 0).to(logits.dtype), buttons)
     raw = joint_raw(model, hidden, raw, buttons)
     mean, scale, _ = _parameters(raw, torch.tanh)
     if actual is None:
@@ -94,6 +100,8 @@ def distribution(model, bias, x, history, actual=None, *, sources=None):
         if sources is not None:
             noise = noise.index_select(0, sources)
         axes = mean+noise*scale.exp()
+        if competitive is not None:
+            axes = torch.where(competitive[:, None], mean, axes)
     else:
         axes = actual[:, :5]
     normal = -.5*((axes-mean)*(-scale).exp()).square()-scale-.5*log(2*pi)

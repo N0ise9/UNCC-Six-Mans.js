@@ -105,7 +105,8 @@ def observation(bot, packet, scores, touched):
     now = info.seconds_elapsed
     player = packet.players[bot.index]
     ball = packet.balls[0].physics
-    remaining = None if info.is_unlimited_time else 0. if info.is_overtime else info.game_time_remaining
+    # The clock can turn negative while the ball stays aloft at zero.
+    remaining = None if info.is_unlimited_time else 0. if info.is_overtime else max(0., info.game_time_remaining)
     return Frame(now, car(bot.index, player),
                  tuple(car(i, p) for i, p in enumerate(packet.players) if i != bot.index),
                  vector(ball.location), vector(ball.velocity), scores, touched,
@@ -116,15 +117,16 @@ def observation(bot, packet, scores, touched):
 
 class MatchBot(Bot):
     """Phase 2 in a dedicated RLBot slot. No legacy trainer, fallback or game commands."""
-    def __init__(self, agent_id, session):
+    def __init__(self, agent_id, session, *, seat_phase=0):
         super().__init__(agent_id)
         self.session = session
+        self.seat_phase = seat_phase
         self.driver = None
 
     def initialize(self):
         from match_live import Driver
         with self.session.lock:
-            self.driver = Driver(self.session)
+            self.driver = Driver(self.session, seat_phase=self.seat_phase)
             self.previous = self.roster = self.stamp = None
             self.timed_until = None
             self.carrying_match = False
@@ -367,7 +369,9 @@ def main():
         if phase_two:
             session = Session(HOME, writer)
             fleet = None
-            bots = [MatchBot(AGENT_ID, session) for _ in range(count)]
+            # Each connection gets a distinct compute slot, independent of
+            # team, player index, or the order RLBot assigns the cars.
+            bots = [MatchBot(AGENT_ID, session, seat_phase=i) for i in range(count)]
         else:
             fleet = Fleet() if count > 1 else None
             bots = [NormBot(AGENT_ID, fleet) for _ in range(count)]

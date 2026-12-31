@@ -6,6 +6,7 @@ import os
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -13,8 +14,9 @@ import numpy as np
 from rlbot import config, flat
 
 from arena import Car, Controls, Frame
-from bot import AGENT_ID, MatchBot, Phase, main
-from match_live import FILE, SHAPES, Session, available, load, publish
+from bot import AGENT_ID, MatchBot, Phase, main, observation
+from match_freedom import Direct
+from match_live import Driver, FILE, SHAPES, Session, available, load, publish
 from test_bot import packet
 
 
@@ -57,6 +59,16 @@ class MatchPlayer(TestCase):
             client.get_output(packet(3., Phase.Ended, ball=False))
             client.get_output(packet(4., Phase.Ended, ball=False))
             reset.assert_called_once_with(False)
+
+    def test_zero_clock_ball_in_play_never_produces_a_negative_lan_trace(self):
+        client = self.create()
+        for remaining, overtime, unlimited, expected in (
+                (-1.01, False, False, 0.), (20., False, False, 20.),
+                (19., True, False, 0.), (-4., False, True, None)):
+            model = packet(1.)
+            clock = flat.MatchInfo(game_time_remaining=remaining, is_overtime=overtime, is_unlimited_time=unlimited)
+            p = flat.GamePacket(match_info=clock, players=model.players, teams=model.teams, balls=model.balls)
+            self.assertEqual(observation(client, p, (0, 0), False).remaining, expected)
 
     def test_atomic_latest_generation_and_mismatched_academy(self):
         self.assertEqual(available(self.home), 8123)
@@ -256,9 +268,89 @@ class MatchPlayer(TestCase):
                 patch("match_live.Session", return_value=self.session), patch.object(MatchBot, "run", autospec=True) as run:
             main()
         self.assertEqual(run.call_count, 6)
+        self.assertEqual(sorted(call.args[0].seat_phase for call in run.call_args_list), list(range(6)))
         for call in run.call_args_list:
             self.assertIs(call.args[0].session, self.session)
             self.assertFalse(call.kwargs["wants_ball_predictions"])
+
+    def large_seat(self, phase):
+        if not isinstance(self.session.actor, Direct):
+            design = SimpleNamespace(name="large", history_shape=(36, 32),
+                                     trace=lambda x, h: (None, None, np.zeros(14, np.float32)))
+            self.session.actor = Direct((), precision=True, design=design)
+            self.session.control_mode = "champion"
+            self.session.brain = Mock()
+        return Driver(self.session, seat_phase=phase)
+
+    def test_large_seats_spread_open_play_inference_and_keep_the_shared_game_clock(self):
+        from match_brain_lan import _window
+        cars = tuple(Car(i, i//3, (i*300, 1700*(2*(i//3)-1), 17), (0, 0, 0), 0., 35.) for i in range(6))
+        roster = tuple((c.id, c.team) for c in cars)
+        seats = [self.large_seat(i) for i in range(6)]
+        for seat in seats:
+            seat.direct.midpoint = Mock(wraps=seat.direct.midpoint)
+        for plan in self.session.plans:
+            plan.assign = Mock(wraps=plan.assign)
+        for tick in range(96):
+            for i, seat in enumerate(seats):
+                f = Frame(tick/120., cars[i], cars[:i]+cars[i+1:], (0, 0, 93), (0, 0, 0), kickoff=tick < 16)
+                action = seat.step(f, roster, lan=True)
+                self.assertEqual(seat.step(f, roster, lan=True), action)
+        seen = [[] for _ in seats]
+        for call in self.session.brain.offer.call_args_list:
+            f = call.args[3]
+            seen[f.me.id].append(round(f.time*120))
+            self.assertEqual(_window(f), len(seen[f.me.id])-1)
+        for i, seat in enumerate(seats):
+            expected = [8*w+min(i, max(0, w-2)) for w in range(12)]
+            self.assertEqual(seen[i], expected)
+            self.assertEqual([round(c.args[0].time*120) for c in seat.direct.midpoint.call_args_list],
+                             [t+4 for t in expected if t+4 < 96])
+        for plan in self.session.plans:
+            self.assertEqual([c.args[1] for c in plan.assign.call_args_list],
+                             [w for w in range(12) for _ in range(3)])
+
+    def test_large_seat_resets_on_substitution_and_never_waits_for_a_missing_packet(self):
+        seat = self.large_seat(5)
+        me = Car(0, 0, (0, -425, 17), (0, 930, 0), math.pi/2, 40.)
+        other = replace(me, id=1, team=1)
+        f = Frame(0., me, (other,), (0, 0, 93), (0, 0, 0))
+        for tick in range(48):
+            seat.step(replace(f, time=tick/120.), lan=True)
+        self.assertEqual(seat.phase, 5)
+        before = seat.trace_play
+        f = replace(f, me=replace(me, id=2))
+        seat.step(replace(f, time=48/120.), lan=True)
+        self.assertIsNot(seat.trace_play, before)
+        self.assertEqual(seat.phase, 0)
+        # Low-rate packets may miss the assigned phase entirely.
+        for tick in (56, 64, 72):
+            seat.step(replace(f, time=tick/120.), lan=True)
+            self.assertEqual(seat.window, tick//8)
+        for tick in range(73, 120):
+            seat.step(replace(f, time=tick/120.), lan=True)
+        self.assertEqual(seat.phase, 5)
+        seat.reset()
+        self.assertIsNone(seat.last_tick)
+        self.assertIsNone(seat.window)
+        self.assertEqual(seat.phase, 0)
+
+    def test_late_large_seat_uses_first_available_packet_at_60_hz(self):
+        me = Car(0, 0, (0, -425, 17), (0, 930, 0), math.pi/2, 40.)
+        other = replace(me, id=1, team=1)
+        for lan in (False, True):
+            seat = self.large_seat(5)
+            self.session.brain.offer.reset_mock()
+            with patch.object(seat.direct, "midpoint", wraps=seat.direct.midpoint) as mid:
+                for tick in range(0, 96, 2):
+                    seat.step(Frame(tick/120., me, (other,), (0, 0, 93), (0, 0, 0)), lan=lan)
+            if lan:
+                ticks = [round(c.args[3].time*120) for c in self.session.brain.offer.call_args_list]
+                self.assertEqual(ticks[-6:], list(range(54, 96, 8)))
+            else:
+                self.session.brain.offer.assert_not_called()
+            self.assertEqual([round(c.args[0].time*120) for c in mid.call_args_list][-6:],
+                             list(range(50 if lan else 52, 96, 8)))
 
     def test_new_opportunity_reopens_a_held_decision_once_but_never_cancels_a_motor(self):
         from test_match_opportunities import incoming

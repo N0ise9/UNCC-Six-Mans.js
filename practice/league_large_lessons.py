@@ -12,6 +12,7 @@ import league_large_targets as sequence
 from league_large_accuracy import LargeAccuracy
 from league_design_lessons import Student, control_loss, joint_raw
 from league_design_sim import Step, distribution, advantage
+from league_execution import transition_loss
 from match_freedom import _parameters, PRESSES
 
 
@@ -119,14 +120,16 @@ class LargeStudent(Student):
         stick = (terms[:, 2:5]*(1.+1.5*air)).sum(1)
         boundary = play.LABELS+play.WIDTH+sequence.WIDTH
         planning = 0.
+        execution = 0.
         if labels.shape[1] > boundary:
             import league_intent
             targets, previous = labels[:, boundary:].split((league_intent.WIDTH, 3), 1)
             planning = league_intent.objective(intent, targets)
             buttons_loss = (terms[:, 5:]*self.button_weights(x, previous, y[:, 5:])).sum(1)
+            execution = transition_loss(raw, self.bias, x[:, -12:-9], y[:, 5:], previous)
         else:
             buttons_loss = terms[:, 5:].sum(1)
-        controls = terms[:, :2].sum(1)+.4*stick+.65*buttons_loss
+        controls = terms[:, :2].sum(1)+.4*stick+.65*buttons_loss+.35*execution
         priority = labels[:, play.PRIORITY]
         loss = controls*(.6+.4*priority/priority.mean().clamp_min(.01))
         if teacher is not None:
@@ -216,13 +219,22 @@ class _PPOGraph:
         student.ppo.step()
 
 
-def reinforce(student, rollout, bootstrap, *, adjustment=None):
+def reinforce(student, rollout, bootstrap, *, adjustment=None, competitive=None):
     """Keep real optimization counts separate from the number of available decisions."""
     student.check_fit()
     with torch.no_grad():
         a = advantage(rollout, bootstrap, gamma=.996, trace=.98)
         data = Step(*(torch.cat(v) for v in zip(*rollout, strict=True)))
-        ids = data.active.nonzero().flatten()
+        eligible = data.active
+        if competitive is not None:
+            if (competitive.shape != bootstrap.shape or competitive.dtype != torch.bool
+                    or competitive.device != bootstrap.device):
+                raise ValueError("Mismatched competitive roster")
+            # A seat keeps its policy across the entire rollout. The
+            # deterministic side never supplies a PPO ratio or a baseline
+            # for advantage normalization, even on the half-step.
+            eligible = eligible & ~competitive.repeat(len(rollout))
+        ids = eligible.nonzero().flatten()
         if len(ids) < 2:
             return 0, 0, 0
         returns = a + data.value

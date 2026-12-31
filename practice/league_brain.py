@@ -121,7 +121,7 @@ class MatchFeed:
         self.mode = None
         self.identity = 0
 
-    def select(self, viewer, mode, clock, scene):
+    def select(self, viewer, mode, clock, scene, *, exploring=None):
         if self.mode is not None and mode != self.mode:
             return None
         if viewer is None:
@@ -133,7 +133,9 @@ class MatchFeed:
             # Join the game with the most regulation remaining. Once chosen,
             # its identity survives goals, demolitions and sudden death.
             self.mode = mode
-            self.field = int(clock.left.argmax())
+            # The training view describes sampled control probabilities.
+            # Only select games in which every seat explores.
+            self.field = int(clock.left[:exploring].argmax())
             self.car = (scene//3) % (2*mode)
             self.identity = max(self.identity+1, time_ns()//1_000_000)
             self.start = 0

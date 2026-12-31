@@ -4,6 +4,7 @@ from collections import deque
 import torch
 
 from league_design_lessons import control_loss, joint_raw
+from league_execution import transition_loss
 from league_rewards import KEYS
 from league_shadow import SLOTS
 
@@ -16,7 +17,11 @@ def driving_errors(student, x, hidden, raw, target):
     steer = terms[:, 1]*ground
     air = terms[:, 2:5].sum(1)*(~ground | (target[:, 5] > .5))
     buttons = terms[:, 5]+terms[:, 6]*(x[:, 10] > 0)+terms[:, 7]*ground
-    return terms[:, 0]+steer+.4*air+.65*buttons
+    prior = x[:, -12:-9]
+    available = torch.stack((ground | (x[:, -9] > .5) | (prior[:, 0] > .5),
+                             x[:, 10] > 0, ground), 1)
+    margin = transition_loss(raw, student.bias, prior, target[:, 5:].masked_fill(~available, torch.nan), prior)
+    return terms[:, 0]+steer+.4*air+.65*buttons+.5*margin
 
 
 def outcomes(capture, totals):

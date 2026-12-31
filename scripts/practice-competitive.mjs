@@ -871,6 +871,20 @@ function architectureSearch(row) {
       for (const key of ["decisions", "optimized", "steps", "regulation", "handovers", "finished",
         "goals", "touches", "draws", "duel", "doubles", "standard"])
         if (count(row.simStats[key])) stats[key] = row.simStats[key];
+      // Mixed-team totals cover only games played since the comparison began.
+      // Older checkpoints have neither these counters nor the rehearsal counts.
+      const { competitiveDecisions, competitiveGoals, explorationGoals, competitiveTouches,
+        explorationTouches, playClips, playCommands, replayedEdges, matchedEdges } = row.simStats;
+      if (count(competitiveDecisions) && competitiveDecisions <= stats.decisions)
+        stats.competitiveDecisions = competitiveDecisions;
+      if ([competitiveGoals, explorationGoals, competitiveTouches, explorationTouches].every(count) &&
+          competitiveGoals + explorationGoals <= stats.goals && competitiveTouches + explorationTouches <= stats.touches)
+        Object.assign(stats, { competitiveGoals, explorationGoals, competitiveTouches, explorationTouches });
+      if (count(playClips) && count(playCommands) && playClips <= playCommands) {
+        Object.assign(stats, { playClips, playCommands });
+        if (count(matchedEdges) && count(replayedEdges) && matchedEdges <= replayedEdges && replayedEdges <= 3 * playCommands)
+          Object.assign(stats, { replayedEdges, matchedEdges });
+      }
       output.simStats = stats;
     }
   }
