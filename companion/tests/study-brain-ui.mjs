@@ -380,6 +380,12 @@ async function verifyPlans(trace) {
       block.focus();
       block.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true,cancelable:true}));
       check($("brainBlockRead").textContent.includes("Powerslide"),reason+" · Last control was displaced");
+      const controller=$("brainAxes").closest(".brainOutput");
+      const parts=[...controller.children].filter(n=>n.getClientRects().length).map(n=>n.getBoundingClientRect());
+      check(visible("brainAxes")&&visible("brainButtons")&&
+        parts.every((r,i)=>!i||(r.top>=parts[i-1].bottom&&r.top-parts[i-1].bottom<30))&&
+        controller.getBoundingClientRect().bottom-parts.at(-1).bottom<40,
+        reason+" · Controller stretched or overlapped at "+innerWidth+" px");
       layout();
     };
     seek(0);
@@ -432,6 +438,15 @@ async function verifyPlans(trace) {
     $("brainPaths").click();
     $("brainOrdered").click();
     fullMap(756+1296+3453+2304,"Complete training trace");
+    const originalHeight=$("brainBlock").height;
+    const details=$("brainBlockRead").textContent;
+    $("brainBlockSize").click();
+    check($("brainBlockSize").getAttribute("aria-pressed")==="true"&&$("brainBlock").height>originalHeight&&
+      $("brainBlockRead").textContent===details,"Larger cells lost the current signal or failed to resize");
+    layout();
+    $("brainBlockSize").click();
+    check($("brainBlock").height===originalHeight&&$("brainBlockRead").textContent===details,
+      "Returning to fit changed the inspected signal or map size");
     const stages=[...$("brainBlockStages").children];
     const titles=stages.map(b=>b.textContent.slice(2));
     check(titles[0]==="Inputs"&&titles.at(-1)==="Controls"&&
@@ -454,6 +469,7 @@ async function verifyPlans(trace) {
       "Removing advisory rows displaced a pinned control");
     fullMap(756+1296,"Frame without advisory activity");
     $("brainConnections").click();
+    check(visible("brainLinked")&&!visible("brainWhole")&&visible("brainAxes"),"Linked mode lost the controller");
     check(!visible("brainInteractions")&&!$("brainGraph").textContent.includes("Player interactions"),
       "Previous architecture inherited interaction layers");
     check(pressed()===0&&$("brainPick").textContent.includes("Driver")&&$("brainPick").textContent.includes("Warming up")&&
@@ -469,7 +485,7 @@ async function verifyPlans(trace) {
     $("brainOrdered").click();
     fullMap(560+3453+2304,"LAN map included training decoders or missing memory");
     $("brainMaps").click();
-    check(!visible("brainWhole")&&visible("brainNetwork")&&pixel(726,314)===gold,
+    check(!visible("brainWhole")&&visible("brainNetwork")&&visible("brainButtons")&&pixel(726,314)===gold,
       "Leaving full map lost the Orange LAN forecast");
     rivalBranch.click();
     check(visible("brainInteractions")&&pixel(834,407)===purple,"Orange conditional path was not rotated");

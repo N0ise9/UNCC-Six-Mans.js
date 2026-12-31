@@ -1299,8 +1299,29 @@ footer{margin:20px 3px;max-width:1030px}
 #brainScene.networkFirst #brainNetwork{order:-1}
 #brainScene.networkFirst #brainLinked{order:-1}
 #brainScene.networkFirst #brainWhole{order:-1}
+/* Full map already displays the layers. Use the space beside the pitch for
+   the controller and forecasts, keeping the controls together at every size. */
+#brainScene.ordered .brainGrid{align-items:start}
+#brainScene.ordered .brainOutput{flex:none;justify-content:flex-start}
+#brainScene.ordered #brainCommandHint{margin:0}
+#brainScene.ordered :is(#brainShadow,#brainAudit){
+  margin:0;min-width:0;padding:clamp(12px,1.55vw,21px);
+  border:1px solid var(--line);border-radius:15px;background:var(--panel)}
+@media(min-width:1800px){
+  #brainScene.ordered .brainGrid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
+}
+@media(min-width:961px) and (max-width:1799px){
+  #brainScene.ordered .brainAside{display:contents}
+  #brainScene.ordered .brainPitch{grid-area:1/1/4/2}
+  #brainScene.ordered .brainSignal{grid-area:1/2}
+  #brainScene.ordered .brainOutput{grid-area:2/2}
+  #brainScene.ordered #brainAudit{grid-area:3/2}
+  #brainScene.ordered #brainShadow{grid-area:4/1/auto/-1}
+  #brainScene.ordered #brainChoices{grid-template-columns:repeat(8,minmax(0,1fr))}
+}
 #brainWhole{margin-top:14px;min-width:0}
 #brainWhole h2{margin:0}
+#brainBlockSize{font-size:13px;min-height:30px;padding:4px 10px}
 #brainWhole .brainScale{flex-wrap:wrap;gap:3px 7px}
 #brainWhole .brainScale i{width:60px}
 #brainWhole .brainScale .probKey{color:#89d1ff;margin-left:8px}
@@ -2234,6 +2255,7 @@ header>.right{max-width:490px}
             <div class="inline">
               <div class="brainScale"><span>Negative</span><i></i><span>Positive</span><span class="probKey">● Attention &amp; likelihood</span></div>
               <span class="tag mint" id="brainBlockTime"></span>
+              <button id="brainBlockSize" type="button" aria-pressed="false" aria-controls="brainBlock">Larger cells</button>
             </div>
           </div>
           <p id="brainBlockRead"></p>
@@ -6575,6 +6597,7 @@ header>.right{max-width:490px}
     const whole=(()=>{
       const canvas=$('brainBlock'),area=$('brainBlockArea'),stages=$('brainBlockStages');
       const mark=$('brainBlockMark'),ctx=canvas.getContext('2d',{alpha:false});
+      const sizeButton=$('brainBlockSize');
       const names=[...controls,'Jump','Boost','Powerslide'];
       for(const name of names)$('brainBlockAxis').append(el('span',name));
       const signedColor=n=>signedRamp[Math.round(n/(1+Math.abs(n))*127)&255];
@@ -6667,7 +6690,8 @@ header>.right{max-width:490px}
         width=w;viewport=innerHeight;
         // Pack each band edge to edge. Row lengths differ by at most one
         // within a band. Keep the two output rows aligned by control.
-        const pitch=Math.max(3,Math.min(13,Math.sqrt(width*Math.min(850,viewport*.46)/total)));
+        const scale=sizeButton.getAttribute('aria-pressed')==='true'?1.5:1;
+        const pitch=scale*Math.max(3,Math.min(13,Math.sqrt(width*Math.min(850,viewport*.46)/total)));
         const cols=Math.max(8,Math.floor(width/pitch));
         let top=0;
         rows=[];
@@ -6796,6 +6820,12 @@ header>.right{max-width:490px}
         if(frame&&frame===current()&&!$('brainWhole').hidden&&area.clientWidth&&
            (area.clientWidth!==width||innerHeight!==viewport))draw(frame);
       }
+      sizeButton.onclick=()=>{
+        const large=sizeButton.getAttribute('aria-pressed')!=='true';
+        sizeButton.setAttribute('aria-pressed',String(large));
+        width=0;
+        resize();
+      };
       if(typeof ResizeObserver==='function')new ResizeObserver(resize).observe(area);
       window.addEventListener('resize',resize);
       return {draw};
@@ -7056,6 +7086,12 @@ header>.right{max-width:490px}
         $('brainMaps').setAttribute('aria-pressed',String(mode==='0'));
         $('brainOrdered').setAttribute('aria-pressed',String(mode==='full'));
         $('brainScene').classList.toggle('linked',mode!=='0');
+        $('brainScene').classList.toggle('ordered',mode==='full');
+        // Move the existing controls so open details and the selected
+        // proposal survive display changes without duplicate listeners.
+        const shadow=$('brainShadow'),audit=$('brainAudit');
+        if(mode==='full')$('brainScene').querySelector('.brainAside').append(shadow,audit);
+        else if(shadow.parentElement!==$('brainRead').parentElement)$('brainRead').before(shadow,audit);
         $('brainLinked').hidden=mode!=='1';
         $('brainWhole').hidden=mode!=='full';
       }
