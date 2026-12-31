@@ -76,19 +76,19 @@ class RotationTests(TestCase):
             p = Play(size)
             p.car(0, 0., 2300.)
             full = p.run(count=3*HZ)[0, 0]
-            self.assertAlmostEqual(float(full)*HZ, -.0075)
+            self.assertAlmostEqual(float(full)*HZ, -.003)
             p.car(1, 0., 1300., 1, eta=.8)
-            self.assertEqual(p.run()[0, 0], .5*full)
+            self.assertEqual(p.run()[0, 0], 0.)
             p.ball(vy=-600.)
-            self.assertEqual(p.run()[0, 0], .75*full)
+            self.assertEqual(p.run()[0, 0], full)
             p.ball(-100.)
             p.car(1, 0., -500., 1, eta=.8)
-            self.assertEqual(p.run()[0, 0], .75*full)
+            self.assertEqual(p.run()[0, 0], full)
             p.ball()
             p.car(1, 0., 1300., 1, eta=.8)
             self.assertEqual(p.run(unsafe=p.mark(0))[0, 0], full)
             self.assertEqual(p.run(p.size)[0, 0], full)
-            self.assertEqual(p.run()[0, 0], .5*full)
+            self.assertEqual(p.run()[0, 0], 0.)
             p.car(0, 0., 2300., danger=True)
             self.assertEqual(p.run()[0, 0], full)
             p.car(0, 0., 2300.)
@@ -220,7 +220,7 @@ class RotationTests(TestCase):
             early = p.run()[0, 0]
             late = p.run(count=3*HZ)[0, 0]
             self.assertTrue(0 > early > late)
-            self.assertAlmostEqual(float(late)*HZ, -.0075)
+            self.assertAlmostEqual(float(late)*HZ, -.003)
             self.assertEqual(late, p.run()[0, 0])
             p.ball(-3950.)
             p.car(0, 0., -2560.)
@@ -273,6 +273,8 @@ class RotationTests(TestCase):
     def test_support_can_meet_a_backboard_return_with_cover(self):
         p = Play(3)
         p.ball(4100., 1350.)
+        # Contested cover. The forecast rebound itself must justify the run.
+        p.car(0, 0., 2800., eta=.95)
         p.car(1, 0., 4350., 1, vy=500., eta=1., target_y=4650.)
         self.assertEqual(p.run(count=7)[0, 1], 0.)
         p.car(1, 0., 4350., 1, vy=500., eta=1., target_y=5200.)

@@ -22,6 +22,8 @@ from league_ball_blend import Blender
 from league_interactions import Interactions, WARMUP as INTERACTION_WARMUP
 from league_tactics import Tactics, WARMUP as TACTICAL_WARMUP
 
+REWARD_VERSION = 3
+
 
 WINDOW = 64
 WARMUP = 64
@@ -334,7 +336,7 @@ class World:
     def start_reward_review(self, update, history=None):
         # Old two-second deltas include superseded reward weights. Retain
         # the entire audit without presenting it as a new-policy comparison.
-        if self.review_since is None or self.reward_version < 2:
+        if self.review_since is None or self.reward_version < REWARD_VERSION:
             self.before_rewards = dict(review=self.review.state(), shadow=self.shadow.copy(),
                                        since=self.review_since, previous=self.before_rewards)
             if history is not None:
@@ -344,7 +346,7 @@ class World:
             self.shadow = dict.fromkeys(self.shadow, 0)
             self.shadow["version"] = 1
             self.review_since = update
-            self.reward_version = 2
+            self.reward_version = REWARD_VERSION
 
     def record_shadow(self, result):
         keys = ("origins", "changed", "won", "lost", "tied")

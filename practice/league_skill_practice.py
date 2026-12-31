@@ -133,7 +133,7 @@ def measure(info, rows, scores, credits, trajectory):
     events = torch.stack(credits).masked_fill(~live[..., None, None], 0.)
     me = events[:, field, actors].masked_fill(~valid[..., None], 0.)
     shot = events[..., KEYS.index("shot")].view(TICKS, len(ids), 2, info.mode)
-    rival_shot = shot[:, field, 1-side].sum(-1) > 0
+    rival_shot = (shot[:, field, 1-side] > 0).any(-1)
     defense, block = _defense(x, tick, ball, mine, other, valid, danger, scores, me, rival_shot)
     controlled, emergency, rebound, _ = defense
     controlled &= intact
@@ -148,7 +148,10 @@ def measure(info, rows, scores, credits, trajectory):
     # Recoveries can turn a rival's loose touch into possession.
     clean = ((contact < _first(other)) | masks["recovery"] | masks["powerslide"]) & intact
     result = scores.sum(0)
-    safe = (result > 0) | ((result == 0) & ~danger[-1])
+    # A positive shot tick can be reversed on a later decision. Do not
+    # certify that attempt or amplify its approach in the skill bonus.
+    spoiled = (me[..., KEYS.index("shot")] < 0).any(0)
+    safe = ~spoiled & ((result > 0) | ((result == 0) & ~danger[-1]))
     # Delay judgment through the exit. Do not count the next player's
     # touch, a dead graze, or the post-goal reset as forward travel.
     origin = (ball[:-1]*first[..., None]).sum(0)

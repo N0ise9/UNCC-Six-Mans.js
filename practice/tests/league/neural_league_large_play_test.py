@@ -102,7 +102,8 @@ class LongGames(TestCase):
                 game.graph.replay()
                 rewards.append(game.output.earned.view(4, 4).clone())
                 credits.append(game.reward.credits.clone())
-                pickups.append(game.events[..., 3].clone())
+                low = game.output.x[:, 10].view(4, 4) < .3
+                pickups.append(game.events[..., 3].clamp(0., 60.)*low)
             ledger = torch.stack(credits)
             torch.testing.assert_close(torch.stack(rewards), ledger.sum(-1))
             expected = state.new_tensor([[6., -5.], [-5., 6.], [8., -7.], [-7., 8.]])

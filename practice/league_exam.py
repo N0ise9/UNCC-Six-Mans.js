@@ -10,7 +10,7 @@ from time import perf_counter
 
 from competitive_checks import driver
 from league_records import evidence
-from match_regulation import SECONDS, MAX_SECONDS
+from match_regulation import SECONDS, MAX_SECONDS, ZERO_PLAY
 from match_rollout import MOTOR_HZ
 
 
@@ -106,16 +106,22 @@ def _score(result, job):
     size, _, side, pairing = job
     rival = "self" if pairing == "headToHead" else "Nexto"
     counts, clock = result["counts"], result["regulation"]
-    ticks = clock["ticks"]
+    ticks, overtime = clock["ticks"], clock["overtimeTicks"]
     a, b = counts["goalsFor"], counts["goalsAgainst"]
-    if (result["source"] != "regulation" or result["paths"] or
+    # The overtime allowance cannot extend regulation. A sudden-death
+    # winner is always one goal ahead, even on the last eligible tick.
+    if (result["source"] != "regulation" or result["paths"] or result.get("complete", True) is not True or
             (result["mode"], result["side"], result["rival"]) != (size, side, rival)
-            or clock["seconds"] != SECONDS or not 0 <= clock["overtimeTicks"] <= SECONDS*MOTOR_HZ
-            or not SECONDS*MOTOR_HZ + clock["overtimeTicks"] <= ticks <= MAX_SECONDS*MOTOR_HZ
+            or any(type(x) is not int or x < 0 for x in
+                   (ticks, overtime, a, b, counts["games"], counts["decisions"],
+                    counts["wins"], counts["draws"], counts["losses"]))
+            or clock["seconds"] != SECONDS or overtime > SECONDS*MOTOR_HZ
+            or not SECONDS*MOTOR_HZ <= ticks-overtime <= (MAX_SECONDS-SECONDS)*MOTOR_HZ
+            or a+b > min(ticks-overtime, (SECONDS+ZERO_PLAY)*MOTOR_HZ) + int(overtime > 0)
+            or overtime and abs(a-b) > 1
             or counts["games"] != 1 or counts["decisions"] != ticks*size
-            or any(type(x) is not int or x < 0 for x in (a, b))
             or (counts["wins"], counts["draws"], counts["losses"]) != (a > b, a == b, a < b)
-            or a == b and clock["overtimeTicks"] != SECONDS*MOTOR_HZ):
+            or a == b and overtime != SECONDS*MOTOR_HZ):
         raise ValueError("Invalid or incomplete league assessment")
     return a, b
 

@@ -309,7 +309,7 @@ class _Rollout:
         final = self.final = torch.where(self.refined[..., None], self.extra, self.controls)
         f.half_step(final, True)
         goal = f.scores.any(-1)
-        # Handovers start at 0–0 and reset the scoreboard on each goal.
+        # Physics counts new goals only. Use the replay's score for lead credit.
         # Preserve the scoring side before reset for independent paired tests.
         self.scoring_side = f.scores[:, 0]-f.scores[:, 1]
         late = f.events[..., 4].bool() & ~self.dodged
@@ -322,7 +322,8 @@ class _Rollout:
         self.touches = f.touched.clone()
         self.earned = self.score.step(f, f.scores, torch.zeros_like(f.scores), goal,
                                       torch.zeros_like(goal), self.x, used, late_pitch=final[..., 2],
-                                      first_dodge=self.dodged, boost_commands=(self.controls, final, self.mid))
+                                      first_dodge=self.dodged, boost_commands=(self.controls, final, self.mid),
+                                      scoreboard=self.clock[:, 1:3]+f.scores)
         self.live.logical_and_(~goal)
         self.end = (~self.live[:, None]) | (f.cars[..., 18] > .5)
         self.previous.copy_(final)

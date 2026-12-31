@@ -4,7 +4,7 @@ import torch
 from gpu_match import HZ
 from league_branches import COPIES
 from league_shadow import SLOTS, PLAYS
-from league_rewards import GOAL, CONCEDE
+from league_rewards import score_change
 from match_freedom import _parameters
 
 
@@ -112,7 +112,12 @@ def _simulate(practice, student, probe, seed, copies, plan, *, start=0, stop=Non
         scored = blue.masked_fill(~first, 0.).long()*side[None, :, None]
         goals = scored.sum(0)
         missing = scored.masked_fill(valid, 0).sum(0)
-        totals = totals+GOAL*(missing > 0)-CONCEDE*(missing < 0)
+        # A goal during forced absence has exactly the same lead adjustment
+        # as one scored while the car was active, including replay starts.
+        delta = torch.stack((missing > 0, missing < 0), -1).float()
+        prior_score = initial[1][:, 1:3].reshape(count, copies, 2)
+        ours = torch.where(side[:, None, None] > 0, prior_score, prior_score.flip(-1))
+        totals = totals+score_change(ours+delta, delta, torch.zeros_like(delta))[..., 0]
         if evidence is not None:
             evidence.update(credits=torch.stack(credits[steps:steps+2*HZ]), ids=ids,
                             score_events=scores[steps:],

@@ -53,7 +53,9 @@ def winners(info, rows, scores, credits, *, end, touches):
     events = torch.stack(credits).masked_fill(~live[..., None, None], 0.)
     me = events[:, field, actors]
     total = me[..., 1:].sum((0, 2))  # Exclude shared team rewards.
-    attack = sum(events[..., KEYS.index(k)] for k in ("shot", "forcedSave", "chance", "pass", "assist"))
+    # Use affirmative actions as evidence. A rival spoiling its own shot
+    # cannot create positive attacking evidence for our counterfactual.
+    attack = sum(events[..., KEYS.index(k)].relu() for k in ("shot", "forcedSave", "chance", "pass", "assist"))
     # The pressure credit already requires sole control and new ground gained
     # in the attacking half. A single approach or brief touch isn't a carry.
     pressure = events[..., KEYS.index("pressure")]
@@ -109,7 +111,8 @@ def winners(info, rows, scores, credits, *, end, touches):
     sustained = ((result == 0) & (final[:, 27] < .5) & (_last(counter) < at)
                  & (at+FOLLOW < TICKS))
     stop = torch.minimum(at+FOLLOW+1, live.sum(0))
-    eligible = intact & better & (scored_for_us | sustained) & (stop >= HZ)
+    spoiled = (me[..., KEYS.index("shot")] < 0).any(0)
+    eligible = intact & better & ~spoiled & (scored_for_us | sustained) & (stop >= HZ)
     value = (net+.01*total.clamp(-1., 1.)).masked_fill(~eligible, -torch.inf)
     best = value.view(-1, COPIES).argmax(1)+field[::COPIES]
     # Transfer only a short list of indices, never the full rollout, to CPU.

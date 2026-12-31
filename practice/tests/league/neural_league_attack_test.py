@@ -261,18 +261,19 @@ class AttackTests(TestCase):
         p.f.cars[:, 2, 0] = 1710.
         p.f.cars[:, 2, 4] = 420.
         total = torch.zeros_like(p.f.touched)
-        for i in range(70):
+        for i in range(90):
             y = 1100.+28.*i
             p.f.cars[:, 2, 1] = y
             next_ball(p, y, 420., *([2] if i == 0 else []))
             total += part(p, 'pressure')
-            if i < 2 or i >= 62:
+            if i < 3 or i >= 80:
                 self.assertFalse(part(p, 'pressure').any())
             if i == 5:
                 next_ball(p, y, 420.)
                 self.assertFalse(part(p, 'pressure').any())
         self.assertEqual(total.count_nonzero(), 1)
-        self.assertAlmostEqual(float(total[0, 2]), .08, places=6)
+        self.assertAlmostEqual(float(total[0, 2]), .03, places=6)
+        self.assertAlmostEqual(float(p.reward.paid[0, 0]), .12, places=6)
 
     def test_opportunity_checks_receiver_interception_and_observed_travel(self):
         p = Play(2, 5)

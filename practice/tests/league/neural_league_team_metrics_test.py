@@ -74,17 +74,47 @@ class TeamMetrics(TestCase):
     def test_support_spacing_is_sustained_active_and_not_repaid(self):
         scene = Scene(3, (0, 4, 5))
         scene.support()
-        scene.credits[:4, 1, 4, KEYS.index("spacing")] = .001
+        scene.drive(scene.actor, -1700., 700., 1.4, lateral=1000.)
+        scene.credits[:8, 1, 4, KEYS.index("spacing")] = .001
         scene.x[:, 2, 5, 4] = 0.
         counts, bonus = scene.score()
         self.assertEqual(counts["spacing"], (2, 3))
-        self.assertTrue(bonus[:2, 0].all())
+        self.assertTrue(bonus[1:7, 0].all())
         self.assertFalse(bonus[:, 1:].any())
         self.assertEqual(scene.score(static=True)[0]["spacing"], (0, 3))
         scene.a.zero_()
         counts, bonus = scene.score()
         self.assertFalse(bonus.any())
         self.assertEqual(counts["spacing"], (0, 3))
+
+    def test_spacing_rejects_orbit_and_deep_chase_but_accepts_open_lane(self):
+        for size in (2, 3):
+            scene = Scene(size, (0, size, 1))
+            scene.support()
+            for i in range(scene.ticks+1):
+                angle = torch.tensor(.35+.03*i)
+                scene.drive(scene.actor, -2000.*angle.cos(), 900.*angle.sin(), 1.5,
+                            lateral=2000.*angle.sin(), when=i)
+                scene.x[i, :, :, 3][scene.roster, scene.actor] = 900.*angle.cos()/2300.
+                for field, lateral in ((1, 100.), (2, 1000.)):
+                    car = scene.x[i, field, scene.actor[field]]
+                    car[0], car[1], car[3], car[4] = lateral/4100., (-3000.+100.*i)/5200., 0., 1500./2300.
+                    car[15], car[16] = -lateral/8200., (3000.-100.*i)/10400.
+            counts, bonus = scene.score(static=True)
+            self.assertEqual(counts["spacing"], (1, 3))
+            self.assertFalse(bonus[:, :2].any())
+            self.assertTrue(bonus[:, 2].any())
+
+    def test_held_outlet_requires_an_advancing_teammate_and_never_trains_idle(self):
+        scene = Scene(2, (0, 2, 3))
+        scene.support()
+        scene.drive(scene.actor, -1500., 0., 1.4, lateral=1000.)
+        scene.touches[5, scene.roster, scene.partner] = True
+        scene.x[6:, 0, :, 19] = 1100./6000.
+        scene.x[6:, 1, :, 19] = -850./6000.
+        counts, bonus = scene.score(static=True)
+        self.assertEqual(counts["spacing"], (1, 3))
+        self.assertFalse(bonus.any())
 
     def test_double_commit_and_crowding_do_not_earn_support(self):
         scene = Scene(2, (0, 1, 2, 3))
@@ -95,7 +125,7 @@ class TeamMetrics(TestCase):
         scene.x[:, 3, 3, 27] = 1.
         counts, bonus = scene.score()
         self.assertEqual(counts["discipline"], (1, 3))
-        self.assertEqual(counts["spacing"], (1, 3))
+        self.assertEqual(counts["spacing"], (0, 3))
         self.assertFalse(bonus[:, 1:].any())
         self.assertLessEqual(bonus.max().item(), .01801)
 

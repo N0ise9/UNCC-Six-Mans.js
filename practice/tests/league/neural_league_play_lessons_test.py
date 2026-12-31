@@ -52,6 +52,44 @@ class LessonTests(TestCase):
         torch.manual_seed(1337)
         self.train = SimpleNamespace(held_out=False)
 
+    def test_rival_spoiling_an_attempt_never_gifts_a_bonus_or_erases_an_independent_pass(self):
+        data, pairs = example()
+        c = data["credits"].zero_()
+        # Opposite colors with the same three outcomes. A rival spoils an
+        # existing shot, cancels a teammate's shot, or also completed a pass.
+        for offset, rival in ((0, 2), (4, 0)):
+            c[1, offset+1:offset+4, rival, KEYS.index("shot")] = -.15
+            c[0, offset+2, rival+1, KEYS.index("shot")] = .15
+            c[0, offset+3, rival, KEYS.index("pass")] = .08
+        score, winners, _ = outcomes(data, pairs[-1])
+        expected = pairs[-1].clone()
+        expected[:, 3] -= .08
+        torch.testing.assert_close(score, expected)
+        self.assertFalse(winners.any())
+
+    def test_spoiling_a_shot_cannot_teach_an_otherwise_positive_sequence(self):
+        data, pairs = example()
+        c = data["credits"]
+        # A shot followed by spoiling it and a later team goal. On the
+        # other side, a save after spoiling a shot beats the reference.
+        c[0, 2, 0, KEYS.index("shot")] = .15
+        c[0, 2, 0, KEYS.index("touch")] = .03
+        c[1, 2, 0, KEYS.index("shot")] = -.15
+        c[2, 2, 0, KEYS.index("shot")] = 0.
+        c[0, 7, 3, KEYS.index("shot")] = -.15
+        data["goals"][0, 2] = 1
+        data["scored"][-1, 0, 2] = True
+        queue = PlayLessons()
+        score = queue.collect(self.train, data, pairs)[-1]
+        torch.testing.assert_close(score, pairs[-1])
+        self.assertFalse(any(queue.banks.values()))
+        # A debit after the recorded goal belongs to the next match.
+        data["scored"][1, 0, 2] = True
+        data["scored"][-1, 0, 2] = False
+        c[1, 2, 0, KEYS.index("shot")] = 0.
+        c[-1, 2, 0, KEYS.index("shot")] = -.15
+        self.assertEqual(outcomes(data, pairs[-1])[1].tolist(), [2, 0])
+
     def test_only_better_executed_contributions_and_eligible_groups(self):
         data, pairs = example()
         score, winners, _ = outcomes(data, pairs[-1])

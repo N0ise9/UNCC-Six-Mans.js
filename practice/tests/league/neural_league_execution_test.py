@@ -24,7 +24,7 @@ def clips(student, n=8):
             x[:, 13] = 0.
             x[:, -12:-9] = 0.
         r.a[:, 5:] = r.b[:, 5:] = 0.
-    marks = torch.zeros(14, 1, n, 4, dtype=torch.bool)
+    marks = torch.zeros(14, 1, n, 5, dtype=torch.bool)
     marks[11, :, :, 0] = True
     marks[13, :, :, 1] = True
     return rows, list(marks), torch.zeros(n, dtype=torch.bool)

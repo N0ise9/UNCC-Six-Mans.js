@@ -52,6 +52,11 @@ def high_ball(mode, actors, high, rows, scores, credits, trajectory):
     passed = (valid & unique & ((me[..., KEYS.index("pass")] >= DELIVERY) |
                                 (me[..., KEYS.index("assist")] > 0.))).any(0)
     safe = ~((scores < 0) & (tick <= first+HZ)).any(0) & ~(path & (after[..., 27] > .5)).any(0)
+    # The first flight can look useful even when the same driver then
+    # spoils the shot. Its confirmation can arrive after the travel check.
+    spoiled = (valid & (tick >= first) & (tick <= first+2*HZ)
+               & (me[..., KEYS.index("shot")] < 0.)).any(0)
+    safe &= ~spoiled
     success = eligible & hit.any(0) & ~cut.any(0) & safe & (created | passed | (driven & forward))
     # Prefer the takeoff and ascent, never boost expenditure or a jump alone.
     preference = .035*(success & before & (launch.cumsum(0) > 0))

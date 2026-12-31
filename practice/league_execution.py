@@ -2,6 +2,7 @@
 import torch
 from torch.nn import functional as F
 
+from gpu_match import HZ
 from league_design_lessons import joint_raw
 from league_rewards import KEYS
 from match_freedom import _parameters
@@ -46,7 +47,8 @@ def evidence(post, credits, restart):
     touches = post.touched.bool()
     sole = touches & (touches.sum(-1, keepdim=True) == 1)
     attack = paid("shot") | paid("chance") | paid("pass") | paid("assist")
-    return torch.stack((sole, attack, paid("save"), restart[:, None].expand_as(sole)), -1)
+    overturned = (credits[..., KEYS.index("shot")] < 0) | (credits[..., KEYS.index("ownGoal")] < 0)
+    return torch.stack((sole, attack, paid("save"), restart[:, None].expand_as(sole), overturned), -1)
 
 
 def comparison(sides, goals, touches):
@@ -63,7 +65,7 @@ LENGTH = 12  # 0.8 s of both main and midpoint controls, through the actual hit.
 def select(rows, evidence, competitive):
     """Attribute delayed credit to its own touch. Never splice across resets."""
     marks = torch.stack(evidence).flatten(1, 2)
-    sole, attack, save, reset = marks.unbind(-1)
+    sole, attack, save, reset, overturned = marks.unbind(-1)
     active, refined, terminal = (torch.stack([getattr(r, k) for r in rows])
                                  for k in ("active", "refined", "terminal"))
     tick = torch.arange(len(rows), device=marks.device)[:, None]
@@ -74,6 +76,17 @@ def select(rows, evidence, competitive):
     prior = torch.cat((torch.full_like(tick[:1].expand_as(cut[:1]), -1),
                        torch.where(cut, tick, -1).cummax(0).values[:-1]))
     hit = torch.where(sole & active & ~kickoff & (refined | reset), tick, -1).cummax(0).values
+    # Save credit arrives five decisions after the block. Never teach a
+    # subsequent tap in its place or a block from outside this rollout.
+    blocked = tick-5
+    save = save & (blocked >= 0) & (hit.gather(0, blocked.clamp_min(0).expand_as(hit)) == blocked)
+    hit = torch.where(save, blocked, hit)
+    # A shot that the same player then spoils is not a positive demonstration.
+    # Only inspect the current play. A later kickoff cannot void a good goal.
+    next_bad = torch.where(overturned, tick, len(rows)).flip(0).cummin(0).values.flip(0)
+    next_end = torch.where(reset | terminal, tick, len(rows)).flip(0).cummin(0).values.flip(0)
+    cancelled = (next_bad < len(rows)) & (next_bad <= next_end) & (next_bad <= tick+2*HZ)
+    attack = attack & ~cancelled
     start = (hit-LENGTH+1).clamp_min(0)
     clean = (hit >= LENGTH-1) & (prior < start) & ~competitive[None] & active
     valid = clean & (tick-hit <= 15) & (attack | save)

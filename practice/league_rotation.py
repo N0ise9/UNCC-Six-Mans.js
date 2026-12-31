@@ -22,6 +22,7 @@ class Rotation:
         self.cut_window = torch.zeros_like(f.touched, dtype=torch.bool)
         self.paid = torch.zeros_like(self.cut_window)
         self.support_origin = torch.zeros_like(f.cars[..., :2])
+        self.support_target = torch.zeros_like(self.support_origin)
         self.rescue_origin = torch.zeros_like(f.cars[..., :3])
         self.net_ticks = torch.zeros_like(self.overrun)
         self.net_position, self.net_nose = (torch.zeros_like(f.cars[..., :2]) for _ in range(2))
@@ -30,7 +31,8 @@ class Rotation:
     def reset(self):
         for state in (self.overrun, self.crowd, self.ready, self.cut, self.cooldown,
                       self.involved, self.retreat, self.origin, self.feed, self.finish, self.excused,
-                      self.blocked, self.cut_window, self.returned, self.paid, self.support_origin,
+                      self.blocked, self.cut_window, self.returned, self.paid,
+                      self.support_origin, self.support_target,
                       self.rescue, self.guarded, self.rescue_origin,
                       self.net_ticks, self.net_position, self.net_nose, self.net_idle):
             state.zero_()
@@ -67,7 +69,9 @@ class Rotation:
         # ramp, and alternating exceptions cannot shelter a permanent camper.
         wrong = active & (depth < -120.) & (y > -2560.)
         self.overrun.add_(1).clamp_max_(3*HZ).mul_(wrong)
-        penalty = -(self.overrun - 6).clamp_min(0).float() * (.0075 / (HZ*(3*HZ-6)))
+        # Positional risk is a small hint. Ten seconds at maximum exposure
+        # costs one ordinary full-strength touch, far less than a missed save.
+        penalty = -(self.overrun - 6).clamp_min(0).float() * (.003 / (HZ*(3*HZ-6)))
         vy = velocity[..., 1]
         returning = (y > 0.) & (vy < -900.) & (vy < -.65*speed)
 
@@ -107,7 +111,8 @@ class Rotation:
             route = (x[..., 22:25]-x[..., :3])*self.scale
             toward = (velocity*route).sum(-1)/route.norm(dim=-1).clamp_min(1.)
             eta = x[..., 21]*3.
-            competitive = x[..., 25]*4. >= -.20
+            margin = x[..., 25]*4.
+            competitive = margin >= -.20
             viable = (attacking & (eta <= 1.25) & competitive
                       & (toward > 300.) & (toward > .55*speed))
             target = x[..., 23]*5200.
@@ -119,13 +124,13 @@ class Rotation:
             first = (x[..., 26] == 0.) & (eta <= .8) & (target > 0.)
             useful |= viable & (receiving | (covered & (first | rebound)))
 
-            # Reduce the cost only when a goal-side teammate can contest
-            # the next ball. An incoming shot or lost touch restores the
-            # full rate immediately, without restarting the ramp.
-            defender = back & (eta <= 1.6) & competitive
-            protected = safe & (self.mates & defender[:, None, :]).any(-1)
-            settled = attacking & (upfield >= -350.)
-            penalty *= 1. - .25*protected - .25*(protected & settled)
+            # Playing ahead of a covered attack is not defensive exposure.
+            # Require a goal-side teammate clearly first to a reachable ball
+            # and no immediate challenge. Keep the ramp through possession so
+            # a turnover, counter or missing cover restores the cost at once.
+            defender = back & (eta <= 1.6) & (margin > .10) & (eta+margin > .60)
+            protected = (self.mates & defender[:, None, :]).any(-1)
+            penalty.masked_fill_(attacking & (upfield >= -350.) & protected, 0.)
 
         self.excused.add_(useful).clamp_max_(2*HZ+1).mul_(wrong)
         return penalty.masked_fill_(useful & (self.excused <= 2*HZ), 0.)
@@ -209,13 +214,22 @@ class Rotation:
 
         # A fast second approach to the first car's intercept is not
         # support, even before it is near enough to qualify as a cut.
-        chasing = coming & (eta < 1.25) & (gap < 1800.) & conflict
+        route = point[..., :2] - x[..., :2]*self.scale[:2]
+        cross = (route[..., 0]*velocity[..., 1] - route[..., 1]*velocity[..., 0]).abs()
+        same_line = (cross < 530.*velocity[..., :2].norm(dim=-1)) & (closing > 900.)
+        chasing = coming & conflict & (same_line | ((eta < 1.25) & (gap < 1800.)))
         ready = room & (closing >= -350.) & partner & ~lost & ~chasing
-        self.support_origin.copy_(torch.where((self.ready == 0)[..., None], pos[..., :2],
-                                              self.support_origin))
+        # Freeze the playable point at the start of this approach. Driving
+        # an arc around it or letting it drift closer is not an improvement.
+        beginning = (self.ready == 0)[..., None]
+        self.support_origin.copy_(torch.where(beginning, pos[..., :2], self.support_origin))
+        self.support_target.copy_(torch.where(beginning, point[..., :2]*self.direction[..., None],
+                                              self.support_target))
         self.ready.add_(1).clamp_max_(HZ).mul_(ready)
         moved = (pos[..., :2]-self.support_origin).square().sum(-1) > 90.**2
-        opened = (self.ready >= 3) & moved & (speed > 150.)
+        gain = ((self.support_target-self.support_origin).norm(dim=-1)
+                - (self.support_target-pos[..., :2]).norm(dim=-1))
+        opened = (self.ready >= 3) & moved & (gain > 60.) & (speed > 150.)
         # Holding a good position is useful too, once a teammate has
         # actually advanced play. Waiting or repeated taps alone earn zero.
         upfield = f.ball[:, 4:5] * self.direction

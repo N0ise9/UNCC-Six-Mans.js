@@ -5,6 +5,7 @@ from gpu_match import HZ
 
 # Keep the physical contact tests independent of the match reward scale.
 TOUCH_SCALE = .5
+SHOT_ACCELERATION = 350.
 
 
 class PlayCredit:
@@ -80,6 +81,11 @@ class PlayCredit:
         change = after-before
         # Merely slowing a shot that still projects into our net is no save.
         value = torch.where(change == 0, swing, change.sign()).relu().masked_fill_(after < 0, 0.)
+        # A light graze of an existing shot must not cash the reserve,
+        # boost touch quality, or queue a speed payment on the eventual goal.
+        # Use the same material acceleration test as a first-time reception.
+        gain = torch.stack((dv[:, 1], -dv[:, 1]), -1)
+        value.masked_fill_((before > 0) & (gain <= SHOT_ACCELERATION), 0.)
         # One interval of gravity and drag can change velocity by roughly
         # 55 uu/s even without a hit. Do not cash a reserve for that alone.
         changed = dv.norm(dim=-1, keepdim=True) > 56.

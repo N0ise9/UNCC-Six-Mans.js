@@ -174,10 +174,11 @@ class Regulation:
         post = SimpleNamespace(n=f.n, c=f.c, cars=self.cars, ball=f.ball.clone(),
                                touched=f.touched.clone(), events=self.events,
                                touch_tick=f.touch_tick.clone() if f.touch_tick is not None else None)
+        scoreboard = f.scores.clone()
         f.reset(restart.byte()+done.byte(), t.seeds)
         earned = self.reward.step(post, delta, winner, restart, t.kickoff, x, used,
                                   late_pitch=final[..., 2], first_dodge=dodged, next_fields=f,
-                                  boost_commands=(controls, final, mid))
+                                  boost_commands=(controls, final, mid), scoreboard=scoreboard)
         diagnostics.tally(self.reward_tally, self.reward.credits,
                           alive & ~self.competitive.view_as(alive), self.reward.blocked)
         self.mark = execution.evidence(post, self.reward.credits, restart)

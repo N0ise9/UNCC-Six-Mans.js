@@ -204,7 +204,7 @@ class LeagueRewards(TestCase):
             p.pay()
             payment = part(p, 'possession')[0]
             self.assertFalse(payment[[0, 2]].any())
-            self.assertTrue((payment[3:] == -payment[1]).all())
+            torch.testing.assert_close(payment[3:], (-payment[1]/3).expand(3))
             earnings.append(float(payment[1]))
         self.assertGreater(earnings[20], earnings[5])
         self.assertAlmostEqual(sum(earnings), .12, places=5)

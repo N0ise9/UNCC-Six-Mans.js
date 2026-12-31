@@ -136,8 +136,11 @@ class Contests:
         lost = won.flip(-1)
         win = self.hits & seats(won & self.pressure.flip(-1))
         miss = self.passed & seats(~sides & lost & (sides | self.pressure).flip(-1))
-        challenge = (settle & ~both)*(self.WON*win-self.MISSED*miss)
-        fifty = (settle & both & self.hits & ~seats(lost)) * (
+        # A demolition ends that car's personal credit chain. Keep the
+        # actual contacts for judging the duel, even if one car is gone.
+        eligible = settle & live
+        challenge = (eligible & ~both)*(self.WON*win-self.MISSED*miss)
+        fifty = (eligible & both & self.hits & ~seats(lost)) * (
             self.NEUTRAL + (self.WON-self.NEUTRAL)*seats(won))
 
         # Require separation before another duel. A continuous scrum cannot

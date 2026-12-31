@@ -38,18 +38,27 @@ def outcomes(capture, totals):
     # Every team keeps playing through a demo, but stop at the first goal.
     live = scored.cumsum(0) == scored.long()
     events = credits.view(len(credits), *ids.shape, 2, mode, -1)
-    events = events.masked_fill(~live[..., None, None, None], 0.).sum(0)
+    events = events.masked_fill(~live[..., None, None, None], 0.)
+    # Record the individual mistake before summing. A prior shot or later
+    # save cannot turn the car that spoiled the shot into a demonstration.
+    spoiled = (events[..., KEYS.index("shot")] < 0).any(0)
+    events = events.sum(0)
     groups, copies = torch.arange(len(ids), device=ids.device), torch.arange(ids.shape[1], device=ids.device)
     team = ids//mode % 2
     me = events[groups[:, None], copies, team, ids % mode]
-    attack = sum(events[..., KEYS.index(k)] for k in ("shot", "forcedSave", "pass", "chance", "assist"))
-    chances = attack.sum(-1).clamp_max(.3)
+    spoiled = spoiled[groups[:, None], copies, team, ids % mode]
+    # The actual penalty is already in the offender's return. A canceled
+    # shot can erase its team's shot/chance budget, never a separate pass
+    # or a rival's deficit. A teammate may have taken the original shot.
+    shots = events[..., KEYS.index("shot")]+events[..., KEYS.index("chance")]
+    attack = sum(events[..., KEYS.index(k)] for k in ("forcedSave", "pass", "assist"))
+    chances = (attack.sum(-1)+shots.sum(-1).relu()).clamp_max(.3)
     for_us = chances.gather(-1, team[..., None]).squeeze(-1)
     against = chances.sum(-1)-for_us
     # Match reward remains the independent test metric. While fitting give
     # verified opportunities more weight than incidental pickups/spacing.
     score = totals+(for_us-against)[keep]
-    personal = attack[groups[:, None], copies, team, ids % mode]
+    personal = (attack+shots.relu())[groups[:, None], copies, team, ids % mode]
     saved = me[..., KEYS.index("save")] > 0
     contributed = (me[..., KEYS.index("touch")] > 0) | (personal > 0) | saved
     goal = (goals > 0) & (goals[:, :1] <= 0) & contributed
@@ -71,7 +80,7 @@ def outcomes(capture, totals):
     fired = (torch.stack([row.refined[ids] for row in capture["rows"][:SLOTS//2]]).all(0) &
              valid[:SLOTS//2].all(0))
     complete = valid.all(0) | (scored & valid).any(0)
-    usable = fired & complete & (goals >= 0) & (goal | ((goals[:, :1] <= 0) & (defense | offense)))
+    usable = fired & complete & ~spoiled & (goals >= 0) & (goal | ((goals[:, :1] <= 0) & (defense | offense)))
     eligible = usable[keep] & (totals > totals[:, :1]+.005) & (score > score[:, :1]+.005)
     best = score.masked_fill(~eligible, -torch.inf).argmax(1)
     return score, best, defense[keep]

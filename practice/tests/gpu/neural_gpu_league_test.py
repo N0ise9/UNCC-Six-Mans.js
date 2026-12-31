@@ -13,7 +13,7 @@ from gpu_league import League, Reward, Rivals, roster, summary
 from league_brain import watch
 from match_freedom import DirectLearner, INPUTS
 from match_moves import SPAWNS, STEPS, Strategy
-from league_rewards import GOAL, CONCEDE, RESULT, OPPONENT, KEYS
+from league_rewards import GOAL, CONCEDE, RESULT, KEYS
 from match_retention import Retention
 from neural_sparring import available
 from policy import HOME
@@ -122,13 +122,19 @@ class LeagueRules(TestCase):
         f.ball[0, 3] = f.cars[0, 2, 3] = 250.
         payment = pay()
         f.touched.zero_()
-        payment += torch.stack([pay() for _ in range(12)]).sum(0)
+        # A stationary pickup of the ball has no shared cost.
+        payment += pay()+pay()
+        self.assertFalse(payment.any())
+        for _ in range(10):
+            f.ball[0, 0] += 250./15
+            f.cars[0, 2, 0] += 250./15
+            payment += pay()
         f.cars[0, 2:, 3] = 2000.
         payment += pay()
-        # One takeover and a small, mirrored time-in-control adjustment.
+        # Opponents share one debit for the actual carry.
         self.assertGreater(payment[0, 2], 0.)
         self.assertEqual(payment[0, 3], 0.)
-        torch.testing.assert_close(payment[0, :2], (-OPPONENT-payment[0, 2]).expand(2))
+        torch.testing.assert_close(payment[0, :2], (-payment[0, 2]/2).expand(2))
         goals = torch.tensor([[0., 1.]])
         result = torch.tensor([[-1., 1.]])
         torch.testing.assert_close(r.step(f, goals, result, ~no, ~no, x),

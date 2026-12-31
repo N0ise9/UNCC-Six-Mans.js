@@ -459,10 +459,11 @@ class Games:
         post = SimpleNamespace(n=f.n, c=f.c, cars=f.cars.clone(), ball=f.ball.clone(),
                                touched=f.touched.clone(), events=f.events.clone(),
                                touch_tick=f.touch_tick.clone() if f.touch_tick is not None else None)
+        scoreboard = f.scores.clone()
         f.reset(restart.byte()+done.byte(), self.clock.seeds)
         rewards = self.reward.step(post, delta, winner, restart, self.clock.kickoff, self.x, driven,
                                    late_pitch=final[..., 2], first_dodge=first_dodge, next_fields=f,
-                                   boost_commands=(controls, final, mx))
+                                   boost_commands=(controls, final, mx), scoreboard=scoreboard)
         # The metrics count windows containing a press, including a jump
         # whose wheels only leave the ground in the next window.
         pressed = torch.maximum(controls, final)

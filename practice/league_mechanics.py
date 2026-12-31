@@ -198,8 +198,14 @@ class Mechanics:
         # The collision occurs at the bumper, about 74 units in front of
         # the car origin. The ball can pass the origin during the impact.
         bumper = (car[..., 1]+74.*car[..., 10])*self.direction
+        # A collision off to the side cannot clear the shot if the defender
+        # could not even reach its line at maximum speed. Allow both bodies,
+        # the ball radius and one sampling interval of timing uncertainty.
+        cross = (bumper-y)/progress.clamp_min(1.)
+        lane_x = ball[..., 0]+ball[..., 3]*cross
+        reachable = (car[..., 0]-lane_x).abs() <= 300.+2300.*(cross+1./HZ)
         bump = ((self.release > 0) & self.clear & collision & ~touch & (car[..., 2] > 55.)
-                & (bumper > y) & (gap > 185.) & (y > 2600.) & lane)
+                & (bumper > y) & (gap > 185.) & (y > 2600.) & lane & reachable)
         self.release.sub_(1).clamp_min_(0).masked_fill_(bump, 0)
         self.clear.logical_or_((gap > 185.) & (offset[..., 2] > 80.)).logical_and_((self.release > 0) & ~touch)
         # Cap all skill points at .05 per uninterrupted involvement.

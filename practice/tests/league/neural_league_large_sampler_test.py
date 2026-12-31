@@ -107,7 +107,9 @@ class HandoverTest(TestCase):
             rows, actual = fast.play(students, size, initial, 216, 5, trace)
             credits = torch.stack(ledger)
             torch.testing.assert_close(credits.sum(-1).flatten(1), torch.stack([row.earned for row in rows]))
-            expected = credits.new_tensor([6., -5.]).repeat_interleave(size)
+            # The replay starts at 1-2. Blue equalizes, Orange loses the lead.
+            torch.testing.assert_close(initial[1][0, 1:], credits.new_tensor([1., 2.]))
+            expected = credits.new_tensor([5., -6.]).repeat_interleave(size)
             torch.testing.assert_close(credits[:, 0, :, 0].sum(0), expected)
             self.assertFalse(rows[-1].active[:2*size].any())
             self.assertTrue(rows[-1].active[2*size:].all())

@@ -12,7 +12,7 @@ from league_mechanics import Mechanics
 from league_passing import Passing
 from league_rotation import Rotation
 from match_policy import BASE_WIDTH
-from match_priorities import CONCEDE, OPPONENT, RESULT
+from match_priorities import CONCEDE, RESULT
 
 
 GOAL = 6.
@@ -21,6 +21,13 @@ OFFENSE = ("shot", "forcedSave", "beat", "pass", "assist", "rebound", "pressure"
 KEYS = ("team", "touch", "boost", "speed", "demo", "pickup", "movement",
         "mechanic", "wrongSide", "rotation", "spacing", "challenge", "fifty",
         "possession", "save", "ownGoal", "bonus") + OFFENSE + ("netIdle", "boostWaste")
+
+
+def score_change(scores, delta, winner):
+    """Pay the change in goal margin and lead, plus the final match outcome."""
+    prior = scores-delta
+    lead = (scores > scores.flip(-1)).float() - (prior > prior.flip(-1)).float()
+    return CONCEDE*(delta-delta.flip(-1)) + (GOAL-CONCEDE)*lead + RESULT*winner
 
 
 def demolition(x, given, taken, gap, incoming, paused):
@@ -74,7 +81,7 @@ class Reward:
         self.carry_origin = torch.zeros_like(f.ball[:, :3])
         self.carry_last = torch.zeros_like(self.carry_origin)
         self.carry_best = torch.zeros_like(f.scores)
-        self.fault = torch.zeros_like(self.control)
+        self.fault = torch.zeros_like(self.control, dtype=torch.bool)
         self.block = torch.zeros_like(self.control)
         self.plays = PlayCredit(f)
         self.contests = Contests(f)
@@ -85,7 +92,7 @@ class Reward:
         self.passing = Passing(f)
         self.cut_bonuses = f.ball.new_tensor(
             [k in ("touch", "boost", "speed", "demo", "pickup", "movement", "mechanic",
-                   "challenge", "fifty", "possession", "bonus") for k in KEYS[1:]], dtype=torch.bool)
+                   "challenge", "fifty", "possession", "pressure", "bonus") for k in KEYS[1:]], dtype=torch.bool)
 
     def reset(self):
         # Discard CUDA graph warmup, never reset at optimizer boundaries.
@@ -135,29 +142,34 @@ class Reward:
         moving = ((self.control > 3) & (ball_speed >= 100.) & (car_speed >= 100.)
                   & ((ball_v*car_v).sum(-1) >= .75*car_speed*ball_speed))
         distance = self.seats(torch.minimum(gain, step)).clamp_max(2300./HZ)
-        ramp = (self.control-3).clamp(0, 2*HZ)/(2*HZ)
-        rate = distance*(.00005+.00002*ramp)*moving
+        # Reward the same carry equally at any pace. Integrate the rate
+        # over the newly covered distance, up to the 1200-unit ramp.
+        end = self.seats(reach)
+        start = (end-distance).clamp_min(0.)
+        below = ((1200.-start).relu().square()-(1200.-end).relu().square())/2400.
+        rate = (.00007*distance-.00002*below).clamp_min(0.)*moving
         earned = torch.minimum(rate, self.seats((.12-self.paid).relu()))
         total = earned.view(f.n, 2, self.size).sum(-1)
         self.paid.add_(total)
-        return takeover, earned-self.seats(total.flip(-1))
+        return takeover, earned
 
     def defense(self, f, x, already_incoming, danger, goals, restart):
         # An own goal needs a unique responsible touch that PUT a previously
         # safe ball on net. A failed save of an incoming shot is a concession
         # only. A touch by someone else ends attribution. A follow-through
-        # by the same player neither erases fault nor extends its deadline.
+        # by the same player cannot erase fault. A long roller can remain a
+        # continuous threat for more than three seconds.
         touch = f.touched.bool()
         hits = touch.sum(-1, keepdim=True)
         impulse = (f.ball[:, 3:6]-6000.*x[:, 0, 18:21]).norm(dim=-1, keepdim=True)
         incoming = self.seats(danger < 0)
         caused = (touch & (hits == 1) & (impulse > 56.) & ~already_incoming
                   & incoming & ~x[:, :1, 13].bool())
-        self_created = (self.fault > 0) & already_incoming
+        self_created = self.fault & already_incoming
         other_touch = (hits > 0) & (~touch | (hits != 1))
-        self.fault.sub_(1).clamp_min_(0).masked_fill_(other_touch, 0).masked_fill_(caused, 3*HZ)
-        own_goal = -.60*((self.fault > 0) & self.seats(goals.flip(-1)))
-        self.fault.mul_(incoming & ~restart[:, None])
+        self.fault.logical_and_(~other_touch).logical_or_(caused)
+        own_goal = -.60*(self.fault & self.seats(goals.flip(-1)))
+        self.fault.logical_and_(incoming & ~restart[:, None])
         return self_created, own_goal
 
     def saves(self, f, before, danger, restart):
@@ -192,7 +204,7 @@ class Reward:
         return side, side & soon
 
     def step(self, f, delta, winner, restart, kickoff, x, controls=None, *,
-             late_pitch=None, first_dodge=None, next_fields=None, boost_commands=None):
+             late_pitch=None, first_dodge=None, next_fields=None, boost_commands=None, scoreboard=None):
         # Keep the counterfactual at the same position for chance creation.
         # Save attribution instead uses the actual preceding flight. Moving
         # the pre-hit velocity sideways with the ball can invert a post save.
@@ -258,15 +270,17 @@ class Reward:
         interfering, spoiled = self.interference.step(
             f, x, active, collision, gap, previous, would_score, projected | directed, coast,
             self.attack.forecast, self.attack.t, initial_crossing)
-        takeover, possession = self.possession(f, restart, active & ~interfering, danger)
-        shared = (GOAL*delta - CONCEDE*delta.flip(-1) + RESULT*winner
-                  - OPPONENT*takeover.flip(-1))
+        _, possession = self.possession(f, restart, active & ~interfering, danger)
+        # Absolute post-goal scores include the replay's opening scoreboard.
+        # Standalone one-goal tests start level.
+        scores = delta if scoreboard is None else scoreboard
+        shared = score_change(scores, delta, winner)
         self_created, own_goal = self.defense(f, x, already_incoming, danger, goals, restart)
         self.impact, self.preparation, self.speed = self.plays.step(
             x, f, before, danger, paused, self.control == 3, goals, self_created)
         save = self.saves(f, before, danger, restart)
         demo = demolition(x, given, taken, gap, already_incoming, paused)
-        pickup = .000025*picked.clamp(0., 60.)*active
+        pickup = .000025*picked.clamp(0., 60.)*active*(x[..., 10] < .3)
         if controls is None:
             controls = f.cars.new_zeros(f.n, f.c, 8)
         travel, skill, factor = self.mechanics.step(x, f, controls, active, collision, self.plays.quality,
@@ -281,7 +295,7 @@ class Reward:
             x, f, active, skill=skill, collision=collision, unsafe=already_incoming | incoming,
             geometry=geometry)
         challenge, fifty = self.contests.step(x, f, active, goals, self.held, danger, geometry=geometry)
-        shot, forced, rebound, pressure, chance = self.attack.step(
+        shot, forced, rebound, pressing, chance = self.attack.step(
             x, f, restart, active, goals, self.control, self.held, self.plays.quality, save.masked_fill(unsafe, 0.),
             unsafe, coast, previous, confirmed, gain, would_score)
         beat, completed, assist = self.passing.step(
@@ -293,13 +307,20 @@ class Reward:
         completed = completed+self.passing.reception
         travel, skill = .5*travel, .5*skill
         bonus = .5*(factor-1.)*(self.impact+self.preparation+self.speed+challenge.relu()+fifty+save+skill)
+        # Preserve attacking carry labels for rehearsal, within a single
+        # possession budget. Extra time in their half earns no second payment.
+        pressure = .25*possession*pressing
         personal = torch.stack((self.impact, self.preparation, self.speed, demo, pickup,
                                 travel, skill, wrong, rotation, spacing, challenge, fifty,
-                                possession, save, own_goal, bonus, shot+spoiled, forced, beat, completed,
+                                possession-pressure, save, own_goal, bonus, shot+spoiled, forced, beat, completed,
                                 assist, rebound, pressure, chance, self.rotation.net_idle, waste), -1)
         # A missed save cannot be offset by incidental positive activity.
         # A bystander also cannot cash a pad while a teammate makes the save.
-        personal.masked_fill_(unsafe[..., None] & (personal > 0.), 0.)
+        # Delayed confirmation can arrive after the shooter or keeper is
+        # demolished. That car's decision chain has already ended. Keep
+        # the verified event for the other players, never pay a respawn.
+        unavailable = f.cars[..., 18].bool()
+        personal.masked_fill_((unsafe | unavailable)[..., None] & (personal > 0.), 0.)
         # A confirmed cut cannot pay for itself with approach bonuses.
         # Preserve penalties, genuine shots, saves, assists and team results.
         cut = self.rotation.cut_window
@@ -307,6 +328,14 @@ class Reward:
         suppressed = cut[..., None] & self.cut_bonuses & (personal > 0.)
         self.blocked = suppressed.any(-1)
         personal.masked_fill_(suppressed, 0.)
+        # Charge only verified progress that survived the safety/cut checks.
+        # Opponents share one debit, independent of team size. Demolished
+        # players are outside the play and cannot receive an activity cost.
+        carry = personal[..., KEYS.index("possession")-1]
+        earned = carry+personal[..., KEYS.index("pressure")-1]
+        cost = earned.view(f.n, 2, self.size).sum(-1).flip(-1)
+        count = active.view(f.n, 2, self.size).sum(-1).clamp_min(1)
+        carry.sub_(self.seats(cost/count)*active)
         self.credits = torch.cat((self.seats(shared)[..., None], personal), -1)
         # Keep the real score, win/loss and attributed own goal separate
         # from activity rewards. A dead car can share only these outcomes.

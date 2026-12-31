@@ -65,6 +65,7 @@ class ImpactTests(TestCase):
         sim = CPUPractice()
         student = SimpleNamespace(model=Driver(), bias=torch.zeros(3))
         probe = build(1, 840, "cpu", held_out=True, count=3)
+        probe.prepared[0][1][:, 1:] = 0.
         info = probe.prepared[1]
         info.actors = (0, 1, 1)
         info.kinds = ("defense", "aerial", "defense")
@@ -104,6 +105,12 @@ class ImpactTests(TestCase):
         self.assertEqual(kinds, ["defense", "aerial"])
         self.assertEqual(goals.tolist(), [[1, 1, 0, 0, 0, 0, 0, 0], [-1, 0, 0, 0, 0, 0, 0, 0]])
         self.assertEqual(rewards.tolist(), [[1.+6., 2.]+[30.]*6, [30.]*8])
+        # Recovering from a demo while already ahead earns a normal goal,
+        # not another lead bonus. No other returns should change.
+        probe.prepared[0][1][:, 1] = 2.
+        _, _, extended, _ = evaluate_all(sim, student, probe, 2, self.choices, with_goals=True)
+        rewards[0, 0] -= 1.
+        torch.testing.assert_close(extended, rewards)
 
     @skipUnless(torch.cuda.is_available() and LIBRARY.is_file(), "Requires GPU simulator")
     def test_actual_scoreboard_on_both_teams_before_reset(self):

@@ -5,7 +5,7 @@ from unittest import TestCase
 import torch
 
 from gpu_league import Reward
-from league_rewards import CONCEDE, GOAL, OPPONENT, RESULT
+from league_rewards import CONCEDE, GOAL, RESULT
 
 
 class Play:
@@ -129,10 +129,10 @@ class Outcomes(TestCase):
             self.assertFalse(p.pay().any())
         self.assertFalse(p.reward.held.any())
 
-    def test_only_opponent_control_costs_points_once_until_a_real_steal(self):
+    def test_stationary_control_changes_owner_without_farming_turnover_costs(self):
         for size in (1, 2, 3):
             p = Play(size)
-            for car, charged in ((0, True), (0, False), (size, True), (0, True)):
+            for car in (0, 0, size, 0):
                 p.f.cars[..., 0] = 3000.
                 # Separate possessions beyond the three-decision 50/50 window.
                 for _ in range(3):
@@ -140,12 +140,11 @@ class Outcomes(TestCase):
                 p.f.cars[:, car, 0] = 120.
                 self.assertFalse(p.pay(car).any())
                 self.assertFalse(p.pay().any())
-                expected = torch.zeros(1, 2)
-                if charged:
-                    expected[:, 1-car//size] = -OPPONENT
-                torch.testing.assert_close(p.pay(), expected.repeat_interleave(size, -1))
+                self.assertFalse(p.pay().any())
+                self.assertTrue(p.reward.owner[0, car//size])
+                self.assertFalse(p.reward.owner[0, 1-car//size])
                 p.pay(car)
-                # Time in control now earns gradual credit, never a second takeover.
+                # A new touch without useful progress has no team cost either.
                 self.assertFalse(p.reward.credits[..., 0].any())
             p.stop.fill_(True)
             self.assertFalse(p.pay(0).any())
@@ -191,7 +190,9 @@ class Outcomes(TestCase):
         self.assertFalse(p.pay(1).any())
         self.assertFalse(p.reward.held.any())
         self.assertFalse(p.pay().any())
-        self.assertTrue(p.pay()[0, 2] < 0.)
+        self.assertFalse(p.pay().any())
+        self.assertTrue(p.reward.held[0, 0])
+        self.assertEqual(p.reward.control.tolist(), [[0, 3, 0, 0]])
 
     def test_forecast_horizon_and_incidental_contact_do_not_earn_shot_or_burn_reserve(self):
         p = Play()

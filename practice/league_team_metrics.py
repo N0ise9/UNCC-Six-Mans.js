@@ -108,11 +108,14 @@ def measure(mode, actors, rows, scores, credits, trajectory):
     def at(values, when):
         return values[when.clamp_max(ticks-1), field]
 
-    def record(name, window, success, failure, duration, *, decision=None, allowance=.018):
+    def record(name, window, success, failure, duration, *, decision=None, allowance=.018,
+               held=None, teach=None):
         start, inside = window
         begin = start-6 if name == "passing" else start
         progress = travel-at(travel, begin.clamp_min(0))
         active_response = (progress if decision is None else at(progress, decision)) > 20.
+        if held is not None:
+            active_response |= held
         when = _first(inside & success & active_response, tick)
         fail = (inside & (failure | (score < 0))).any(0)
         won = (when < ticks) & ~fail
@@ -121,21 +124,41 @@ def measure(mode, actors, rows, scores, credits, trajectory):
         end = when if decision is None else decision
         before = (tick >= begin) & (tick >= end-6) & (tick < end)
         use = before & valid & won & acted & ~credited & ~goal & ~cut
+        if teach is not None:
+            use &= teach
         torch.maximum(bonus, allowance*use, out=bonus)
-
-    # Support has to remain playable while the partner still has priority.
-    # No credit for parking far back while the other car wins the challenge.
-    spacing = window(partner & support & ~dangerous & (gap <= 3900.), HZ)
-    playable = ready & moving & ~dangerous & (closing[..., 0] >= -350.)
-    record("spacing", spacing, _held(spacing[1] & playable & (partner | mate_hit)),
-           cut | clash | (events[..., 0, KEYS.index("spacing")] < 0), HZ)
 
     # Both cars must be approaching the same projected play, with clear
     # priority for the other driver. Emergency saves are exempt.
     points = obs[..., 22:25]*pos_scale
     overlap = (points[..., 1:, :]-points[..., :1, :]).norm(dim=-1) < 650.
-    contest = (support & (overlap & trailing & committed[..., 1:]).any(-1)
-               & approaching[..., 0] & (gap < 1800.) & (eta[..., 0] < 1.25) & ~dangerous)
+    chasing = (support & (overlap & trailing & committed[..., 1:]).any(-1)
+               & approaching[..., 0] & ~dangerous)
+    contest = chasing & (gap < 1800.) & (eta[..., 0] < 1.25)
+    route = points[..., 0, :2]-car[..., :2]
+    v = vel[..., 0, :2]
+    cross = (route[..., 0]*v[..., 1]-route[..., 1]*v[..., 0]).abs()
+    stacked = chasing & (closing[..., 0] > 900.) & (cross < 530.*v.norm(dim=-1))
+
+    # Match full-play spacing. Distance driven can be a circle, and the
+    # forecast can move toward an idle car. Freeze both ends of the run.
+    spacing = window(partner & support & ~dangerous & (gap <= 3900.), HZ)
+    origin = at(car[..., :2], spacing[0])
+    target = at(points[..., 0, :2], spacing[0])
+    gain = (target-origin).norm(dim=-1)-(target-car[..., :2]).norm(dim=-1)
+    opened = moving & ((car[..., :2]-origin).norm(dim=-1) > 90.) & (gain > 60.)
+    playable = (spacing[1] & ready & ~dangerous & ~contest & ~stacked & (~touches.any(-1) | mate_hit)
+                & (closing[..., 0] >= -350.) & (partner | mate_hit))
+    # A useful outlet can hold position when a teammate advances the ball.
+    # Count the decision, but do not reinforce inactivity or orbiting.
+    forward = post[:, ids, 19]
+    held = (_held(playable & ~moving) & mate_hit & ~goal & (forward > 0.)
+            & ((forward-obs[..., 0, 19])*6000. > 100.))
+    improved = torch.cat((gain[1:]-gain[:-1], torch.zeros_like(gain[:1]))) > 1.
+    record("spacing", spacing, (_held(playable) & opened) | held,
+           cut | clash | (events[..., 0, KEYS.index("spacing")] < 0), HZ,
+           held=held, teach=playable & improved)
+
     discipline = window(contest, HZ)
     leaving = ~approaching[..., 0] & support & (gap > 500.) & separated & moving
     record("discipline", discipline, _held(discipline[1] & leaving & ~dangerous), cut | clash, HZ)

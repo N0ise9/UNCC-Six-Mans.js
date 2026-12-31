@@ -72,12 +72,13 @@ class TacticalTests(TestCase):
 
     def test_control_rewards_begin_a_new_review_only_once(self):
         old = World("cpu").state()
-        old.pop("rewardVersion")
+        old["rewardVersion"] = 2
         old["reviewSince"] = 90
         old["beforeRewards"] = {"earlier": True}
         history = [("sample",)]
         w = World("cpu", old)
         w.start_reward_review(100, history)
+        self.assertEqual(w.state()["rewardVersion"], 3)
         self.assertEqual(history, [])
         self.assertEqual(w.before_rewards["rewardHistory"], [("sample",)])
         self.assertTrue(w.before_rewards["previous"]["earlier"])

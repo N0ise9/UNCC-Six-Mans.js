@@ -75,6 +75,10 @@ class Cases(TestCase):
             scene.credits[8, scene.roster, scene.actor, KEYS.index("rotation")] = -.02
         if fail == "conceded":
             scene.scores[20] = torch.tensor([-1., 1.])
+        if fail == "spoiled":
+            scene.credits[15, scene.roster, scene.actor, KEYS.index("shot")] = .15
+            scene.touches[16, scene.roster, scene.actor] = True
+            scene.credits[30, scene.roster, scene.actor, KEYS.index("shot")] = -.15
         if fail == "second":
             scene.x[0, ..., 26] = .5
         x = scene.x.flatten(1, 2)
@@ -89,7 +93,7 @@ class Cases(TestCase):
         self.assertEqual(count, (2, 2))
         self.assertTrue(bonus[2:13].gt(0).all())
         self.assertFalse(bonus[13:].any())
-        for mistake in ("coast", "low", "stalled", "demo", "partner", "cut", "conceded", "second"):
+        for mistake in ("coast", "low", "stalled", "demo", "partner", "cut", "conceded", "spoiled", "second"):
             with self.subTest(mistake=mistake):
                 count, bonus = self.high_trajectory(mistake)
                 self.assertEqual(count, (0, 0 if mistake == "second" else 2))

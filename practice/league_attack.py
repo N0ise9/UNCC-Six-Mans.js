@@ -4,6 +4,7 @@ import torch
 from gpu_match import HZ
 from gpu_contested_rewards import _lane
 from gpu_observations import _constants, _facing, _flight, _intercepts
+from league_contact import SHOT_ACCELERATION
 
 
 class Attack:
@@ -23,8 +24,8 @@ class Attack:
         self.flight, self.loose, self.recovering = state(team=True), state(team=True), state()
         self.rebound_y = state(torch.float32, team=True)
         self.best, self.peak = state(torch.float32, team=True), state(torch.float32, team=True)
-        self.pressure, self.quiet = state(team=True), state(team=True)
-        self.forced = state(torch.bool, team=True)
+        self.quiet = state(team=True)
+        self.forced, self.rebounded = (state(torch.bool, team=True) for _ in range(2))
 
     def reset(self):
         for buf in self.buffers:
@@ -96,13 +97,13 @@ class Attack:
         turnover = (held.flip(-1) | (self.quiet >= HZ)) & ~self.team((self.save > 0) | (self.shot > 0))
         self.best.masked_fill_(turnover, 0.)
         self.forced.masked_fill_(turnover, False)
-        self.pressure.masked_fill_(turnover, 0)
+        self.rebounded.masked_fill_(turnover, False)
         self.peak.masked_fill_(turnover, 0.)
 
         # On-target attempts need a new goal path and actual travel, a
         # verified opposing block, or a goal. A graze of a teammate's shot
         # cannot take ownership. Keep the original car through a follow-up.
-        fresh = ~previous & (~would_score | ((vy-prior) > 350.))
+        fresh = ~previous & (~would_score | ((vy-prior) > SHOT_ACCELERATION))
         shooter = good & self.seats(on_target & fresh)
         direct = (unique & scored & ~unsafe & ~x[:, :1, 13].bool() &
                   self.seats(fresh & (y >= 5120.) & (vy-prior > 90.)))
@@ -154,22 +155,24 @@ class Attack:
         catch = clean & self.seats((self.loose > 0) & (y > 1000.) &
                                    ((self.rebound_y-y > 140.) | (self.loose < HZ-2)))
         self.recovering.mul_(~other & ~unsafe & ~end).masked_fill_(catch, 4)
-        recovered = (self.recovering > 0) & (good | (control >= 3))
+        # The recovery itself can send the ball right back into the board.
+        # Like a forced save, pay once across all attackers in this sequence.
+        recovered = (self.recovering > 0) & (good | (control >= 3)) & ~self.seats(self.rebounded)
+        self.rebounded.logical_or_(self.team(recovered))
         self.recovering.sub_(1).clamp_min_(0).masked_fill_(recovered, 0)
         self.loose.sub_(1).clamp_min_(0).mul_(~touch.any(-1, keepdim=True) &
                                              ~held.flip(-1)).masked_fill_(bounce, HZ)
         self.rebound_y.copy_(torch.where(bounce, y, self.rebound_y))
 
-        # Pay only the carrier moving the ball into new attacking ground.
+        # Label only the carrier moving the ball into new attacking ground.
         # Circling, sitting in their half or watching a shot earns nothing.
-        progress = (y > self.peak+5.) & (y > 700.) & (vy > 180.) & (self.pressure < 4*HZ)
+        progress = (y > self.peak+5.) & (y > 700.) & (vy > 180.)
         pressing = (active & ~unsafe & (control >= 3) & self.seats(progress) &
                     (f.cars[..., 4]*self.seats(self.direction[None]) > 150.))
         pressed = self.team(pressing)
-        self.pressure.add_(pressed.int())
         self.peak.copy_(torch.where(pressed, y, self.peak))
 
         # Clear the individual fields after settling terminal contributions.
         for buf in self.buffers:
             buf.masked_fill_(end, 0)
-        return shot, forced, .06*recovered, (.02/HZ)*pressing, chance
+        return shot, forced, .06*recovered, pressing, chance
