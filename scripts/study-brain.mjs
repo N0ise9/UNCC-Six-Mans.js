@@ -21,10 +21,10 @@ const position = p => vector(p, 3, n => Number.isInteger(n) && within(n, 50_000)
 const pathPoints = row => vector(row, 3, position);
 const distances = row => vector(row, 3, n => range(n, 50_000));
 
-function forecastDetails(data, mode) {
+function forecastDetails(data, ownSize, rivalSize) {
   if (!within(data?.gain, 100) || !range(data.sigma, 100) ||
       !distances(data.ballError) || !distances(data.carError) ||
-      !Array.isArray(data.others) || data.others.length > 2*mode-1) return;
+      !Array.isArray(data.others) || data.others.length > ownSize+rivalSize-1) return;
   const { gain, sigma, ballError, carError } = data;
   const others = [];
   let allies = 0;
@@ -35,13 +35,13 @@ function forecastDetails(data, mode) {
     const { ally, start, path, error } = car;
     others.push({ ally, start, path, error });
   }
-  if (allies >= mode || others.length-allies > mode) return;
+  if (allies >= ownSize || others.length-allies > rivalSize) return;
   return { gain, sigma, ballError, carError, others };
 }
 
 // A side-by-side comparison belongs to one decision. Drop the comparison,
 // not the policy trace, if any option or its reference action is malformed.
-function shadowPlan(row, driver, mode) {
+function shadowPlan(row, driver, ownSize, rivalSize) {
   if (row?.version !== 1 || !count(row.updates) || !row.updates ||
       !count(row.choice) || row.choice >= 8 || !Array.isArray(row.options) || row.options.length !== 8) return;
   const learned = rankingProgress(row.learned);
@@ -56,7 +56,7 @@ function shadowPlan(row, driver, mode) {
         Math.abs(play.touch.reduce((a, b) => a+b, 0)-1) > .0001) return;
     const { kind, score, action, ball, car, touch } = play;
     if (!learned && kind === "learned") return;
-    const forecast = learned && forecastDetails(play.forecast, mode);
+    const forecast = learned && forecastDetails(play.forecast, ownSize, rivalSize);
     const blend = learned && vector(play.blend,3,v => range(v,1)) &&
       Math.abs(play.blend.reduce((a,b) => a+b,0)-1) <= .0001;
     const hit = play.impact;
@@ -103,15 +103,15 @@ function validPlan(text, lan) {
     data.toString("base64") === text;
 }
 
-function frame(row, side, mode, lan) {
+function frame(row, side, ownSize, rivalSize, lan) {
   if (!row || !count(row.tick) || !(row.clock === null || range(row.clock, 100_000)) ||
       !vector(row.score, 2, count) || !vector(row.inputs, 882, unit) ||
       !vector(row.h1, 96, unit) || !vector(row.h2, 96, unit) ||
       !controls(row.action) ||
       !vector(row.policy, 8, (v, i) => i < 5 ? within(v, 1) : range(v, 1)) ||
       !within(row.value, 1e6) || !(lan ? row.reward === null : within(row.reward, 1e6)) ||
-      !vector(row.ball, 6, game) || !vector(row.cars, 2*mode, car) ||
-      row.cars[0][0] !== side || row.cars.filter(c => c[0] === side).length !== mode ||
+      !vector(row.ball, 6, game) || !vector(row.cars, ownSize+rivalSize, car) ||
+      row.cars[0][0] !== side || row.cars.filter(c => c[0] === side).length !== ownSize ||
       !Array.isArray(row.path) || row.path.length > 15 || !row.path.every(p => vector(p, 3, game)) ||
       !vector(row.read, 7, game)) return null;
   const { tick, clock, score, inputs, h1, h2, action, policy, value, reward, ball, cars, path, read } = row;
@@ -127,6 +127,12 @@ function project(row, source) {
       !count(row.updated) || row.updated > 8.64e15 || !bit(row.side) || ![1, 2, 3].includes(row.mode) ||
       !Array.isArray(row.frames) || !row.frames.length || row.frames.length > (lan ? 12 : 180)) return null;
   const { version, driver, generation, updated, rival, side, mode } = row;
+  // Only LAN can have uneven teams. Counts are ordered Blue, Orange,
+  // while the leading car and forecast paths are relative to Norm's side.
+  const teamSizes = lan ? row.teamSizes : undefined;
+  if (teamSizes !== undefined && (!vector(teamSizes, 2, n => [1, 2, 3].includes(n)) ||
+      Math.max(...teamSizes) !== mode)) return null;
+  const ownSize = teamSizes?.[side] ?? mode, rivalSize = teamSizes?.[1-side] ?? mode;
   const league = row.leagueUpdate;
   const design = driver === "autonomous" && architectures.includes(row.architecture) &&
     row.hiddenWidth === (row.architecture === "large" ? 512 : row.architecture === "baseline" ? 96 : 128);
@@ -154,7 +160,7 @@ function project(row, source) {
     match = { id, start, done, score };
   }
   for (const raw of row.frames) {
-    const sample = frame(raw, side, mode, lan);
+    const sample = frame(raw, side, ownSize, rivalSize, lan);
     if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
     if (match) {
       if (sample.tick !== frames.length) return null;
@@ -166,7 +172,7 @@ function project(row, source) {
     if (full) {
       if (!validNetwork(raw.network)) return null;
       sample.network = raw.network;
-      const shadow = shadowPlan(raw.shadow, sample.action, mode);
+      const shadow = shadowPlan(raw.shadow, sample.action, ownSize, rivalSize);
       if (shadow) sample.shadow = shadow;
       if (raw.planning !== undefined || row.frames[0].planning !== undefined) {
         if (!validPlan(raw.planning, lan) || raw.planning.length !== row.frames[0].planning?.length) return null;
@@ -196,6 +202,7 @@ function project(row, source) {
   const audit = full && !lan && shadowAudit(row.shadowAudit);
   const review = full && !lan && shadowReview(row.shadowReview);
   return { version, source, driver, generation, updated, rival, side, mode, frames,
+    ...(teamSizes ? { teamSizes } : {}),
     ...(match ? { match } : {}),
     ...(audit ? { shadowAudit:audit } : {}),
     ...(review ? { shadowReview:review } : {}),

@@ -210,6 +210,15 @@ async function verify(trace) {
     await until(() => status("Waiting for LAN"), "Training trace carried over to LAN");
     window.traces.lan = trace("lan", 321, 600000);
     await until(() => status("Last sample"), "Stale LAN feed looked live");
+    const mixed = pitchTrace("lan", 320, 1);
+    mixed.teamSizes = [2, 1];
+    mixed.mode = 2;
+    for (const frame of mixed.frames) frame.cars.push([0, 2500, 2400, 17, 0, 0]);
+    window.traces.lan = mixed;
+    await until(() => generation(320) && status("Live LAN"), "Missing uneven LAN field");
+    check($("brainRival").textContent.includes("2 Blue vs 1 Orange on LAN") &&
+      !$("brainSituation").textContent.includes(" man") && !/balanced|bot-only/.test($("brainHelp").textContent),
+      "Uneven LAN game mislabeled or solo driver given a team role");
     window.traces.lan = pitchTrace("lan", 321, 1);
     await until(() => generation(321) && status("Live LAN") &&
       $("brainDriver").textContent.includes("Assisted"), "Missing LAN driver");

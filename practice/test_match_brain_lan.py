@@ -10,10 +10,14 @@ from time import time
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from rlbot import config
+
 from arena import Controls
+from bot import AGENT_ID, MatchBot
 import match_brain
 from match_live import Driver, Session
 from simulation import Simulation
+from test_bot import packet
 from test_match_analog import actor_for
 
 
@@ -49,7 +53,7 @@ class LanBrainTests(TestCase):
             self.brain.pending.result(5)
         return action
 
-    def test_marker_freshness_and_no_human_or_unbalanced_capture(self):
+    def test_marker_freshness_and_no_freeplay_or_invalid_roster_capture(self):
         self.refresh()
         self.step(0)
         self.marker.touch()
@@ -60,11 +64,55 @@ class LanBrainTests(TestCase):
         self.refresh()
         self.step(6, bots=False)
         f = self.sim.neural_frame(0)
-        self.assertFalse(self.brain.wants(replace(f, others=f.others+(f.others[0],))))
+        self.assertFalse(self.brain.wants(replace(f, others=())))
+        self.assertFalse(self.brain.wants(replace(f, others=4*f.others)))
         self.session.control_mode = "standard"
         self.step(9)
         self.assertIsNone(self.brain.pending)
         self.assertFalse(self.path.exists())
+
+    def test_human_opponent_allows_anonymous_live_preview_but_never_training(self):
+        self.marker.touch()
+        self.refresh()
+        self.session.experience = Mock()
+        client = MatchBot(AGENT_ID, self.session)
+        client.match_config = config.load_match_config(Path(__file__).with_name("rlbot.toml"))
+        client.index, client.team, client.player_id = 1, 0, 99
+        client.initialize()
+        for second, mode in enumerate(("learner", "champion"), start=1):
+            self.session.control_mode = mode
+            client.get_output(packet(float(second), name="Private bot name"))
+            self.brain.pending.result(5)
+            data = json.loads(self.path.read_bytes())
+            self.assertEqual((data["source"], data["generation"], data["mode"]), ("lan", 17, 1))
+            self.assertNotIn("teamSizes", data)
+            row = data["frames"][-1]
+            self.assertEqual(row["tick"], 15*second)
+            self.assertIsNone(row["reward"])
+            self.assertEqual([car[0] for car in row["cars"]], [0, 1])
+            self.assertTrue(all(len(car) == 6 for car in row["cars"]))
+            self.assertNotIn("Private bot name", self.path.read_text())
+            self.session.experience.offer.assert_not_called()
+        client.match_config.freeplay = True
+        client.get_output(packet(3.))
+        self.brain.pending.result(5)
+        self.assertEqual(json.loads(self.path.read_bytes()), data)
+
+    def test_uneven_lan_rosters_report_real_team_sizes(self):
+        self.marker.touch()
+        self.refresh()
+        f = self.sim.neural_frame(0)
+        for i, sizes in enumerate(((1, 2), (2, 1), (2, 3), (3, 1))):
+            self.driver.reset()
+            other = tuple(replace(f.others[0], id=j+10, team=side)
+                          for j, side in enumerate([0]*(sizes[0]-1)+[1]*sizes[1]))
+            self.driver.step(replace(f, time=i+1., others=other), lan=True)
+            self.brain.pending.result(5)
+            data = json.loads(self.path.read_bytes())
+            self.assertEqual(data["teamSizes"], list(sizes))
+            self.assertEqual(data["mode"], max(sizes))
+            self.assertEqual(len(data["frames"]), 1)
+            self.assertEqual(len(data["frames"][0]["cars"]), sum(sizes))
 
     def test_one_seat_fifteen_hz_history_resets_with_play_and_generation(self):
         self.marker.touch()

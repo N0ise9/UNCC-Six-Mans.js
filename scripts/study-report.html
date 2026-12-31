@@ -6204,8 +6204,8 @@ header>.right{max-width:490px}
       show('brainAge',!sample?'':lan&&ms<1000?ms+' ms ago':ms<60000?Math.floor(ms/1000)+'s ago':date(sample.updated));
       const full=!!current()?.network;
       show('brainHelp',offline?'The study watcher is unavailable. Reopen the dashboard from the practice launcher.':
-        lan?(!sample||old?'Waiting for Norm in a balanced, bot-only LAN match.':
-          'One Norm in a bot-only match. '+(sample.precision?'The feed shows up to 15 main decisions per second. Direct controls can update at 30 Hz.':
+        lan?(!sample||old?'Waiting for Norm to drive in a LAN match. Human players can join either team.':
+          'Following one Norm on LAN. '+(sample.precision?'The feed shows up to 15 main decisions per second. Direct controls can update at 30 Hz.':
             'Up to 15 decisions per second. Pause to review recent inputs.')):
         feed?feed.help+(full&&!sample.match&&speed.value==='live'?' Live pace follows the latest completed batch.':''):
         studying?'Replay study pauses simulated practice clips. Follow prediction scores on the Autonomous League tab.':
@@ -7077,7 +7077,8 @@ header>.right{max-width:490px}
       show('brainWidthNote',lastFull?'Blue shows attention by head. Labels show the largest share in each group. All four 512-unit blocks and their 1,024-unit expansions appear below.':
         partial?'Showing the first '+fmt(r.h1.length)+' of '+fmt(s.hiddenWidth)+' units in each displayed layer.':'');
       show('brainGeneration',designTrace(s)?'Practice update '+fmt(s.leagueUpdate):leagueTrace(s)?'League update '+fmt(s.leagueUpdate):'G'+fmt(s.generation));
-      show('brainRival',format(s.mode)+(designTrace(s)?' self-play':s.rival==='LAN'?' on LAN':opponent?' vs '+opponent:'')+' · '+(s.side?'Orange':'Blue')+' attacks →');
+      const matchup=s.teamSizes?s.teamSizes[0]+' Blue vs '+s.teamSizes[1]+' Orange':format(s.mode);
+      show('brainRival',matchup+(designTrace(s)?' self-play':s.rival==='LAN'?' on LAN':opponent?' vs '+opponent:'')+' · '+(s.side?'Orange':'Blue')+' attacks →');
       // The last sampled input precedes physics. The window result includes
       // the goal on that decision even when the next frame is a new match.
       const score=s.match&&r===last?s.match.score:r.score;
@@ -7090,7 +7091,7 @@ header>.right{max-width:490px}
       show('brainRivalEta',rival>=3?'3s+':rival.toFixed(2)+'s');
       show('brainHeight','Ball height '+fmt(r.ball[2])+' uu');
       show('brainSituation',r.cars[0][5]?'Demolished':(kickoff?'Kickoff':danger?'Goal under threat':'Open play')+
-        (s.mode===1?'':' · '+['1st','2nd','3rd'][role]+' man'));
+        ((s.teamSizes?.[s.side]??s.mode)===1?'':' · '+['1st','2nd','3rd'][role]+' man'));
       $('brainSituation').className=danger?'amber':'mint';
       pitch(r);
       for(const {canvas,key,cols} of layers){

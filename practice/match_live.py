@@ -281,7 +281,7 @@ class Driver:
                                   else self.weights)
             self.direct.resume_match(prior)
 
-    def step(self, f, roster=(), *, bots_only=False):
+    def step(self, f, roster=(), *, lan=False, bots_only=False):
         if getattr(self.session, "unavailable", False):
             from arena import Controls
             return Controls()
@@ -314,8 +314,10 @@ class Driver:
                 assignment = self.session.plans[me.team].assign(frame, window, roster, self.counts)
             action = None if self.autonomous else self.seat.drive(frame, self.counts, self.skills, assignment)
             if self.direct is not None:
-                eligible = bots_only and self.session.control_mode in ("learner", "champion")
-                brain = getattr(self.session, "brain", None) if eligible else None
+                # The opt-in Brain preview can follow Norm alongside people.
+                # Only all-bot learner games may supply practice positions.
+                viewing = (lan or bots_only) and self.session.control_mode in ("learner", "champion")
+                brain = getattr(self.session, "brain", None) if viewing else None
                 # Prepare exactly once. The writer receives the original observation
                 # and requested command, before any fractional braking pulses.
                 observe = brain is not None and brain.wants(frame)
@@ -330,7 +332,7 @@ class Driver:
                         actor = replace(actor, motion_history=self.direct.weights.motion_history.copy())
                     brain.offer(self.trace_play, actor, self.session.generation, frame, prepared, action,
                                 self.direct.move)
-                if eligible and self.session.control_mode == "learner" and self.session.experience is not None:
+                if bots_only and self.session.control_mode == "learner" and self.session.experience is not None:
                     self.session.experience.offer(frame)
         else:
             frame = replace(f, touched=self.touch)

@@ -379,7 +379,7 @@ In that folder, `candidate.pt` is the latest saved learner, `champion.pt` is the
 Open **Brain** and choose a source. Use **Pause**, the arrow buttons or the timeline to inspect the field, network and controller together. Point to a square for its group and value. Click to pin it and click again to release.
 
 - **Training** samples a learner in one GPU game against Nexto per policy update while watched. The decisions come from the weights used before that update. Each clip plays through its last frame before the newest available clip starts. Intermediate clips are skipped. Pausing or scrubbing holds the current clip. Playback speed affects only the display.
-- **LAN** follows the league champion or a legacy learner in a balanced, all-bot game. With auto-refresh on, it shows up to 15 decisions per second. Busy frames may be skipped. Goal replays and demolitions pause new decisions. Commands appear before individual brake pulses. LAN play has no training reward.
+- **LAN** follows one champion or learner car alongside people or bots, with one to three cars per team. With auto-refresh on, it shows up to 15 decisions per second. Busy frames may be skipped. Goal replays and demolitions pause new decisions. Commands appear before individual brake pulses. The preview omits player names and IDs. Matches with people never supply practice positions or training rewards.
 - Norm is mint, defends left and attacks right. The top of the map is the driver's left facing upfield. Mint network values are positive and purple values are negative. Activations show network activity and cannot establish intent.
 
 ## Legacy Phase 2 match training

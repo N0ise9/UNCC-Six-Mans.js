@@ -184,8 +184,8 @@ class MatchBot(Bot):
                        and (self.stamp is None or stamp > self.stamp))
             self.stamp = stamp
         f = observation(self, packet, scores, touched)
-        bots_only = not self.match_config.freeplay and all(p.is_bot for p in players)
-        result = output(self.driver.step(f, roster, bots_only=bots_only))
+        lan = not self.match_config.freeplay
+        result = output(self.driver.step(f, roster, lan=lan, bots_only=lan and all(p.is_bot for p in players)))
         # One clock per Norm car. An idle or discontinuous packet clears
         # previous, and late packets cannot credit the same interval twice.
         if self.match_config.freeplay or getattr(session, "unavailable", False):

@@ -1,4 +1,4 @@
-"""Opt-in telemetry from one learner seat on a balanced, all-bot LAN field."""
+"""Opt-in, anonymous telemetry from one Norm seat on a local LAN field."""
 from collections import deque
 from json import dumps
 from os import replace
@@ -12,6 +12,11 @@ def _window(frame):
     # Exactly the same 120 Hz packet boundary as Driver.step. Rounding a
     # packet straight to 15 Hz can put late packets in the next decision.
     return round(120*frame.time)//8
+
+
+def _sizes(frame):
+    teams = [frame.me.team, *(c.team for c in frame.others)]
+    return teams.count(0), teams.count(1)
 
 
 def _publish_trace(path, payload):
@@ -59,13 +64,13 @@ class LanBrain:
         now = monotonic()
         if now >= self.until or self.pending is not None and not self.pending.done():
             return False
-        # Keep the first responding learner until its packets stop. Never
+        # Keep the first responding Norm until its packets stop. Never
         # interleave teammates' decisions as if one car were making them.
         if self.seat is not None and now-self.last < 1.:
             if self.seat != frame.me.id or _window(frame) == self.tick:
                 return False
-        size = 1+len(frame.others)
-        return size in (2, 4, 6) and sum(c.team != frame.me.team for c in frame.others) == size//2
+        blue, orange = _sizes(frame)
+        return 1 <= blue <= 3 and 1 <= orange <= 3 and blue+orange == 1+len(frame.others)
 
     def offer(self, play, weights, generation, frame, observation, command, move=None):
         self.seat, self.last, self.tick = frame.me.id, monotonic(), _window(frame)
@@ -104,8 +109,10 @@ class LanBrain:
                     return
             self.play, self.previous = play, tick
             self.history.append(row)
-            payload = snapshot("lan", weights, generation, "LAN", frame.me.team,
-                               (1+len(frame.others))//2, list(self.history))
+            sizes = _sizes(frame)
+            payload = snapshot("lan", weights, generation, "LAN", frame.me.team, max(sizes), list(self.history))
+            if sizes[0] != sizes[1]:
+                payload["teamSizes"] = sizes
             payload["updated"] = captured
             _publish_trace(self.folder/"brain-lan.json", payload)
         except (OSError, ValueError, TypeError, IndexError, ArithmeticError):

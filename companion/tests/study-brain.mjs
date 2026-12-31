@@ -84,6 +84,57 @@ function learned(plan, mode = 1) {
   return plan;
 }
 
+test("only LAN can declare uneven teams and every frame must match the declared roster", t => {
+  const { save, read } = home(t);
+  const row = { ...trace("lan", 2), mode:2, teamSizes:[2, 1] };
+  for (const frame of row.frames) frame.cars.push([0, 800, 2400, 17, 0, 0]);
+  save(row);
+  assert.deepEqual(read("lan").sample, row);
+  for (const teamSizes of [undefined, null, [], [2], [2, 1, 1], [2, "1"], [2, 0], [2, 1.5],
+    [4, 1], [1, 2], [2, 2]]) {
+    save({ ...row, teamSizes });
+    assert.equal(read("lan").sample, null);
+  }
+  save({ ...row, mode:3 });
+  assert.equal(read("lan").sample, null);
+  const practice = { ...trace(), mode:2, teamSizes:row.teamSizes };
+  practice.frames[0].cars = row.frames[0].cars;
+  save(practice);
+  assert.equal(read("training").sample, null);
+  row.frames[1].cars[2][0] = 1;
+  save(row);
+  assert.equal(read("lan").sample, null);
+  row.frames[1].cars.pop();
+  save(row);
+  assert.equal(read("lan").sample, null);
+});
+
+test("LAN forecasts cannot invent teammates or rivals on the smaller side", t => {
+  const { save, read } = home(t);
+  const bytes = Buffer.alloc(18262);
+  bytes.fill(255, 0, 4);
+  for (const side of [0, 1]) {
+    const row = { ...trace("lan"), driver:"autonomous", architecture:"large", hiddenWidth:512,
+      teamSizes:[1, 3], mode:3, side };
+    const frame = row.frames[0];
+    frame.network = bytes.toString("base64");
+    if (side === 0) frame.cars.reverse();
+    frame.cars.push([1, 400, 1500, 17, 0, 0], [1, -400, 1500, 17, 0, 0]);
+    frame.shadow = learned(shadow(frame.action), 3);
+    for (const play of frame.shadow.options) {
+      // The 3v3 fixture starts with two teammates, then three opponents.
+      play.forecast.others = side === 0 ? play.forecast.others.slice(2) : play.forecast.others.slice(0, 3);
+    }
+    save(row);
+    assert.deepEqual(read("lan").sample, row);
+    const play = frame.shadow.options[0];
+    play.forecast.others[0].ally = side === 0;
+    save(row);
+    delete play.forecast;
+    assert.deepEqual(read("lan").sample, row);
+  }
+});
+
 test("training match windows preserve the score, demo, kickoff and overtime without exposing private fields", t => {
   const { save, read } = home(t);
   const bytes = Buffer.alloc(18262);
