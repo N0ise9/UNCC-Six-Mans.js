@@ -35,6 +35,11 @@ def _same_name(encoded, name):
     return normalize("NFC", decoded.strip()).casefold() == normalize("NFC", name.strip()).casefold()
 
 
+def _guest_id(player_id):
+    if len(player_id) <= 128 and re.fullmatch(rb"[A-Za-z0-9_]+\|[A-Za-z0-9_-]+(?:\|\d+)?", player_id):
+        return player_id.decode("ascii")
+
+
 def game_log() -> Path:
     docs = ctypes.create_unicode_buffer(260)
     if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, docs):
@@ -62,6 +67,7 @@ class LanLog:
         self.arena = None
         self.bots_off = False
         self._guest_logins: list[str | None] = []
+        self._pending_guest = None
         self.port = 7777
 
     @property
@@ -79,7 +85,8 @@ class LanLog:
     def verified_guests(self, player_ids: tuple[str, ...]) -> bool:
         """Every occupied seat must match a distinct remote login on this map."""
         return bool(self.host_name and player_ids and len(set(player_ids)) == len(player_ids)
-                    and all(identity and identity in self._guest_logins for identity in player_ids))
+                    and all(identity and (identity in self._guest_logins or identity == self._pending_guest)
+                            for identity in player_ids))
 
     def arrivals_seated(self, since: int, player_ids: tuple[str, ...]) -> bool:
         """A delayed second login for someone already playing needs no extra seat."""
@@ -101,8 +108,16 @@ class LanLog:
             if stat.st_size > self._offset:
                 with self.path.open("rb") as file:
                     file.seek(self._offset)
+                    self._pending_guest = None
                     for raw in file:
                         if not raw.endswith(b"\n"):
+                            # A buffered login can end halfway through the URL
+                            # for minutes. The Options delimiter already closes
+                            # the ID field. Only match it to an occupied seat,
+                            # never count this fragment as another arrival.
+                            if (self._active and self._primary and (login := _LOGIN.match(raw))
+                                    and login[1] != self._primary[0] and login[2].lower().startswith(b"?name=")):
+                                self._pending_guest = _guest_id(login[1])
                             break  # finish the line on the next poll
                         self._offset += len(raw)
                         self._parse(raw)
@@ -142,6 +157,7 @@ class LanLog:
                 self._primary = local
                 self._host_name = None
                 self._guest_logins.clear()
+                self._pending_guest = None
         elif b"loadmap:" in line:
             self._clear_room()
             arena, *flags = line.partition(b"loadmap:")[2].strip().split(b"?")
@@ -167,9 +183,8 @@ class LanLog:
                     # One connection may produce several login lines. Keep
                     # identities only in memory, never infer occupied seats
                     # from the number of logins.
-                    elif (len(names) == 1 and names[0] and len(player_id) <= 128
-                          and re.fullmatch(rb"[A-Za-z0-9_]+\|[A-Za-z0-9_-]+(?:\|\d+)?", player_id)):
-                        self._guest_logins[-1] = player_id.decode("ascii")
+                    elif len(names) == 1 and names[0]:
+                        self._guest_logins[-1] = _guest_id(player_id)
                     return
                 if args[0].lower() != b"game=tagame.gameinfo_soccar_ta":
                     return

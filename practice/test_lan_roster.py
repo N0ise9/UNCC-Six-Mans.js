@@ -78,6 +78,27 @@ class RoomRosterTests(TestCase):
         self.append(self.GUEST.replace("Guest|2", "Unknown"))
         self.assertFalse(self.log.arrivals_seated(prior, ("Guest|3", "Guest|2", "")))
 
+    def test_buffered_guest_login_requires_a_complete_id_and_counts_once(self):
+        self.append(self.PARTY, self.MAP, self.LAN, self.LOCAL)
+        prefix, rest = self.GUEST.split(" Options=")
+        with self.path.open("a", encoding="utf-8") as stream:
+            stream.write(prefix)
+        self.log.current()
+        self.assertFalse(self.log.verified_guests(("Guest|2",)))
+        with self.path.open("a", encoding="utf-8") as stream:
+            stream.write(" Options="+rest[:8])
+        for _ in range(2):
+            self.log.current()
+            self.assertEqual(self.log.guest_joins, 0)
+            self.assertTrue(self.log.verified_guests(("Guest|2",)))
+            self.assertFalse(self.log.verified_guests(("Guest|3",)))
+        self.append(rest[8:])
+        self.assertTrue(self.log.verified_guests(("Guest|2",)))
+        self.assertEqual(self.log.guest_joins, 1)
+        self.assertTrue(self.log.arrivals_seated(0, ("Guest|2", "")))
+        self.append(self.MAP, self.LAN, self.LOCAL)
+        self.assertFalse(self.log.verified_guests(("Guest|2",)))
+
     def test_only_the_current_offline_controller_session_can_spawn(self):
         game = Mock()
         game.create_time.return_value = 0
