@@ -1179,6 +1179,31 @@ footer{margin:20px 3px;max-width:1030px}
 #brainField{background:#0a151e;display:block;width:100%;aspect-ratio:1080/814;border:1px solid #294453;border-radius:12px;margin:auto}
 .brainLegend{font-size:12px;gap:4px 13px;color:#d4e5f4}
 .brainPitch .brainLegend{margin-top:10px;justify-content:center}
+#brainShadow,#brainAudit{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;font-size:13px}
+#brainShadow .row,#brainAudit .row{gap:4px 10px}
+#brainShadow h3{font-size:15px}
+#brainShadow .tag{font-size:12px;padding:2px 7px;color:var(--violet)}
+#brainShadow .brainLegend{margin:6px 0;justify-content:flex-start}
+#brainShadow .auto{margin-right:auto}
+#brainChoices{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:8px 0}
+#brainChoices button{padding:5px 2px;min-height:44px;font-size:13px;line-height:1.25}
+#brainChoices button b{display:block;font-size:12px;font-weight:500;margin-top:2px;color:var(--muted)}
+#brainChoices button[aria-pressed=true] b{color:var(--mint)}
+#brainChoices button:first-child{border-style:dashed}
+#brainChoices button.pick{box-shadow:inset 0 3px var(--violet)}
+#brainFollowPick{font-size:12px;padding:2px 8px;min-height:27px}
+#brainPick{color:var(--violet)}
+#brainTouch{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+#brainTouch span{font-size:12px;color:var(--muted)}
+#brainTouch b{display:block;font-size:15px;font-weight:600;color:var(--text)}
+#brainShadow summary{margin-top:6px;color:var(--muted)}
+#brainShadow details p{margin-top:5px}
+#brainAudit p{margin-top:4px}
+@media(min-width:1600px){#brainChoices{grid-template-columns:repeat(8,minmax(0,1fr))}}
+@media(max-width:430px){
+  #brainChoices button{font-size:12px}
+  #brainChoices button b{font-size:11px}
+}
 .brainRead,.brainEstimates{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:14px;gap:10px;border-top:1px solid var(--line);padding-top:12px}
 .brainRead b,.brainEstimates b{display:block;font-size:19px;font-weight:650}
 .brainRead span,.brainEstimates span,.brainSituation{font-size:13px;color:var(--muted)}
@@ -1702,7 +1727,7 @@ header>.right{max-width:490px}
             </article>
             <article id="leagueWorld" class="planning" hidden>
               <div class="row">
-                <div class="inline"><h3>World model</h3><small class="blue">Training only</small></div>
+                <div class="inline"><h3>World model</h3><small class="blue">Advisory</small></div>
                 <small id="leagueWorldTotals"></small>
               </div>
               <p>Prediction error with controls / without controls · Lower is better</p>
@@ -1722,7 +1747,7 @@ header>.right{max-width:490px}
                 <p>Norm predicts what happens after the first 0.2 seconds of controls. A separate model sees the same starting position without those controls. Both use the same test samples from up to 64 recent batches per source.</p>
                 <p>Ball and car errors measure the average distance between predicted and actual positions in game units. First touch uses a Brier score to check whether Norm expected the next touch from himself, a teammate, an opponent or nobody.</p>
                 <p>Each pair starts in the same position with different controls. When the two ball positions differ by at least 100 units after one second, Norm tries to match each forecast to the right outcome. Ties earn half credit.</p>
-                <p>Feedback starts after 64 model updates and increases gradually until update 256. The model adds no processing during LAN games or champion checks.</p>
+                <p>Training feedback starts after 64 model updates and increases gradually until update 256. In Brain, preview eight plays for supported self-play and LAN decisions. The model ranks them while the driver keeps control.</p>
               </details>
             </article>
             <article>
@@ -1958,7 +1983,36 @@ header>.right{max-width:490px}
             </div>
             <canvas id="brainField" width="1080" height="814" role="img" aria-label="Norm's team attacks right. Ball forecast and car positions."></canvas>
             <div class="brainLegend inline">
-              <b class="mint">▲ Norm</b><span id="brainTeam">▲ Team</span><span id="brainOpposition">▲ Rivals</span><span>● Ball</span><span>┄ Forecast</span>
+              <b class="mint">▲ Norm</b><span id="brainTeam">▲ Team</span><span id="brainOpposition">▲ Rivals</span><span>● Ball</span><span>┄ No touch</span>
+            </div>
+            <div id="brainShadow" hidden>
+              <div class="row"><h3>World model</h3><span class="tag">Shadow only · Driver keeps control</span></div>
+              <div class="brainLegend inline">
+                <label class="auto"><input type="checkbox" id="brainPaths" checked> Show paths</label>
+                <span style="color:#ffda71">● Ball</span><span class="mint">■ Car</span>
+                <span>0.4 → 1 → 2 s</span>
+              </div>
+              <div class="row">
+                <b id="brainPick"></b><span class="sub">Estimates vs driver</span>
+                <button id="brainFollowPick" type="button" disabled>Follow pick</button>
+              </div>
+              <div id="brainChoices" role="group" aria-label="Preview a play and its estimated score"></div>
+              <div class="row"><b id="brainPreview"></b><span class="sub">Next touch · 0.2–1 s</span></div>
+              <div id="brainTouch">
+                <span>Norm<b id="brainTouchSelf"></b></span><span>Teammate<b id="brainTouchAlly"></b></span>
+                <span>Rival<b id="brainTouchRival"></b></span><span>None<b id="brainTouchNone"></b></span>
+              </div>
+              <details>
+                <summary>Inputs and forecast details</summary>
+                <p id="brainPlayInputs"></p>
+                <p id="brainPlayHeights"></p>
+                <p>Driver holds Norm’s current input for 0.2 s in the forecast. Each alternative tries a different 0.2 s sequence. The model predicts what follows. Larger markers show later positions.</p>
+                <p>Scores estimate the advantage over the driver based on goal danger, field position, possession and follow-up distance. They are separate from rewards. <span id="brainWorldVersion"></span></p>
+              </details>
+            </div>
+            <div id="brainAudit" hidden>
+              <div class="row"><b>Held-out tests · 2 s return</b><span id="brainAuditCount" class="sub"></span></div>
+              <p id="brainAuditResults"></p>
             </div>
             <div id="brainRead" class="brainRead">
               <div><span>Boost at start</span><b id="brainFuel"></b></div>
@@ -6574,6 +6628,68 @@ header>.right{max-width:490px}
       if(info.pickup)parts.push('Picked up '+fuelLabel(info.pickup));
       show('brainBoostDetail',parts.join(' · '));
     }
+    // The planner reads the same frozen observation as the driver. Its
+    // selector affects just this overlay, never playback or the controller.
+    const shadowView=(()=>{
+      const labels={driver:'Driver',left:'Left',right:'Right',press:'Press',slow:'Slow',jump:'Jump',
+        slide:'Slide',coast:'Coast',rise:'Rise',dive:'Dive',rollLeft:'Roll left',rollRight:'Roll right',
+        boost:'Boost',turnLeft:'Turn left',turnRight:'Turn right',reverse:'Reverse',dodge:'Dodge',straight:'Straight'};
+      const follow=$('brainFollowPick'),paths=$('brainPaths');
+      let selected=null;
+      const choices=Array.from({length:8},(_,i)=>{
+        const button=el('button'),name=el('span'),score=el('b');
+        button.type='button';button.append(name,score);
+        button.onclick=()=>{
+          const kind=current()?.shadow?.options[i].kind;
+          if(kind){selected={i,kind};pitch(current());}
+        };
+        $('brainChoices').append(button);
+        return {button,name,score};
+      });
+      follow.onclick=()=>{selected=null;if(current())pitch(current());};
+      paths.onchange=()=>{if(current())pitch(current());};
+      function draw(frame){
+        const plan=frame.shadow,audit=sample.shadowAudit;
+        $('brainAudit').hidden=!audit;
+        if(audit){
+          const {origins,changed,won,lost,tied}=audit;
+          show('brainAuditCount',origins?fmt(changed)+' / '+fmt(origins)+' picks differed':'');
+          show('brainAuditResults',!origins?'Waiting for the first simulated comparison.':
+            changed?'Compared with the driver on those starts · '+fmt(won)+' better · '+
+            fmt(tied)+' tied · '+fmt(lost)+' worse':'The model agreed with the driver on every test start.');
+        }
+        $('brainShadow').hidden=!plan;
+        if(!plan){selected=null;return;}
+        // Slots change between ground and aerial plays. Replacements can
+        // also have the same name, with different steering or pitch.
+        const {choice,options}=plan;
+        if(selected&&options[selected.i].kind!==selected.kind)selected=null;
+        const index=selected?.i??choice;
+        const names=options.map(({kind},i)=>labels[kind]+
+          (options.some((o,j)=>j!==i&&o.kind===kind)?' '+(i+1):''));
+        follow.disabled=selected===null;
+        show('brainPick','Model pick · '+names[choice]);
+        choices.forEach(({button,name,score},i)=>{
+          const label=names[i],value=signed(options[i].score,4);
+          if(name.textContent!==label)name.textContent=label;
+          if(score.textContent!==value)score.textContent=value;
+          button.classList.toggle('pick',i===choice);
+          button.setAttribute('aria-pressed',String(i===index));
+          button.setAttribute('aria-label',label+' · estimated score '+value+(i===choice?' · model pick':''));
+        });
+        const play=options[index];
+        show('brainPreview','Preview · '+names[index]);
+        ['None','Self','Ally','Rival'].forEach((name,i)=>show('brainTouch'+name,fmt(100*play.touch[i],1)+'%'));
+        const inputs=['Throttle','Steer','Pitch','Yaw','Roll','Jump','Boost','Slide'];
+        show('brainPlayInputs','First input · '+play.action.map((v,i)=>inputs[i]+' '+
+          (i<5?signed(v):v?'on':'off')).join(' · '));
+        const heights=path=>path.map(p=>fmt(p[2])).join(' → ');
+        show('brainPlayHeights','Height at 0.4, 1 and 2 s · Ball '+heights(play.ball)+' uu · Car '+heights(play.car)+' uu');
+        show('brainWorldVersion',fmt(plan.updates)+' world model updates.');
+        return paths.checked?play:null;
+      }
+      return {draw,reset(){selected=null;}};
+    })();
     function pitch(r){
       const c=$('brainField').getContext('2d'),d=sample.side?-1:1;
       // Attack to the right. Upfield left (+X for Blue, -X for Orange) points up.
@@ -6608,6 +6724,25 @@ header>.right{max-width:490px}
       line(forecast,'#eff7ffcc',4,[10,9]);
       for(let i=1;i<forecast.length;i++)if(i%5===0||i===forecast.length-1)
         circle(...forecast[i],i===forecast.length-1?10:5,'#19303c','#f2f9ff',3);
+      const preview=shadowView.draw(r);
+      if(preview){
+        // Same raw field coordinates and team rotation as the observed state.
+        function projection(start,waypoints,color,ball){
+          const marks=waypoints.map(point);
+          line([point(start),...marks],color,4);
+          marks.forEach(([x,y],i)=>{
+            const radius=6+3*i;
+            if(ball)circle(x,y,radius,color,'#08121b',3);
+            else{
+              c.fillStyle=color;c.strokeStyle='#08121b';c.lineWidth=3;
+              c.fillRect(x-radius,y-radius,2*radius,2*radius);
+              c.strokeRect(x-radius,y-radius,2*radius,2*radius);
+            }
+          });
+        }
+        projection(r.cars[0].slice(1,3),preview.car,colors[0],false);
+        projection(r.ball,preview.ball,'#ffda71',true);
+      }
       for(let i=r.cars.length-1;i>=0;i--){
         const [team,x,y,z,yaw,demo]=r.cars[i],p=point([x,y]);
         const color=colors[i?team+1:0];
@@ -6801,6 +6936,7 @@ header>.right{max-width:490px}
     }
     function choose(name){
       if(source===name)return;
+      shadowView.reset();
       source=name;sample=queued=focus=pin=lanEndpoint=null;offline=finished=false;index=0;
       $('brainScene').hidden=$('brainPlayback').hidden=true;
       $('brainFirst').hidden=true;

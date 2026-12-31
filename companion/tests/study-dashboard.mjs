@@ -2430,7 +2430,8 @@ async function verify(firstVisit, skills) {
         cells("leaguePlanForecast",4)==="3 s|0|—|—|—"&&byId("leagueDesignMatches").textContent.includes("Residual")&&
         !/NaN|undefined|Infinity|[Nn]ull/.test(byId("leagueSearch").textContent),
         "Planning confused attempts, held-out timing, simulation outcomes or opponent results");
-      check(visible("leagueWorld")&&byId("leagueWorldTotals").textContent.includes("Warmup 0 / 64")&&
+      check(visible("leagueWorld")&&byId("leagueWorld").textContent.includes("Advisory")&&
+        byId("leagueWorldTotals").textContent.includes("Warmup 0 / 64")&&
         byId("leagueWorldReplay").textContent.includes("Waiting")&&
         byId("leagueWorldSim").textContent.includes("Waiting")&&!byId("leagueWorldPairs").textContent,
         "World model invented scores before its first check");

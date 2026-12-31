@@ -13,6 +13,36 @@ const signedCredit = (v, i) => within(v, i === 0 ? 8.2 : 1);
 const unit = n => Number.isInteger(n) && Math.abs(n) <= 100;
 const game = n => within(n, 20_000);
 const car = row => vector(row, 6, game) && bit(row[0]) && within(row[4], 10) && bit(row[5]);
+const controls = row => vector(row, 8, (v, i) => i < 5 ? within(v, 1) : bit(v));
+const plays = new Set(["driver", "left", "right", "press", "slow", "jump", "slide", "coast",
+  "rise", "dive", "rollLeft", "rollRight", "boost", "turnLeft", "turnRight", "reverse", "dodge", "straight"]);
+const pathPoints = row => vector(row, 3, p => vector(p, 3, n => Number.isInteger(n) && within(n, 50_000)));
+
+// A side-by-side comparison belongs to one decision. Drop the comparison,
+// not the policy trace, if any option or its reference action is malformed.
+function shadowPlan(row, driver) {
+  if (row?.version !== 1 || !count(row.updates) || !row.updates ||
+      !count(row.choice) || row.choice >= 8 || !Array.isArray(row.options) || row.options.length !== 8) return;
+  const options = [];
+  for (const [i, play] of row.options.entries()) {
+    if (!plays.has(play?.kind) || (i === 0) !== (play.kind === "driver") ||
+        !within(play.score, 100) || !controls(play.action) ||
+        (!i && play.action.some((v, j) => Math.abs(v-driver[j]) > .001)) ||
+        !pathPoints(play.ball) || !pathPoints(play.car) ||
+        !vector(play.touch, 4, n => range(n, 1)) ||
+        Math.abs(play.touch.reduce((a, b) => a+b, 0)-1) > .0001) return;
+    const { kind, score, action, ball, car, touch } = play;
+    options.push({ kind, score, action, ball, car, touch });
+  }
+  return { version:1, updates:row.updates, choice:row.choice, options };
+}
+
+function shadowAudit(row) {
+  if (row?.version !== 1) return;
+  const { origins, changed, won, lost, tied } = row;
+  if ([origins, changed, won, lost, tied].every(count) && changed <= origins &&
+      won+lost+tied === changed) return { version:1, origins, changed, won, lost, tied };
+}
 
 // Attention comes first in both packets. Each head sums to one within
 // nearest-byte rounding, or zero when there is no history to read.
@@ -45,7 +75,7 @@ function frame(row, side, mode, lan) {
   if (!row || !count(row.tick) || !(row.clock === null || range(row.clock, 100_000)) ||
       !vector(row.score, 2, count) || !vector(row.inputs, 882, unit) ||
       !vector(row.h1, 96, unit) || !vector(row.h2, 96, unit) ||
-      !vector(row.action, 8, (v, i) => i < 5 ? within(v, 1) : bit(v)) ||
+      !controls(row.action) ||
       !vector(row.policy, 8, (v, i) => i < 5 ? within(v, 1) : range(v, 1)) ||
       !within(row.value, 1e6) || !(lan ? row.reward === null : within(row.reward, 1e6)) ||
       !vector(row.ball, 6, game) || !vector(row.cars, 2*mode, car) ||
@@ -90,6 +120,8 @@ function project(row, source) {
     if (full) {
       if (!validNetwork(raw.network)) return null;
       sample.network = raw.network;
+      const shadow = shadowPlan(raw.shadow, sample.action);
+      if (shadow) sample.shadow = shadow;
       if (raw.planning !== undefined || row.frames[0].planning !== undefined) {
         if (!validPlan(raw.planning, lan) || raw.planning.length !== row.frames[0].planning?.length) return null;
         sample.planning = raw.planning;
@@ -115,7 +147,9 @@ function project(row, source) {
     }
     frames.push(sample);
   }
+  const audit = full && !lan && shadowAudit(row.shadowAudit);
   return { version, source, driver, generation, updated, rival, side, mode, frames,
+    ...(audit ? { shadowAudit:audit } : {}),
     ...(design ? { architecture:row.architecture, hiddenWidth:row.hiddenWidth } : {}),
     ...(typeof row.precision === "boolean" ? { precision: row.precision } : {}),
     ...(league !== undefined && row.contactCredit === true ? { contactCredit: true } : {}),

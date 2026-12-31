@@ -11,6 +11,7 @@ from league_design import NAMES
 import league_design_check as check
 import league_exam
 import league_memory
+import league_shadow_lan
 import league_world_data
 from league_world import World
 from neural_sparring import available
@@ -103,6 +104,15 @@ class LargeTraining(Search):
         self.handover = None
         self.world_probe = None
         self.progress = None
+        self.last_observer = None
+
+    def save(self):
+        super().save()
+        # This optional export is consumed by the LAN display worker only.
+        if (self.last_observer is None or monotonic()-self.last_observer >= self.save_interval
+                or self.stopped()):
+            if league_shadow_lan.publish(self.home, self.students["large"], self.world):
+                self.last_observer = monotonic()
 
     def run(self, watch=True):
         try:
@@ -261,6 +271,8 @@ class LargeTraining(Search):
     def simulate(self, students, frames):
         s, row = self.s, self.rows["large"]
         viewer = watch(self.home, self.report["parentGeneration"], s["offset"]+s["trained"])
+        if viewer is not None:
+            viewer.world = self.world
         stats = s["simStats"]
         plan = s["planning"]
         mode, report, seconds, s["pendingRegulation"] = self.sim.run(

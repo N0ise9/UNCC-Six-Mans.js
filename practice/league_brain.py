@@ -119,6 +119,7 @@ class DesignTrace(Trace):
     """Observe one actual seat through its first terminal event, before PPO updates."""
     def __init__(self, viewer, name, field, side, size, *, car=None):
         super().__init__(viewer.folder, viewer.base, viewer.update)
+        self.world = getattr(viewer, "world", None)
         self.name, self.field, self.side, self.size = name, field, side, size
         self.car = size*side if car is None else car
         if self.car//size != side:
@@ -169,5 +170,25 @@ class DesignTrace(Trace):
             if plans is not None:
                 for frame, data in zip(packet["frames"], plans, strict=True):
                     frame["planning"] = data
+            if self.world is not None and self.world.counts["updates"]:
+                packet["shadowAudit"] = dict(self.world.shadow)
+                self._shadow(packet["frames"], x, second, actions)
         packet.update(architecture=self.name, hiddenWidth=student.model.width, rival="self")
         return packet
+
+    def _shadow(self, frames, x, hidden, actions):
+        import league_shadow
+        active = [i for i, frame in enumerate(frames) if not frame["cars"][0][-1]]
+        if not active:
+            return
+        try:
+            observed = x[active]
+            results = league_shadow.frames(
+                observed.cpu().numpy(), actions[active].clamp(-1, 1).cpu().numpy(),
+                self.side, self.world.counts["updates"],
+                league_shadow.predictor(self.world, observed, hidden[active]))
+        except (ArithmeticError, RuntimeError, ValueError):
+            # Keep the driving trace if an optional forecast is unavailable.
+            return
+        for index, row in zip(active, results, strict=True):
+            frames[index]["shadow"] = row

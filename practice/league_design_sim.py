@@ -410,19 +410,21 @@ class Practice:
         return batch
 
     @torch.no_grad()
-    def play(self, students, size, initial, seed, ticks, trace=None, *, prior=None, sources=None, previous=None):
+    def play(self, students, size, initial, seed, ticks, trace=None, *, prior=None, sources=None, previous=None,
+             review=None):
         caller = torch.cuda.current_stream()
         if self.stream is None:
             self.stream = torch.cuda.Stream(device=caller.device)
         self.stream.wait_stream(caller)
         with torch.cuda.stream(self.stream):
             try:
-                return self._play(students, size, initial, seed, ticks, trace, prior, sources, previous)
+                return self._play(students, size, initial, seed, ticks, trace, prior, sources, previous, review)
             finally:
                 # All model updates and the reader run on the caller's stream.
                 self.stream.synchronize()
 
-    def _play(self, students, size, initial, seed, ticks, trace, prior=None, sources=None, previous=None):
+    def _play(self, students, size, initial, seed, ticks, trace, prior=None, sources=None, previous=None,
+              review=None):
         state, clock = initial
         seats = len(state)*size*2
         groups = {name: slice(i*seats, (i+1)*seats) for i, name in enumerate(students)}
@@ -435,12 +437,25 @@ class Practice:
         if sources is not None and (len(groups) != 1 or sources.shape != (2, seats)
                                     or sources.dtype != torch.long or sources.device != state.device):
             raise ValueError("Wrong replay sampling map for simulation seats")
-        batch = self._batch(size, n, len(groups), seed)
+        if review is not None and (sources is not None or len(groups) != 1):
+            raise ValueError("Deterministic review requires one driver and no sampling map")
+        # Reuse the previous four-way probe's fields for smaller reviews,
+        # even if the free-memory threshold changed since the probe.
+        batch = self.pool.get(size) if review is not None else None
+        if batch is None or batch.f.n < n:
+            batch = self._batch(size, n, len(groups), seed)
         batch.load(state.repeat(len(groups), 1), clock.repeat(len(groups), 1), seed, previous, prior)
-        sampler = batch.sampler(students, history, self.tails, coupled=sources is not None)
+        # Keep the physics graphs. A held-out review must never create, replace
+        # or replay a stochastic action graph, even on the midpoint calls.
+        sampler = None if review is not None else batch.sampler(students, history, self.tails,
+                                                                coupled=sources is not None)
         draw_map = None
 
         def act(x):
+            if review is not None:
+                a = review(x.flatten(0, 1), history)
+                empty = x.new_zeros(seats)
+                return a.view(n, size*2, 8), empty, empty
             if sampler is not None:
                 a, p, v = sampler.sample(x.flatten(0, 1), history)
                 return a.view(n, size*2, 8), p, v
@@ -463,6 +478,8 @@ class Practice:
             history = league_memory.advance(
                 history, row.x, row.terminal | ~row.active, active=row.active,
                 done=(~batch.live[:n])[:, None].expand(n, 2*size).flatten())
+        if review is not None:
+            return rollout, {}  # No bootstrap for these evaluation-only rows.
         x = batch.x[:n].flatten(0, 1)
         return rollout, {name: (g, students[name].model(x[g], history[g])[0][:, -1])
                          for name, g in groups.items()}

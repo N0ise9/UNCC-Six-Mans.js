@@ -1,5 +1,6 @@
 """Persistent regulation games for the large policy, plus replay handovers."""
 from types import SimpleNamespace
+from functools import partial
 from time import monotonic
 import warnings
 
@@ -16,6 +17,8 @@ from league_precision import device_midpoint
 from league_rewards import Reward
 from league_senses import DeviceSenses
 import league_branches as branches
+import league_shadow
+import league_shadow_check
 import league_world_data
 
 
@@ -243,7 +246,12 @@ class LeaguePractice:
             torch.cuda.manual_seed(seed)
             rows, _ = self.handovers.play({"large": student}, info.mode, initial, seed, 2*HZ+1,
                                           prior=prior, previous=previous, sources=branch_sources(info, device))
-        world.validate(student, league_world_data.sim(rows, info.mode, info), grouped=True)
+            world.validate(student, league_world_data.sim(rows, info.mode, info), grouped=True)
+            del rows
+            if world.counts["updates"]:
+                result = league_shadow_check.evaluate(self.handovers, student, probe, seed,
+                                                       partial(league_shadow.select, world))
+                world.record_shadow(result)
 
     def run(self, student, frames, seed, scene, regulation, pending, viewer=None, *, planning=None,
             handover=None, world=None):

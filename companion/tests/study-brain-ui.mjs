@@ -265,9 +265,101 @@ async function verify(trace) {
   if (parent !== window) parent.postMessage(document.body.dataset.result, "*");
 }
 
-test("Brain follows sampled training and LAN decisions and lets a viewer inspect a paused frame", {
-  skip: browser ? false : "Set CHROME_BIN to Chromium or Chrome",
-}, async t => {
+async function verifyPlans(trace) {
+  const $ = id => document.getElementById(id);
+  const visible = id => $(id)?.getClientRects().length > 0;
+  const check = (ok, reason) => { if (!ok) throw Error(reason); };
+  async function until(ready, reason) {
+    for (let i = 0; i < 100 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+    check(ready(), reason + " / " + $("brainStatus").textContent);
+  }
+  function forecast(source, side) {
+    const data=trace(source, 120), sign=side?-1:1;
+    Object.assign(data,{side,driver:"autonomous",architecture:"large",hiddenWidth:512,precision:true});
+    if (source==="training") Object.assign(data,{rival:"self",leagueUpdate:119,
+      shadowAudit:{version:1,origins:16,changed:9,won:6,tied:2,lost:1}});
+    const activity=new Uint8Array(18262);
+    for (const offset of [0,24,160]) activity.fill(255,offset,offset+4);
+    const kinds=["driver","jump","slide","left","rollLeft","turnRight","rise","rise"];
+    data.frames=data.frames.slice(0,3);
+    data.frames.forEach((frame,i)=>{
+      frame.network=btoa(String.fromCharCode(...activity));
+      frame.cars=[[side,500*sign,-2000*sign,0,1,0],[1-side,-500*sign,4000*sign,0,1,0]];
+      frame.ball=[0,0,100,0,0,0];
+      frame.path=[[0,500*sign,100]];
+      frame.shadow={version:1,updates:818,choice:1,options:kinds.map((kind,id)=>({
+        kind, score:id===1 ? .1345 : id ? -.15 : 0, action:id?[1,0,0,0,0,1,0,1]:frame.action,
+        ball:[[0,100,100],[sign*500,sign*1000,300],[sign*id*1000,sign*2000,700]],
+        car:[[0,0,0],[0,sign*500,100],[-1000*sign,sign*2000,200]],touch:[.1,.2,.3,.4],
+      }))};
+    });
+    return data;
+  }
+  try {
+    const training=window.traces.training=forecast("training",0);
+    training.frames[1].shadow.choice=0;
+    training.frames[1].shadow.options[1].score=-.1;
+    delete training.frames[2].shadow;
+    window.traces.lan=forecast("lan",1);
+    $("brainView").click();
+    await until(()=>visible("brainAudit"),"Held-out tests missing");
+    const seek = n => {
+      $("brainScrub").value=n;
+      $("brainScrub").dispatchEvent(new Event("input",{bubbles:true}));
+    };
+    const pressed=()=>[...$("brainChoices").children].findIndex(b=>b.getAttribute("aria-pressed")==="true");
+    const ctx=$("brainField").getContext("2d");
+    const pixel=(x,y)=>[...ctx.getImageData(x,y,1,1).data].slice(0,3).join(",");
+    const gold="255,218,113", mint="121,233,196";
+    const layout=()=>check(document.documentElement.scrollWidth<=innerWidth+1&&
+      [...$("brainChoices").children].every(node=>node.scrollWidth<=node.clientWidth+1),"Play selector overflow at "+innerWidth);
+    seek(0);
+    $("brainMaps").click();
+    check(visible("brainShadow")&&visible("brainNetwork")&&$("brainChoices").childElementCount===8&&pressed()===1&&
+      $("brainPick").textContent.includes("Jump")&&$("brainChoices").children[1].textContent.includes("+0.1345")&&
+      $("brainShadow").textContent.includes("Driver keeps control"),"Missing advisory ranking");
+    check(pixel(726,314)===gold&&pixel(726,500)===mint,"Incorrect Blue path endpoints");
+    check($("brainTouchNone").textContent==="10%"&&$("brainTouchSelf").textContent==="20%"&&
+      $("brainTouchAlly").textContent==="30%"&&$("brainTouchRival").textContent==="40%","Touch classes swapped");
+    check($("brainAuditCount").textContent.includes("9 / 16")&&$("brainAuditResults").textContent.includes("6 better · 2 tied · 1 worse"),
+      "Held-out totals mislabeled");
+    $("brainShadow").querySelector("summary").click();
+    check(visible("brainPlayInputs")&&$("brainPlayInputs").textContent.includes("Jump on")&&
+      $("brainPlayHeights").textContent.includes("100 → 300 → 700")&&$("brainWorldVersion").textContent.includes("818"),
+      "Missing forecast details");
+    layout();
+    const controls=$("brainAxes").textContent+$("brainButtons").textContent;
+    $("brainChoices").children[7].click();
+    check(pressed()===7&&$("brainPreview").textContent.includes("Rise 8"),"Duplicate maneuver labels hid a distinct play");
+    $("brainChoices").children[0].click();
+    check(pressed()===0&&pixel(726,407)===gold&&pixel(726,314)!==gold&&$("brainPlayInputs").textContent.includes("Jump off")&&
+      controls===$("brainAxes").textContent+$("brainButtons").textContent,"Preview changed driver controls or kept the old path");
+    $("brainFollowPick").click();
+    $("brainConnections").click();
+    check(visible("brainLinked")&&visible("brainShadow")&&pressed()===1&&pixel(726,314)===gold&&
+      $("brainScrub").value==="0","Network view reset preview or playback");
+    $("brainPaths").click();
+    check(pixel(726,314)!==gold&&pixel(726,500)!==mint,"Path toggle ineffective");
+    $("brainPaths").click();
+    seek(1);
+    check(pressed()===0&&$("brainPick").textContent.includes("Driver"),"Agreement presented as a change");
+    seek(2);
+    check(!visible("brainShadow")&&visible("brainAudit")&&pixel(726,407)!==gold,"Frame inherited stale paths");
+    $("brainLan").click();
+    await until(()=>visible("brainShadow")&&$("brainRival").textContent.includes("Orange"),"Missing Orange LAN trace");
+    check(!visible("brainAudit")&&!visible("brainRewardBox")&&pixel(726,314)===gold&&pixel(726,500)===mint,
+      "LAN inherited training metrics or inverted the paths");
+    layout();
+    window.traces.lan=trace("lan",121);
+    await until(()=>visible("brainField")&&!visible("brainShadow"),"Legacy driver retained forecast");
+    document.body.dataset.result="pass";
+  } catch (error) {
+    document.body.dataset.result=error.message;
+  }
+  if(parent!==window)parent.postMessage(document.body.dataset.result,"*");
+}
+
+async function checkDashboard(t, verify) {
   const dir = await mkdtemp(path.join(tmpdir(), "norm-study-brain-"));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 }));
   const source = await readFile(new URL("../../scripts/study-report.html", import.meta.url), "utf8");
@@ -280,12 +372,20 @@ test("Brain follows sampled training and LAN decisions and lets a viewer inspect
   await writeFile(path.join(dir, "practice-data.js"),
     "window.PRACTICE = {practice: window.STUDY.practice, updated: new Date().toISOString()};");
   await writeFile(path.join(dir, "training-controls.js"), "window.endpointReads++;window.NORM_TRAINING=window.endpoint;");
-  for (const page of ["Study.html", "Mobile.html"]) {
+  const screens=[["Study.html","1240,900"], ["Mobile.html","1240,900"]];
+  if(verify===verifyPlans)screens.push(["Study.html","2560,1440"]);
+  for (const [page,size] of screens) {
     const { stdout } = await promisify(execFile)(browser, [
       "--headless", "--disable-gpu", "--disable-extensions", "--disable-background-networking", "--no-first-run",
-      "--hide-scrollbars", "--user-data-dir=" + path.join(dir, "profile"), "--window-size=1240,900",
+      "--hide-scrollbars", "--user-data-dir=" + path.join(dir, "profile"), "--window-size="+size,
       "--virtual-time-budget=40000", "--dump-dom", pathToFileURL(path.join(dir, page)).href + "#practice",
     ], { windowsHide: true, timeout: 30000, maxBuffer: 2 << 20 });
     assert.equal(stdout.match(/<body[^>]*data-result="([^"]*)"/)?.[1], "pass", page);
   }
-});
+}
+
+const browserOptions = { skip: browser ? false : "Set CHROME_BIN to Chromium or Chrome" };
+test("Brain follows sampled training and LAN decisions and lets a viewer inspect a paused frame",
+  browserOptions, t => checkDashboard(t,verify));
+test("Shadow previews track each decision in either layout and rotate with Blue and Orange",
+  browserOptions, t => checkDashboard(t,verifyPlans));

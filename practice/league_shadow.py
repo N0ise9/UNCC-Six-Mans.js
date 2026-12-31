@@ -1,0 +1,135 @@
+"""Read-only, short-horizon play comparison shared by the GPU and LAN viewers.
+
+Only the current observation, pre-action representation and first command
+are available. No future frames or realized rewards enter the ranking.
+"""
+import numpy as np
+
+
+PLAYS = 8
+SLOTS = 6  # 200 ms at 30 Hz
+
+
+def proposals(x, actions):
+    """Keep the issued command as a reference and propose seven alternatives."""
+    n = len(x)
+    if (x.ndim != 2 or x.shape[1] < 97 or actions.shape != (n, 8) or not n or
+            not np.isfinite(x).all() or not np.isfinite(actions).all() or
+            (np.abs(actions) > 1).any() or (actions[:, 5:] < 0).any()):
+        raise ValueError("Invalid shadow planning inputs")
+    ground = x[:, 11] > .5
+    air = ~ground
+    fuel = x[:, 10] > .005
+    released = x[:, -12] <= .5
+    flip = (x[:, 12] > .5) & released
+    # Aim the attacking option at a short lead on the ball in team coordinates.
+    dx, dy = (x[:, 15:17]*(8200., 10400.)).T
+    lead = np.clip(np.hypot(dx, dy)/2000., .05, .35)
+    dx += x[:, 18]*6000.*lead
+    dy += x[:, 19]*6000.*lead
+    fx, fy = x[:, 6:8].T
+    aim = np.clip(3.*np.arctan2(fx*dy-fy*dx, fx*dx+fy*dy), -1., 1.)
+    turn = np.where(aim >= 0, 1., -1.)
+    names = np.empty((n, PLAYS), dtype="<U10")
+    seq = np.zeros((n, PLAYS, SLOTS, 8), dtype=np.float32)
+    names[:, 0] = "driver"
+    seq[:, 0] = actions[:, None]
+
+    def put(index, kind, throttle=0., steer=0., pitch=0., yaw=0., roll=0.,
+            jump=0., boost=0., slide=0.):
+        names[:, index] = kind
+        controls = (throttle, steer, pitch, yaw, roll, jump, boost, slide)
+        seq[:, index] = np.stack(np.broadcast_arrays(x[:, 0], *controls)[1:], 1)[:, None]
+
+    put(1, np.where(ground, "left", "turnLeft"), 1., -1.*ground, yaw=-1.*air)
+    put(2, np.where(ground, "right", "turnRight"), 1., ground, yaw=air)
+    put(3, np.where(ground, "press", "rise"), 1., ground*aim, pitch=air, boost=fuel)
+    put(4, np.where(ground, "slow", "dive"), -1.*ground, ground*aim, pitch=-1.*air)
+    put(5, np.where(ground, np.where(released, "jump", "coast"), "rollLeft"),
+        ground & released, ground*aim*released, roll=-1.*air, jump=ground & released)
+    put(6, np.where(ground, "slide", "rollRight"), ground, ground*turn, roll=air, slide=ground)
+    put(7, np.where(ground, "straight", np.where(flip, "dodge", np.where(fuel, "boost", "coast"))),
+        ground | flip | fuel, pitch=-1.*(air & flip), jump=air & flip, boost=air & ~flip & fuel)
+    # Release the jump button during the prefix. A dodge is a short impulse.
+    seq[:, 5, 4:, 5] = 0.
+    seq[:, 7, 2:, (2, 5)] = 0.
+    # Avoid duplicate plans at full lock, with an empty tank, or when the
+    # driver is already executing one of these maneuvers.
+    for i in range(1, PLAYS):
+        same = (np.abs(seq[:, :i]-seq[:, i:i+1]) < 1e-5).all(axis=(-1, -2)).any(1)
+        if same.any():
+            names[same, i] = np.where(ground[same], "reverse", "rise")
+            seq[same, i] = 0.
+            seq[same, i, :, 0] = (-.65*ground[same])[:, None]
+            seq[same, i, :, 1] = (turn[same]*(.3+.08*i)*ground[same])[:, None]
+            seq[same, i, :, 2] = ((.3+.08*i)*air[same])[:, None]
+    return names, seq
+
+
+def compare(x, actions, predict):
+    names, seq = proposals(x, actions)
+    motion, logits = predict(seq)
+    if (motion.shape != (len(x), PLAYS, 3, 13) or logits.shape != (len(x), PLAYS, 3, 4)
+            or not np.isfinite(motion).all() or not np.isfinite(logits).all()):
+        raise ValueError("Invalid shadow forecasts")
+    start = x[:, None, None, :3]*(4100., 5200., 2050.)
+    car = start+2300.*motion[..., :3]
+    ball = start+x[:, None, None, 15:18]*(8200., 10400., 2050.)+6000.*motion[..., 7:10]
+    prob = np.exp(logits-logits.max(-1, keepdims=True))
+    prob /= prob.sum(-1, keepdims=True)
+
+    # Both teams attack +Y in observation space. Value near-term goal danger
+    # most, then field progress, likely possession and the ability to follow
+    # the play. This is a ranking heuristic, never a training reward.
+    def near_net(y):
+        distance = np.linalg.norm(ball-(0., y, 300.), axis=-1)
+        return np.exp(-distance/1400.)
+
+    progress = np.clip(ball[..., 1]/5200., -1., 1.)
+    possession = prob[..., 1]+prob[..., 2]-prob[..., 3]
+    support = np.exp(-np.linalg.norm(car-ball, axis=-1)/1600.)
+    utility = (2.*near_net(5120.)-3.*near_net(-5120.)+.6*progress+
+               .45*possession+.15*support)
+    total = utility @ np.array([.45, .35, .20])
+    scores = ((total-total[:, :1])*10.).round(4)
+    if (not np.isfinite(scores).all() or (np.abs(car) > 50000).any()
+            or (np.abs(ball) > 50000).any()):
+        raise ValueError("Unusable shadow trajectory")
+    return scores.argmax(1), seq, names, scores, ball, car, prob
+
+
+def frames(x, actions, side, updates, predict):
+    """Serialize team-relative predictions in the same world frame as the pitch."""
+    if side not in (0, 1) or updates < 1:
+        raise ValueError("Expected a team and a trained world model")
+    choice, seq, names, scores, ball, car, prob = compare(x, actions, predict)
+    sign = (1-2*side, 1-2*side, 1)
+    paths = [np.rint(v*sign).astype(int).tolist() for v in (ball, car)]
+    touch = prob[:, :, 1].astype(float).round(5).tolist()
+    controls = seq[:, :, 0].astype(float).round(5).tolist()
+    return [dict(version=1, updates=int(updates), choice=int(best), options=[
+        dict(kind=str(names[i, j]), score=float(scores[i, j]), action=controls[i][j],
+             ball=paths[0][i][j], car=paths[1][i][j], touch=touch[i][j])
+        for j in range(PLAYS)]) for i, best in enumerate(choice)]
+
+
+def predictor(world, x, hidden):
+    """Batch all eight choices on the trainer device. LAN uses its NumPy mirror."""
+    import torch
+
+    @torch.no_grad()
+    def predict(seq):
+        commands = torch.as_tensor(seq, device=x.device).flatten(0, 1)
+        outputs = world.models[0](x.repeat_interleave(PLAYS, 0),
+                                  hidden.repeat_interleave(PLAYS, 0), commands)
+        return tuple(y.view(len(x), PLAYS, 3, -1).cpu().numpy() for y in outputs)
+    return predict
+
+
+def select(world, x, hidden, actions):
+    """Return a proposal only to the independent physics comparison."""
+    import torch
+    choice, seq, *_ = compare(x.detach().cpu().numpy(), actions.detach().cpu().numpy(),
+                              predictor(world, x, hidden))
+    return (torch.as_tensor(choice, dtype=torch.long, device=x.device),
+            torch.as_tensor(seq[np.arange(len(x)), choice], device=x.device))

@@ -39,6 +39,7 @@ class LanBrain:
         self.seat = self.pending = self.play = None
         self.tick = self.previous = -1
         self.history = deque(maxlen=6)
+        self.observer = None
 
     def refresh(self):
         # Called by the existing background heartbeat, never by the driver.
@@ -52,6 +53,7 @@ class LanBrain:
             self.until = 0.
         if not self.until:
             self.history.clear()
+            self.observer = None
 
     def wants(self, frame):
         now = monotonic()
@@ -85,6 +87,21 @@ class LanBrain:
             if self.play is not play or not 0 < tick-self.previous <= 15:
                 self.history.clear()
             row = decision(weights, observation, frame, command, tick, move=move)
+            # Only the autonomous large policy emits a full network trace.
+            # This optional second inference never runs on the control path.
+            if "network" in row and not frame.me.demolished:
+                try:
+                    if self.observer is None:
+                        from league_shadow_lan import Observer
+                        self.observer = Observer(self.folder)
+                    shadow = self.observer.frame(observation, weights.motion_history, command, frame.me.team)
+                    if isinstance(shadow, dict):
+                        dumps(shadow, allow_nan=False)
+                        row["shadow"] = shadow
+                except Exception:
+                    pass  # Retain the regular Brain stream even if the observer failed.
+                if monotonic() >= min(self.until, at+1.):
+                    return
             self.play, self.previous = play, tick
             self.history.append(row)
             payload = snapshot("lan", weights, generation, "LAN", frame.me.team,

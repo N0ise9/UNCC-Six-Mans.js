@@ -58,6 +58,19 @@ test("Brain traces expose only known network names and the actual hidden width",
   }
 });
 
+function shadow(action) {
+  const kinds = ["driver", "press", "slow", "slide", "rollLeft", "turnRight", "jump", "reverse"];
+  return { version:1, updates:3109, choice:3, options:kinds.map((kind, i) => ({
+    kind, score:i===3 ? .0032 : i ? -.0164 : 0,
+    action:i ? [-.4567, .8912, -.6789, -.5559, -.1168, 0, 0, 1] : action,
+    ball:[[-4000, -5000, 1000], [-1000, -6000, 2000], [50000, -50000, 10]],
+    car:[[-2000, -4500, 1250], [-2000, -2200, 1350], [2000, -4000, 1400]],
+    touch:[.14025, .10983, .10678, .64313],
+  })) };
+}
+
+const audit = { version:1, origins:100, changed:15, won:5, lost:7, tied:3 };
+
 test("all 96 decisions and six LAN frames can carry bounded large-network activity", t => {
   const { save, read } = home(t);
   const bytes = Buffer.alloc(18262);
@@ -81,6 +94,12 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
     row.frames.forEach(v => { v.memory=memory.toString("base64"); });
     save(row);
     assert.deepEqual(read(source).sample, row);
+    row.frames.forEach(v => { v.shadow=shadow(v.action); });
+    if (source === "training") row.shadowAudit=audit;
+    save(row);
+    const expanded=read(source).sample;
+    assert.ok(expanded, source+" exceeded its file budget at "+JSON.stringify(row).length+" bytes");
+    assert.deepEqual(expanded,row);
     for (const broken of [undefined, Buffer.alloc(1295).toString("base64"),
       Buffer.alloc(1296, 128).toString("base64"), Buffer.alloc(1296, 1).toString("base64")]) {
       row.frames[1].memory=broken;
@@ -108,6 +127,52 @@ test("all 96 decisions and six LAN frames can carry bounded large-network activi
       assert.equal(read(source).sample, null);
     }
   }
+});
+
+test("only complete world forecasts and reconciled held-out totals survive, independently of the driver", t => {
+  const { save, read } = home(t);
+  const bytes = Buffer.alloc(18262);
+  for (const offset of [0, 24, 160]) bytes.fill(255, offset, offset+4);
+  const row = { ...trace(), architecture:"large", hiddenWidth:512, precision:true, leagueUpdate:28, rival:"self" };
+  const frame = row.frames[0], plan = shadow(frame.action);
+  frame.network=bytes.toString("base64");
+  const project = (candidate, totals=audit) => {
+    save({...row, frames:[{...frame, shadow:candidate}], shadowAudit:totals});
+    const data=read("training").sample;
+    assert.ok(data?.frames[0].network, "invalid forecast must not hide its driver");
+    return data;
+  };
+  const extra=structuredClone(plan);
+  extra.name=extra.options[0].identity="private";
+  assert.deepEqual(project(extra,{...audit, path:"private"}),{
+    ...row, shadowAudit:audit, frames:[{...frame,shadow:plan}],
+  });
+  for (const change of [
+    p=>p.version=2, p=>p.updates=0, p=>p.choice=-1, p=>p.choice=8, p=>p.choice=.5,
+    p=>p.options.pop(), p=>p.options[1]=null, p=>p.options[0].kind="press", p=>p.options[1].kind="driver",
+    p=>p.options[2].kind="private", p=>p.options[2].score=-101, p=>p.options[0].action[2]=0,
+    p=>p.options[1].action[6]=.2, p=>p.options[4].car[1].pop(), p=>p.options[5].ball[0][1]=50001,
+    p=>p.options[1].ball[0][2]=3.5, p=>p.options[2].touch.pop(), p=>p.options[7].touch=[.1,.3,.8,-.2],
+    p=>p.options[5].touch=[0,0,.9,0],
+  ]) {
+    const invalid=structuredClone(plan);
+    change(invalid);
+    assert.deepEqual(project(invalid),{...row, shadowAudit:audit},String(change));
+  }
+  for (const totals of [{version:2},{origins:14},{lost:8},{tied:-1,won:9},{won:5.5,lost:6.5}])
+    assert.equal(project(plan,{...audit,...totals}).shadowAudit,undefined);
+  const agreed={version:1,origins:25,changed:0,won:0,lost:0,tied:0};
+  assert.deepEqual(project({...plan,choice:0},agreed).shadowAudit,agreed);
+  const pending={...agreed,origins:0};
+  assert.deepEqual(project(plan,pending).shadowAudit,pending);
+  const lan={...trace("lan"), driver:"autonomous", architecture:"large",hiddenWidth:512,shadowAudit:audit};
+  Object.assign(lan.frames[0], {network:frame.network,shadow:plan});
+  save(lan);
+  assert.equal(read("lan").sample.shadowAudit,undefined);
+  assert.deepEqual(read("lan").sample.frames[0].shadow,plan);
+  delete frame.network;
+  save({...row, frames:[{...frame,shadow:plan}], shadowAudit:audit});
+  assert.deepEqual(read("training").sample,row);
 });
 
 test("network practice accepts verified self-play with optional credits and keeps older self clips separate", t => {

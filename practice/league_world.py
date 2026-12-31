@@ -1,4 +1,4 @@
-"""Learn short action-conditioned trajectories. Never run this model in a match."""
+"""Learn short action-conditioned trajectories for training and observation."""
 from collections import deque
 from copy import deepcopy
 import math
@@ -151,15 +151,28 @@ class World:
             self.counts.update(saved["counts"])
         self.replay = Validation(saved["replay"] if saved else ())
         self.alternatives = Validation(saved["alternatives"] if saved else ())
+        self.shadow = dict(version=1, origins=0, changed=0, won=0, lost=0, tied=0)
+        if saved and "shadow" in saved:
+            self.record_shadow(saved["shadow"])
+
+    def record_shadow(self, result):
+        keys = ("origins", "changed", "won", "lost", "tied")
+        if (result.get("version", 1) != 1 or
+                any(type(result.get(k)) is not int or result[k] < 0 for k in keys) or
+                result["changed"] > result["origins"] or
+                result["changed"] != result["won"]+result["lost"]+result["tied"]):
+            raise ValueError("Invalid shadow comparison counts")
+        for key in keys:
+            self.shadow[key] += result[key]
 
     def state(self):
         return dict(version=1, counts=dict(self.counts), models=self.models.state_dict(),
                     optimizer=self.optimizer.state_dict(), replay=list(self.replay.rows),
-                    alternatives=list(self.alternatives.rows))
+                    alternatives=list(self.alternatives.rows), shadow=dict(self.shadow))
 
     def report(self):
         return dict(version=1, **self.counts, replay=self.replay.result(),
-                    alternatives=self.alternatives.result())
+                    alternatives=self.alternatives.result(), shadow=dict(self.shadow))
 
     @staticmethod
     def embedding(student, batch):
