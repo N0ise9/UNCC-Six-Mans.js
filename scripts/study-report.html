@@ -1298,6 +1298,42 @@ footer{margin:20px 3px;max-width:1030px}
 #brainScene.networkFirst{display:flex;flex-direction:column}
 #brainScene.networkFirst #brainNetwork{order:-1}
 #brainScene.networkFirst #brainLinked{order:-1}
+#brainScene.networkFirst #brainWhole{order:-1}
+#brainWhole{margin-top:14px;min-width:0}
+#brainWhole h2{margin:0}
+#brainWhole .brainScale{flex-wrap:wrap;gap:3px 7px}
+#brainWhole .brainScale i{width:60px}
+#brainWhole .brainScale .probKey{color:#89d1ff;margin-left:8px}
+#brainBlockCount{font-size:13px;color:var(--muted)}
+#brainBlockRead{position:sticky;top:0;z-index:2;margin:9px 0 5px;padding:6px 0;background:var(--panel,#101e2c);
+  font-size:13px;line-height:19px;min-height:31px;color:var(--mint)}
+.brainSheet{display:grid;grid-template-columns:clamp(128px,10vw,168px) minmax(0,1fr);gap:0 10px;align-items:start}
+#brainBlockStages button{border:0;border-radius:0;border-top:1px solid #2b4052;display:flex;align-items:center;
+  gap:8px;width:100%;padding:0 5px;font-size:13px;text-align:left;background:none;color:#c8dbee;min-height:0}
+#brainBlockStages button:first-child{border-top:none}
+#brainBlockStages button span{font-size:11px;color:#8098af;font-weight:500}
+#brainBlockStages button[aria-current=true],#brainBlockStages button:hover{background:#1a3743;color:var(--mint)}
+#brainBlockStages button[data-branch=forecast]{color:#ffda90}
+#brainBlockStages button[data-branch=output]{color:var(--mint)}
+#brainBlockArea{position:relative;min-width:0}
+#brainBlock{display:block;width:100%;image-rendering:pixelated;cursor:crosshair}
+#brainBlock:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+#brainBlockMark{position:absolute;pointer-events:none;border:1px solid white;box-shadow:0 0 0 1px #04111d;scroll-margin-block:62px 8px}
+#brainBlockMark.fixed{border-color:#ffda71;box-shadow:0 0 0 1px #091621,0 0 0 2px #ffda71}
+#brainBlockAxis{display:grid;grid-column:2;grid-template-columns:repeat(8,1fr);font-size:12px;text-align:center;padding-top:4px;color:var(--muted)}
+#brainWhole .sub{font-size:13px;margin:8px 0 0}
+@media(max-width:900px){
+  .brainSheet{grid-template-columns:108px minmax(0,1fr);gap:0 6px}
+  #brainBlockStages button{font-size:12px;padding:0 2px}
+  #brainBlockStages button span,#brainBlockAxis{display:none}
+}
+@media(max-width:600px){
+  .brainSheet{grid-template-columns:75px minmax(0,1fr);gap:0 4px}
+  #brainBlockStages button{font-size:11px;line-height:12px;font-weight:500}
+  #brainBlockRead{min-height:50px}
+  #brainMode{max-width:100%;flex-wrap:wrap}
+  #brainMode button{font-size:12px;padding-inline:5px}
+}
 #brainLinked{margin-top:14px;min-width:0}
 #brainScene.linked .brainSignal>:not(.brainEstimates){display:none}
 #brainScene.linked .brainEstimates{margin:0;padding:0;border:0}
@@ -2063,6 +2099,7 @@ header>.right{max-width:490px}
             <button id="brainLan" type="button" aria-pressed="false">LAN</button>
             <div id="brainMode" role="group" aria-label="Network display">
               <button id="brainMaps" type="button" aria-pressed="true">Activation maps</button>
+              <button id="brainOrdered" type="button" aria-pressed="false" aria-controls="brainWhole">Full map</button>
               <button id="brainConnections" type="button" aria-pressed="false">Connections</button>
             </div>
             <button id="brainFirst" type="button" aria-pressed="false" hidden>Network first</button>
@@ -2191,6 +2228,26 @@ header>.right{max-width:490px}
             </section>
           </div>
         </div>
+        <section id="brainWhole" hidden aria-label="Full activation map">
+          <div class="row">
+            <div class="inline"><h2>Full activation map</h2><span id="brainBlockCount"></span></div>
+            <div class="inline">
+              <div class="brainScale"><span>Negative</span><i></i><span>Positive</span><span class="probKey">● Attention &amp; likelihood</span></div>
+              <span class="tag mint" id="brainBlockTime"></span>
+            </div>
+          </div>
+          <p id="brainBlockRead"></p>
+          <div class="brainSheet">
+            <div id="brainBlockStages" role="group" aria-label="Inspect a stage"></div>
+            <div id="brainBlockArea">
+              <canvas id="brainBlock" tabindex="0" role="group" aria-label="Activations in order from inputs to controls"
+                aria-describedby="brainBlockRead brainBlockHelp"></canvas>
+              <span id="brainBlockMark" hidden></span>
+            </div>
+            <div id="brainBlockAxis" aria-hidden="true"></div>
+          </div>
+          <p id="brainBlockHelp" class="sub"></p>
+        </section>
         <section id="brainLinked" hidden aria-label="Connected neural network">
           <div class="row">
             <h2>From field to controls</h2>
@@ -6315,7 +6372,7 @@ header>.right{max-width:490px}
         const pixels=new Uint32Array(image.data.buffer),ctx=canvas.getContext('2d');
         ctx.imageSmoothingEnabled=false;
         const indices=Uint16Array.from({length:total},(_,i)=>start+(order?order(i):i));
-        const layer={canvas,cols,name:scope?scope+' · '+name:name,label,indices,attention,
+        const layer={canvas,cols,start,name:scope?scope+' · '+name:name,label,indices,attention,
           draw(){
             const colors=attention?probabilityRamp:signedRamp;
             for(let i=0;i<total;i++)pixels[i]=colors[bytes[indices[i]]];
@@ -6513,13 +6570,243 @@ header>.right{max-width:490px}
         addInteractions=null;
       };
     }
+    // Reuse the per-layer permutations and labels. Packet order preserves
+    // compatibility with older drivers, not the order of the forward pass.
+    const whole=(()=>{
+      const canvas=$('brainBlock'),area=$('brainBlockArea'),stages=$('brainBlockStages');
+      const mark=$('brainBlockMark'),ctx=canvas.getContext('2d',{alpha:false});
+      const names=[...controls,'Jump','Boost','Powerslide'];
+      for(const name of names)$('brainBlockAxis').append(el('span',name));
+      const signedColor=n=>signedRamp[Math.round(n/(1+Math.abs(n))*127)&255];
+      let shape='',bands=[],parts=[],rows=[],total=0,shadesByCell,image,pixels;
+      let frame=null,width=0,viewport=0,hover=-1,pinned=-1,active=null;
+      function build(r){
+        const full=!!r.network,world=!!r.shadow?.network,aux=r.planning?.length===1008;
+        const memory=!!r.memory,interactions=!!r.shadow?.interactions;
+        const byStart=new Map(neuralMaps.map(layer=>[layer.start,layer]));
+        // Skip optional ranges altogether. A short LAN packet has no
+        // training-only heads even when later sections occupy fixed offsets.
+        const oldPin=parts.find(v=>pinned>=v.start&&pinned<v.start+v.length);
+        const keepPin=oldPin&&shape.split('/')[0]===source;
+        const previousIndex=pinned;
+        bands=[];parts=[];total=0;stages.replaceChildren();
+        hover=pinned=-1;active=null;
+        function stage(name,branch='driver'){
+          const button=el('button');
+          const start=total;
+          button.type='button';button.dataset.branch=branch;
+          button.append(el('span',String(bands.length+1).padStart(2,'0')),name);
+          button.onclick=()=>{canvas.focus({preventScroll:true});select(start);};
+          stages.append(button);
+          bands.push({name,button,start});
+        }
+        function add(key,name,length,layer){
+          if(keepPin&&oldPin.key===key&&oldPin.layer===layer)pinned=total+previousIndex-oldPin.start;
+          parts.push({key,name,start:total,length,layer});
+          total+=length;
+        }
+        function take(from,end){
+          while(from<end){
+            const layer=byStart.get(from);
+            if(!layer||from+layer.indices.length>end)throw Error('Unknown activation range at '+from);
+            add(null,layer.name,layer.indices.length,layer);
+            from+=layer.indices.length;
+          }
+        }
+        stage('Inputs');add('inputs','Input',r.inputs.length);
+        if(!full){
+          stage('Hidden 1');add('h1','Hidden 1',r.h1.length);
+          stage('Hidden 2');add('h2','Hidden 2',r.h2.length);
+          stage('Value');add('value','Expected return',1);
+        }else{
+          const m=memoryStart,w=worldStart,a=interactionStart;
+          stage('History');take(288,1312);
+          if(memory)take(m+16,m+144);
+          stage('Projection');take(1312,2016);
+          if(memory)take(m+144,m+208);
+          stage('Ball & cars');take(2016,2784);
+          stage('Boost pads');take(2784,7136);
+          stage('Time & memory');take(7136,11232);
+          if(memory)take(m+208,m+720);
+          stage('Attention');take(0,288);
+          if(memory)take(m,m+16);
+          take(11232,11424);
+          if(memory)take(m+720,m+1296);
+          take(11424,11936);
+          for(let i=0;i<4;i++){
+            stage('Block '+(i+1));
+            take(11936+i*1536,11936+(i+1)*1536);
+          }
+          if(r.planning){stage('Planning');take(18262,18822);}
+          if(aux){stage('Training only');take(18822,19018);}
+          stage('Policy & value');take(18080,18262);
+          if(world){
+            // This parallel advisory branch receives the driver decision.
+            // Its forecast is shown before the final control readouts.
+            stage('Proposals','forecast');take(w+1981,w+2109);take(w,w+448);
+            stage('Other cars','forecast');take(w+2109,w+3261);
+            stage('Ball & motion','forecast');take(w+448,w+1981);
+            if(interactions){
+              stage('Team context','forecast');take(a,a+832);
+              stage('Contact','forecast');take(a+832,a+1786);
+              stage('Futures','forecast');take(a+2297,a+2304);take(a+1786,a+2297);
+            }
+            stage('Ranking','forecast');take(w+3261,w+3453);
+          }
+        }
+        stage('Model output','output');add('policy','Model output',8);
+        stage('Controls','output');add('action','Issued control',8);
+        shadesByCell=new Uint32Array(total);
+        show('brainBlockCount',(full?'':'Sampled · ')+fmt(total)+' signals');
+        show('brainBlockHelp',(world?'Gold rows show the advisory model’s pick. The driver sends the controls independently. ':
+          full?'':'This recording includes a sample of each hidden layer. ')+
+          'Read left to right, then down. Select a stage or use the arrow keys. Enter pins a cell and Escape clears it.');
+        width=0;
+      }
+      function layout(w){
+        width=w;viewport=innerHeight;
+        // Pack each band edge to edge. Row lengths differ by at most one
+        // within a band. Keep the two output rows aligned by control.
+        const pitch=Math.max(3,Math.min(13,Math.sqrt(width*Math.min(850,viewport*.46)/total)));
+        const cols=Math.max(8,Math.floor(width/pitch));
+        let top=0;
+        rows=[];
+        bands.forEach((band,i)=>{
+          const size=(bands[i+1]?.start??total)-band.start;
+          const n=Math.ceil(size/cols);
+          const h=Math.max(width<460?28:22,Math.round(n*pitch));
+          band.button.style.height=h+'px';
+          band.button.title=band.name+' · '+fmt(size)+' signals';
+          for(let j=0;j<n;j++){
+            const start=band.start+Math.floor(j*size/n),end=band.start+Math.floor((j+1)*size/n);
+            const y=top+Math.floor(j*h/n),bottom=top+Math.floor((j+1)*h/n);
+            rows.push({band,start,end,y,bottom});
+          }
+          top+=h;
+        });
+        canvas.width=width;canvas.height=top;
+        image=ctx.createImageData(width,top);
+        pixels=new Uint32Array(image.data.buffer);
+        pixels.fill(0xff211609);
+      }
+      function inspectCell(){
+        const cell=pinned>=0?pinned:hover;
+        const row=rows.find(r=>r.start<=cell&&cell<r.end);
+        mark.hidden=!row;
+        if(active!==row?.band){
+          active?.button.removeAttribute('aria-current');
+          active=row?.band;
+          active?.button.setAttribute('aria-current','true');
+        }
+        if(!row){
+          show('brainBlockRead','Point to any signal to inspect it. Click to pin its live value.');
+          return;
+        }
+        const unit=width/(row.end-row.start),x=cell-row.start;
+        mark.style.left=Math.floor(x*unit)+'px';mark.style.top=row.y+'px';
+        mark.style.width=Math.max(2,Math.floor((x+1)*unit)-Math.floor(x*unit)-1)+'px';
+        mark.style.height=(row.bottom-row.y-1)+'px';
+        mark.classList.toggle('fixed',pinned>=0);
+        const {start,key,name,layer}=parts.find(v=>cell>=v.start&&cell<v.start+v.length);
+        const j=cell-start;
+        let detail=name,value;
+        if(layer){
+          const code=bytes[layer.indices[j]];
+          detail+=' · '+(layer.label?.(j)??'Unit '+(j+1));
+          value=layer.attention?pc(code/255,1):'≈ '+signed(shades[code],3);
+        }else if(key==='inputs'){
+          detail+=' '+(j+1)+' · '+inputLabel(j);value=signed(frame.inputs[j]/100);
+        }else if(key==='policy'||key==='action'){
+          detail+=' · '+names[j];
+          value=j<5?signed(frame[key][j],3):key==='policy'?pc(frame.policy[j],1):frame.action[j]?'On':'Off';
+        }else if(key==='value')value=signed(frame.value,3);
+        else {detail+=' · Unit '+(j+1);value=signed(frame[key][j]/100);}
+        show('brainBlockRead',(pinned>=0?'Pinned · ':'')+detail+' · '+value+'  ·  '+fmt(cell+1)+' / '+fmt(total));
+      }
+      function draw(r){
+        frame=r;
+        const next=[source,!!r.network,r.planning?.length,!!r.memory,!!r.shadow?.network,!!r.shadow?.interactions].join('/');
+        if(shape!==next){build(r);shape=next;}
+        const w=area.clientWidth;
+        if(!w)return;
+        if(width!==w||viewport!==innerHeight)layout(w);
+        for(const {start,length,key,layer} of parts){
+          if(layer){
+            const ramp=layer.attention?probabilityRamp:signedRamp;
+            for(let j=0;j<length;j++)shadesByCell[start+j]=ramp[bytes[layer.indices[j]]];
+          }else if(key==='value')shadesByCell[start]=signedColor(r.value);
+          else{
+            const controls=key==='action'||key==='policy';
+            for(let j=0;j<length;j++){
+              const value=r[key][j];
+              shadesByCell[start+j]=key==='policy'&&j>=5?probabilityRamp[Math.round(value*255)]:
+                signedColor(controls?value:value/100);
+            }
+          }
+        }
+        // One bitmap upload per decision. Reuse the row plan, pixel buffer
+        // and label strip until the available width or the trace changes.
+        for(const {start,end,y,bottom} of rows){
+          const step=width/(end-start),offset=y*width;
+          for(let j=0;j<end-start;j++){
+            const left=Math.floor(j*step),right=Math.floor((j+1)*step);
+            pixels.fill(shadesByCell[start+j],offset+left,offset+Math.max(left+1,right-1));
+          }
+          for(let k=y+1;k<bottom-1;k++)pixels.copyWithin(k*width,offset,offset+width);
+        }
+        ctx.putImageData(image,0,0);
+        show('brainBlockTime','Decision '+fmt(decision(r))+' · '+(sample.leagueUpdate!==undefined?'Update ':'Generation ')+
+          fmt(sample.leagueUpdate??sample.generation));
+        inspectCell();
+      }
+      function select(i){
+        pinned=-1;hover=i;inspectCell();
+        mark.scrollIntoView({block:'nearest',inline:'nearest'});
+      }
+      function at(e){
+        const b=canvas.getBoundingClientRect();
+        const row=rows.find(r=>e.clientY-b.top<r.bottom);
+        if(!row)return -1;
+        return row.start+Math.max(0,Math.min(row.end-row.start-1,
+          Math.ceil((Math.floor(e.clientX-b.left)+1)*(row.end-row.start)/b.width)-1));
+      }
+      canvas.onpointermove=e=>{hover=at(e);inspectCell();};
+      canvas.onpointerleave=canvas.onblur=()=>{hover=-1;inspectCell();};
+      canvas.onclick=e=>{
+        hover=at(e);pinned=pinned===hover?-1:hover;inspectCell();
+      };
+      canvas.onkeydown=e=>{
+        if(!frame||!rows.length)return;
+        const i=Math.max(0,pinned>=0?pinned:hover);
+        const ri=rows.findIndex(r=>i>=r.start&&i<r.end),row=rows[ri];
+        if(e.key==='Escape'){pinned=hover=-1;inspectCell();return;}
+        if(e.key==='Enter'||e.key===' '){
+          e.preventDefault();hover=i;pinned=pinned===i?-1:i;inspectCell();return;
+        }
+        if(!['Home','End','ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.key))return;
+        e.preventDefault();
+        if(e.key==='Home'||e.key==='End')select(e.key==='Home'?0:total-1);
+        else if(e.key==='ArrowLeft'||e.key==='ArrowRight')select(Math.max(0,Math.min(total-1,i+(e.key==='ArrowRight'?1:-1))));
+        else{
+          const dest=rows[ri+(e.key==='ArrowDown'?1:-1)];
+          if(dest)select(dest.start+Math.floor((i-row.start+.5)*(dest.end-dest.start)/(row.end-row.start)));
+        }
+      };
+      function resize(){
+        if(frame&&frame===current()&&!$('brainWhole').hidden&&area.clientWidth&&
+           (area.clientWidth!==width||innerHeight!==viewport))draw(frame);
+      }
+      if(typeof ResizeObserver==='function')new ResizeObserver(resize).observe(area);
+      window.addEventListener('resize',resize);
+      return {draw};
+    })();
     // A grouped topology diagram. Edges encode data flow, never estimates
     // of individual learned weights. Only node readings change with time.
     const links=(()=>{
       const svg=$('brainGraph'),pref='norm.brain.connections';
       const palette=['#ff8c8c','#87baff','#d4a4ff','#74efb4'];
-      let enabled=false,shape='',nodes=[],edges=[],selected=null,hover=null;
-      try{enabled=localStorage.getItem(pref)==='1';}catch{}
+      let mode='0',shape='',nodes=[],edges=[],selected=null,hover=null;
+      try{const saved=localStorage.getItem(pref);if(saved==='1'||saved==='full')mode=saved;}catch{}
       function add(parent,tag,attrs,label){
         const tagNode=document.createElementNS('http://www.w3.org/2000/svg',tag);
         for(const [k,v] of Object.entries(attrs))tagNode.setAttribute(k,v);
@@ -6765,27 +7052,30 @@ header>.right{max-width:490px}
         describe();
       }
       function display(){
-        $('brainConnections').setAttribute('aria-pressed',String(enabled));
-        $('brainMaps').setAttribute('aria-pressed',String(!enabled));
-        $('brainScene').classList.toggle('linked',enabled);
-        $('brainLinked').hidden=!enabled;
+        $('brainConnections').setAttribute('aria-pressed',String(mode==='1'));
+        $('brainMaps').setAttribute('aria-pressed',String(mode==='0'));
+        $('brainOrdered').setAttribute('aria-pressed',String(mode==='full'));
+        $('brainScene').classList.toggle('linked',mode!=='0');
+        $('brainLinked').hidden=mode!=='1';
+        $('brainWhole').hidden=mode!=='full';
       }
       function switchView(next){
-        if(next===enabled)return;
-        enabled=next;display();
-        try{localStorage.setItem(pref,enabled?'1':'0');}catch{}
-        if(enabled&&!$('brainScene').classList.contains('networkFirst'))$('brainFirst').click();
+        if(next===mode)return;
+        mode=next;display();
+        try{localStorage.setItem(pref,mode);}catch{}
+        if(mode!=='0'&&!$('brainScene').classList.contains('networkFirst'))$('brainFirst').click();
         render();
       }
       $('brainLinkReset').onclick=clear;
-      $('brainConnections').onclick=()=>switchView(true);
-      $('brainMaps').onclick=()=>switchView(false);
+      $('brainConnections').onclick=()=>switchView('1');
+      $('brainOrdered').onclick=()=>switchView('full');
+      $('brainMaps').onclick=()=>switchView('0');
       display();
-      if(enabled){
+      if(mode!=='0'){
         $('brainScene').classList.add('networkFirst');
         $('brainFirst').setAttribute('aria-pressed','true');
       }
-      return {draw,active:()=>enabled};
+      return {draw:r=>mode==='full'?whole.draw(r):draw(r),active:()=>mode!=='0'};
     })();
     function circuit(frame){
       const full=typeof frame.network==='string';
@@ -6856,6 +7146,11 @@ header>.right{max-width:490px}
         read((pin?'Pinned · ':'')+layer.name+' · '+name+' · ≈ '+value);
         return;
       }
+      const label=layer.key==='inputs'?' · '+inputLabel(i):'';
+      const value=current()[layer.key][i]/100;
+      read((pin?'Pinned · ':'')+layer.name+' '+(i+1)+label+'  ·  '+signed(value));
+    }
+    function inputLabel(i){
       const fields=['Car X','Car Y','Car height','Velocity X','Velocity Y','Vertical speed','Heading X','Heading Y',
         'Pitch','Roll','Boost','Grounded','Flip available','Kickoff','Touched','Ball offset X','Ball offset Y',
         'Ball offset Z','Ball velocity X','Ball velocity Y','Ball velocity Z','Time to ball','Intercept X',
@@ -6865,49 +7160,44 @@ header>.right{max-width:490px}
       const seats=['Teammate 1','Teammate 2','Rival 1','Rival 2','Rival 3'];
       const car=['Norm',...seats];
       const control=['Throttle','Steer','Pitch','Yaw','Roll','Jump','Boost','Powerslide'];
-      function inputLabel(){
-        if(i<32)return fields[i];
-        if(i<97)return group(32,13,seats)+' · '+['Present','Offset X','Offset Y','Height','Velocity X','Velocity Y','Vertical speed','Heading X','Heading Y','Boost','Grounded','Demolished','Time to ball'][(i-32)%13];
-        if(i<113)return 'Nearby boost pad '+(1+Math.floor((i-97)/4));
-        if(sample.precision&&i<197){
-          if(i<119)return (i<116?'Ball velocity change ':'Ball spin change ')+'XYZ'[(i-113)%3];
-          if(i<125)return (i<122?'Ball bearing':'Relative ball velocity')+' · '+['Forward','Right','Up'][(i-119)%3];
-          if(i<175)return group(125,10,seats)+' · '+['Ball bearing right','Ball bearing up','Turning toward ball',
-            'Time to closest ball approach','Projected ball miss right','Projected ball miss up','Closing speed toward Norm',
-            'Facing Norm','Time to nearest pass by Norm','Projected proximity to Norm'][(i-125)%10];
-          if(i<193)return group(175,9,['2s trend','30s trend'])+' · '+['Evidence weight','Ball upfield position',
-            'High ball','Fast ball','Norm near control','Team near control','Rivals near control','Team pressure','Rival pressure'][(i-175)%9];
-          return i===193?'Mid-step decision':'Car velocity change since main decision '+'XYZ'[i-194];
-        }
-        if(i<197)return 'Previous skill indicator';
-        if(i<206)return 'Match state';
-        if(i<216)return 'Ball · '+['Offset X','Offset Y','Offset Z','Velocity X','Velocity Y','Vertical speed','Spin X','Spin Y','Spin Z','Spin available'][i-206];
-        if(i<330)return group(216,19,car)+' · '+['X position','Y position','Height','Velocity X','Velocity Y','Vertical speed','Forward X','Forward Y','Forward Z','Up X','Up Y','Up Z','Rotation X','Rotation Y','Rotation Z','Boost','Grounded','Demolished','Present'][(i-216)%19];
-        if(i<338)return 'Nearest boost pads';
-        if(i<362)return 'Car mechanics';
-        if(i<394)return 'Field awareness';
-        if(i<421)return 'Recent movement';
-        if(i<493)return 'Play history · '+group(421,12,['10–15','6–10','3–6','1.5–3','0.5–1.5','0–0.5'])+'s ago';
-        if(i<533)return group(493,8,seats)+' tendencies';
-        if(i<565)return 'Positioning';
-        if(i===565)return 'Field observations present';
-        if(i<702)return 'Boost pad '+(1+Math.floor((i-566)/4))+' · '+['X','Y','Size','Cooldown'][(i-566)%4];
-        if(i<730)return 'Ball at '+group(702,7,[0.4,0.9,1.6,2.6])+'s · '+['Available','X','Y','Height','Velocity X','Velocity Y','Vertical speed'][(i-702)%7];
-        if(i<778)return group(730,8,car)+' · '+['Present','Time to ball','Reachable','Intercept X','Intercept Y','Height','Closing speed','Alignment'][(i-730)%8];
-        if(i<784)return 'Pressure and cover';
-        if(i<793)return 'Possible ball exit '+(1+Math.floor((i-784)/3));
-        if(i<805)return 'Alternative routes';
-        if(i<821)return 'Team rotation';
-        if(i<845)return group(821,6,['Shot','Carry','Clear','Pass'])+' · '+['Quality','Interception margin','Follow-up','Direction X','Direction Y','Travel time'][(i-821)%6];
-        if(i<853)return 'Play options';
-        if(i<865)return 'Boost route';
-        if(i<873)return 'Last control · '+control[i-865];
-        if(i===873)return 'Flip available';
-        return 'Assisted proposal · '+control[i-874];
+      if(i<32)return fields[i];
+      if(i<97)return group(32,13,seats)+' · '+['Present','Offset X','Offset Y','Height','Velocity X','Velocity Y','Vertical speed','Heading X','Heading Y','Boost','Grounded','Demolished','Time to ball'][(i-32)%13];
+      if(i<113)return 'Nearby boost pad '+(1+Math.floor((i-97)/4));
+      if(sample.precision&&i<197){
+        if(i<119)return (i<116?'Ball velocity change ':'Ball spin change ')+'XYZ'[(i-113)%3];
+        if(i<125)return (i<122?'Ball bearing':'Relative ball velocity')+' · '+['Forward','Right','Up'][(i-119)%3];
+        if(i<175)return group(125,10,seats)+' · '+['Ball bearing right','Ball bearing up','Turning toward ball',
+          'Time to closest ball approach','Projected ball miss right','Projected ball miss up','Closing speed toward Norm',
+          'Facing Norm','Time to nearest pass by Norm','Projected proximity to Norm'][(i-125)%10];
+        if(i<193)return group(175,9,['2s trend','30s trend'])+' · '+['Evidence weight','Ball upfield position',
+          'High ball','Fast ball','Norm near control','Team near control','Rivals near control','Team pressure','Rival pressure'][(i-175)%9];
+        return i===193?'Mid-step decision':'Car velocity change since main decision '+'XYZ'[i-194];
       }
-      const label=layer.key==='inputs'?' · '+inputLabel():'';
-      const value=current()[layer.key][i]/100;
-      read((pin?'Pinned · ':'')+layer.name+' '+(i+1)+label+'  ·  '+signed(value));
+      if(i<197)return 'Previous skill indicator';
+      if(i<206)return 'Match state';
+      if(i<216)return 'Ball · '+['Offset X','Offset Y','Offset Z','Velocity X','Velocity Y','Vertical speed','Spin X','Spin Y','Spin Z','Spin available'][i-206];
+      if(i<330)return group(216,19,car)+' · '+['X position','Y position','Height','Velocity X','Velocity Y','Vertical speed','Forward X','Forward Y','Forward Z','Up X','Up Y','Up Z','Rotation X','Rotation Y','Rotation Z','Boost','Grounded','Demolished','Present'][(i-216)%19];
+      if(i<338)return 'Nearest boost pads';
+      if(i<362)return 'Car mechanics';
+      if(i<394)return 'Field awareness';
+      if(i<421)return 'Recent movement';
+      if(i<493)return 'Play history · '+group(421,12,['10–15','6–10','3–6','1.5–3','0.5–1.5','0–0.5'])+'s ago';
+      if(i<533)return group(493,8,seats)+' tendencies';
+      if(i<565)return 'Positioning';
+      if(i===565)return 'Field observations present';
+      if(i<702)return 'Boost pad '+(1+Math.floor((i-566)/4))+' · '+['X','Y','Size','Cooldown'][(i-566)%4];
+      if(i<730)return 'Ball at '+group(702,7,[0.4,0.9,1.6,2.6])+'s · '+['Available','X','Y','Height','Velocity X','Velocity Y','Vertical speed'][(i-702)%7];
+      if(i<778)return group(730,8,car)+' · '+['Present','Time to ball','Reachable','Intercept X','Intercept Y','Height','Closing speed','Alignment'][(i-730)%8];
+      if(i<784)return 'Pressure and cover';
+      if(i<793)return 'Possible ball exit '+(1+Math.floor((i-784)/3));
+      if(i<805)return 'Alternative routes';
+      if(i<821)return 'Team rotation';
+      if(i<845)return group(821,6,['Shot','Carry','Clear','Pass'])+' · '+['Quality','Interception margin','Follow-up','Direction X','Direction Y','Travel time'][(i-821)%6];
+      if(i<853)return 'Play options';
+      if(i<865)return 'Boost route';
+      if(i<873)return 'Last control · '+control[i-865];
+      if(i===873)return 'Flip available';
+      return 'Assisted proposal · '+control[i-874];
     }
     function setup(){
       for(const [id,key,name,cols] of [['brainInputs','inputs','Input',42],['brainLayer1','h1','Layer 1 · unit',8],['brainLayer2','h2','Layer 2 · unit',8]]){

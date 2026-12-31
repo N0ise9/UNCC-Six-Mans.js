@@ -159,6 +159,38 @@ async function verify(trace) {
     check($("brainButtons").textContent.includes("Boost inputOff") && boost("Button on at midpoint") &&
       boost("Boost used") && boost("Picked up 12%") && boost("Tank 0% → 11.2%") &&
       $("brainRewardNote").textContent.includes("Wasted boost"), "Missing midpoint boost or pickup");
+    const ordered = $("brainOrdered"), block = $("brainBlock");
+    const key = key => block.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles:true, cancelable:true }));
+    const reading = text => $("brainBlockRead").textContent.includes(text);
+    ordered.click();
+    check(ordered.textContent.trim() === "Full map" && ordered.getAttribute("aria-pressed") === "true" &&
+      $("brainMaps").getAttribute("aria-pressed") === "false" && !visible("brainLinked") &&
+      visible("brainWhole") && visible("brainBlock") && $("brainWhole").querySelectorAll("canvas").length === 1 &&
+      /sampled/i.test($("brainWhole").textContent) &&
+      $("brainBlockCount").textContent.replace(/[,\s]/g,"").includes(String(882+96+96+1+8+8)),
+      "Legacy ordered map should show only sampled activity");
+    check(scrub.value === "1" && status("Paused"), "Full map changed the paused frame");
+    block.focus();
+    key("Home");
+    check(document.activeElement === block && reading("Input 1") && reading("Car X"), "Full map lost the first input");
+    key("Enter");
+    check(reading("Pinned"), "Full map input could not be pinned with Enter");
+    const firstReading = $("brainBlockRead").textContent;
+    $("brainNext").click();
+    check(scrub.value === "2" && reading("Pinned") && reading("Car X") &&
+      $("brainBlockRead").textContent !== firstReading, "Stepping lost the selection or froze its value");
+    block.focus();
+    key("Escape");
+    check(!reading("Pinned"), "Escape did not unpin the full map");
+    key("End");
+    check(reading("Powerslide"), "Last sampled cell was not the final control");
+    layout();
+    $("brainConnections").click();
+    check(!visible("brainWhole") && visible("brainLinked") && ordered.getAttribute("aria-pressed") === "false",
+      "Linked view retained the full map");
+    $("brainMaps").click();
+    check(!visible("brainWhole") && visible("brainLayer1") && scrub.value === "2" && status("Paused"),
+      "Returning to activity maps disturbed sampled playback");
     layout();
     seek(2);
     check(boost("Button off at midpoint") && boost("Boost used") && $("brainFuel").textContent === "0.3%" &&
@@ -294,6 +326,8 @@ async function verifyPlans(trace) {
     data.frames=data.frames.slice(0,3);
     data.frames.forEach((frame,i)=>{
       frame.network=btoa(String.fromCharCode(...activity));
+      frame.planning=btoa(String.fromCharCode(...new Uint8Array(source==="training"?756:560)));
+      if(source==="training")frame.memory=btoa(String.fromCharCode(...new Uint8Array(1296)));
       frame.cars=[[side,500*sign,-2000*sign,0,1,0],[1-side,-500*sign,4000*sign,0,1,0],
         [side,2200*sign,-4000*sign,17,1,0],[1-side,-2200*sign,-4000*sign,17,1,0]];
       frame.ball=[0,0,100,0,0,0];
@@ -337,6 +371,17 @@ async function verifyPlans(trace) {
     const gold="255,218,113", mint="121,233,196", blue="131,200,255",orange="255,180,113";
     const layout=()=>check(document.documentElement.scrollWidth<=innerWidth+1&&
       [...$("brainChoices").children].every(node=>node.scrollWidth<=node.clientWidth+1),"Play selector overflow at "+innerWidth);
+    const fullMap=(extras,reason)=>{
+      const count=882+18262+extras+8+8,block=$("brainBlock");
+      check(visible("brainWhole")&&visible("brainBlock")&&!visible("brainLinked")&&!visible("brainNetwork")&&
+        $("brainOrdered").getAttribute("aria-pressed")==="true"&&
+        $("brainBlockCount").textContent.replace(/[,\s]/g,"").includes(String(count)),
+        reason+" · Expected "+count+" cells, saw "+$("brainBlockCount").textContent);
+      block.focus();
+      block.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true,cancelable:true}));
+      check($("brainBlockRead").textContent.includes("Powerslide"),reason+" · Last control was displaced");
+      layout();
+    };
     seek(0);
     $("brainMaps").click();
     check(visible("brainShadow")&&visible("brainNetwork")&&$("brainChoices").childElementCount===8&&pressed()===1&&
@@ -385,7 +430,30 @@ async function verifyPlans(trace) {
     $("brainPaths").click();
     check(pixel(726,314)!==gold&&pixel(726,500)!==mint,"Path toggle ineffective");
     $("brainPaths").click();
+    $("brainOrdered").click();
+    fullMap(756+1296+3453+2304,"Complete training trace");
+    const stages=[...$("brainBlockStages").children];
+    const titles=stages.map(b=>b.textContent.slice(2));
+    check(titles[0]==="Inputs"&&titles.at(-1)==="Controls"&&
+      titles.indexOf("History")<titles.indexOf("Projection")&&
+      titles.indexOf("Attention")<titles.indexOf("Block 1")&&
+      titles.indexOf("Block 4")<titles.indexOf("Planning")&&
+      titles.indexOf("Planning")<titles.indexOf("Policy & value")&&
+      titles.indexOf("Futures")<titles.indexOf("Ranking"),"Full map is out of order");
+    for(const [title,signal] of [["History","2.13s ago"],["Attention","Head 1 · Ball"],
+        ["Planning","100 ms"],["Futures","No touch"],["Controls","Throttle"]]){
+      stages[titles.indexOf(title)].click();
+      check($("brainBlockRead").textContent.includes(signal),"Wrong first signal for "+title);
+    }
+    $("brainBlock").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
+    check($("brainBlockRead").textContent.includes("Pinned"),"Could not pin selected output");
+    check(pressed()===1&&pixel(726,314)===gold&&$("brainScrub").value==="0",
+      "Full map reset the current play or pitch preview");
     seek(1);
+    check($("brainBlockRead").textContent.includes("Pinned")&&$("brainBlockRead").textContent.includes("Throttle"),
+      "Removing advisory rows displaced a pinned control");
+    fullMap(756+1296,"Frame without advisory activity");
+    $("brainConnections").click();
     check(!visible("brainInteractions")&&!$("brainGraph").textContent.includes("Player interactions"),
       "Previous architecture inherited interaction layers");
     check(pressed()===0&&$("brainPick").textContent.includes("Driver")&&$("brainPick").textContent.includes("Warming up")&&
@@ -398,12 +466,27 @@ async function verifyPlans(trace) {
     check(!visible("brainAudit")&&!visible("brainReview")&&!visible("brainRewardBox")&&pixel(726,314)===gold&&pixel(726,500)===mint,
       "LAN inherited training metrics or inverted the paths");
     check(pixel(261,234)===orange&&pixel(261,606)===blue,"Orange team car forecasts were not rotated");
+    $("brainOrdered").click();
+    fullMap(560+3453+2304,"LAN map included training decoders or missing memory");
+    $("brainMaps").click();
+    check(!visible("brainWhole")&&visible("brainNetwork")&&pixel(726,314)===gold,
+      "Leaving full map lost the Orange LAN forecast");
     rivalBranch.click();
     check(visible("brainInteractions")&&pixel(834,407)===purple,"Orange conditional path was not rotated");
     $("brainInteractions").querySelector("summary").click();
     layout();
+    const basic=forecast("lan",1);
+    for(const frame of basic.frames){
+      delete frame.planning;
+      delete frame.shadow;
+    }
+    window.traces.lan=basic;
+    await until(()=>visible("brainNetwork")&&!visible("brainShadow"),"Missing older LAN network");
+    $("brainOrdered").click();
+    fullMap(0,"LAN map without any optional traces");
+    $("brainMaps").click();
     window.traces.lan=trace("lan",121);
-    await until(()=>visible("brainField")&&!visible("brainShadow"),"Legacy driver retained forecast");
+    await until(()=>visible("brainField")&&!visible("brainShadow")&&!visible("brainNetwork"),"Legacy driver retained forecast");
     document.body.dataset.result="pass";
   } catch (error) {
     document.body.dataset.result=error.message;
