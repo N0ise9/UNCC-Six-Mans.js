@@ -25,6 +25,8 @@ class Mechanics:
 
         self.flight, self.flip, self.dash, self.sprint = (state() for _ in range(4))
         self.start_speed = state(torch.float32)
+        self.target_x, self.target_y, self.range_at_start, self.home_at_start = (
+            state(torch.float32) for _ in range(4))
         self.released, self.spent, self.cancel = (state(torch.bool) for _ in range(3))
         self.supersonic = state(torch.bool)
         self.rest, self.approach = state(), state()
@@ -80,18 +82,34 @@ class Mechanics:
         # A car already at 2100 cannot gain 235 before the speed cap.
         rapid = free & level & (self.flip > 0) & supersonic
 
-        # Reward the acceleration on a route to the predicted intercept or
-        # back toward a threatened goal. Repeating flips in a circle pays zero.
-        dx = (x[..., 22]-x[..., 0])*4100.
-        dy = (x[..., 23]-x[..., 1])*5200.
+        # A landing can face a new forecast without having made progress.
+        # Freeze the target at takeoff, or at the dodge for a dash from a
+        # drop where there was no observed launch.
+        start = lift | (dodge & (self.flight == 0))
+        px, py = x[..., 0]*4100., x[..., 1]*5200.
+        tx, ty = x[..., 22]*4100., x[..., 23]*5200.
+        dx, dy = tx-px, ty-py
+        distance = torch.hypot(dx, dy)
+        self.target_x.copy_(torch.where(start, tx, self.target_x))
+        self.target_y.copy_(torch.where(start, ty, self.target_y))
+        self.range_at_start.copy_(torch.where(start, distance, self.range_at_start))
+        home = torch.hypot((px.abs()-810.).relu(), (py+5120.).relu())
+        self.home_at_start.copy_(torch.where(start, home, self.home_at_start))
+        cx, cy = car[..., 0]*self.direction, car[..., 1]*self.direction
         vx, vy = car[..., 3]*self.direction, car[..., 4]*self.direction
-        toward = (dx*vx+dy*vy) > .5*speed*torch.hypot(dx, dy)
-        route = toward | ((x[..., 27] > .5) & (vy < -.5*speed))
+        remaining = torch.hypot(self.target_x-cx, self.target_y-cy)
+        to_goal = torch.hypot((cx.abs()-810.).relu(), (cy+5120.).relu())
+        # Require a fraction of a second's travel, scaled down for a
+        # same-decision wave dash. No contact with the ball is required.
+        progress = speed*self.flight.clamp(1, 6)*(.10/HZ)
+        toward = ((dx*vx+dy*vy) > .5*speed*distance) & (self.range_at_start-remaining > progress)
+        route = toward | ((x[..., 27] > .5) & (vy < -.5*speed) & (self.home_at_start-to_goal > progress))
         success = route & (dash | sprint | rapid)
         eligible = success & ~self.spent & (self.rest == 0)
         award = eligible*(.004*(dash | sprint) + .002*rapid)
         self.rest.sub_(1).clamp_min_(0).mul_(active).masked_fill_(eligible, 2*HZ)
-        self.approach.sub_(1).clamp_min_(0).masked_fill_(success, 12)
+        # The follow-up multiplier uses the same boost and cooldown gates.
+        self.approach.sub_(1).clamp_min_(0).masked_fill_(eligible, 12)
         flying = free & ~grounded
         self.flight.mul_(flying)
         for timer in (self.dash, self.sprint, self.flip):

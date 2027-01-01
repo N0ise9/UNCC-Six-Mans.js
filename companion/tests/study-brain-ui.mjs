@@ -361,6 +361,9 @@ async function verifyPlans(trace) {
   }
   try {
     const training=window.traces.training=forecast("training",0);
+    training.frames[0].midButtons=[1,1,0];
+    training.frames[1].midButtons=[0,0,1];
+    training.frames[1].policy[7]=1;
     const checks={training:90,origins:4,changed:2,won:2,tied:0,lost:0,rejected:26,better:3,equal:7,worse:16,missed:1,regret:.33};
     training.shadowReview={version:1,ground:checks,aerial:checks,defense:checks};
     training.frames[1].shadow.choice=0;
@@ -418,6 +421,20 @@ async function verifyPlans(trace) {
     };
     seek(0);
     $("brainMaps").click();
+    const buttons=$("brainButtons");
+    check(buttons.textContent.includes("JumpOff → On · 10%")&&buttons.textContent.includes("Boost inputOff → On · 70%")&&
+      buttons.textContent.includes("PowerslideOff · 30%")&&buttons.firstElementChild.classList.contains("pressed")&&
+      $("brainCommandHint").textContent.includes("Training samples"),"Missing sampled midpoint press or changed model probability");
+    const buttonHeight=buttons.offsetHeight;
+    seek(1);
+    check(buttons.textContent.includes("Boost inputOn → Off · 70%")&&buttons.textContent.includes("PowerslideOff → On · 100%")&&
+      buttons.offsetHeight===buttonHeight,
+      "Missing midpoint release or slide");
+    seek(2);
+    check(!buttons.textContent.includes("→")&&!buttons.firstElementChild.classList.contains("pressed"),"Midpoint state persisted");
+    check(buttons.offsetHeight===buttonHeight,"Midpoint resized the controller at "+innerWidth+
+      " from "+buttons.offsetHeight+" to "+buttonHeight+" for "+buttons.clientWidth);
+    seek(0);
     check(visible("brainShadow")&&visible("brainNetwork")&&$("brainChoices").childElementCount===8&&pressed()===1&&
       $("brainPick").textContent.includes("Jump")&&$("brainChoices").children[1].textContent.includes("+0.1345")&&
       $("brainShadow").textContent.includes("Driver keeps control"),"Missing advisory ranking");
@@ -514,6 +531,8 @@ async function verifyPlans(trace) {
     check(!visible("brainShadow")&&visible("brainAudit")&&pixel(726,407)!==gold,"Frame inherited stale paths");
     $("brainLan").click();
     await until(()=>visible("brainShadow")&&$("brainRival").textContent.includes("Orange"),"Missing Orange LAN trace");
+    check(!buttons.textContent.includes("→")&&$("brainCommandHint").textContent.includes("50% or higher"),
+      "LAN inherited sampled button behavior");
     check(!visible("brainAudit")&&!visible("brainReview")&&!visible("brainRewardBox")&&pixel(726,314)===gold&&pixel(726,500)===mint,
       "LAN inherited training metrics or inverted the paths");
     check(pixel(261,234)===orange&&pixel(261,606)===blue,"Orange team car forecasts were not rotated");

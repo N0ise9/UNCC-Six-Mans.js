@@ -72,11 +72,30 @@ def starts(frames, count, seed, device, *, return_indices=False):
     return (*initial, pick) if return_indices else initial
 
 
+def exploration_logits(x, logits):
+    """Calibrate 30 independent button draws per second for the large driver.
+
+    Repeated low-probability launches can spend most of a match in the
+    air. Sharpen only below-threshold starts on the ground. A deliberate
+    launch, a hold, a release and an airborne second press keep their full
+    probability. More consistent boost and slide draws reduce the noisy
+    approaches that trigger extra flips. No threshold or cooldown changes.
+    """
+    jump = logits[:, 0]
+    free = (x[:, 11] > .5) & (x[:, -12] < .5)
+    jump = torch.where(free & (jump < 0.), 2.3*jump, jump)
+    return torch.cat((jump[:, None], 1.6*logits[:, 1:]), -1)
+
+
 def distribution(model, bias, x, history, actual=None, *, sources=None, competitive=None):
     """Likelihood of the sampled command, including conditional axes and unclipped noise."""
     raw, hidden = model(x, history)
     _, _, shift = _parameters(raw, torch.tanh)
     logits = shift+bias
+    # Use the identical distribution to draw actions and to recompute
+    # their PPO likelihood, including midpoints and coupled alternatives.
+    if model.name == "large":
+        logits = exploration_logits(x, logits)
     if actual is not None:
         buttons = actual[:, 5:]
     elif sources is None:

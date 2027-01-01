@@ -78,6 +78,30 @@ def observed_jumps(rows, cars):
     return launch, second, release
 
 
+def mask_late_takeoffs(rows, x, actions, linked):
+    """Ignore unresolved floor-launch timing in practice, never in benchmarks.
+
+    A late first-jump flag can coincide with the *result* of the launch.
+    If align could not move the complete pulse safely, teaching a wait on
+    the ground and a new press once airborne would encourage a second jump.
+    Keep the hold, any actual dodge and all observed history unchanged.
+    """
+    cars = rows[:, 16:].reshape(len(rows), -1, 21)
+    before, after = cars[:-1], cars[1:]
+    jump = actions[..., 5]
+    px, py = after[..., 0].abs(), after[..., 1].abs()
+    floor = ((x[:-1, :, 11] > .5) & (x[1:, :, 11] < .5) &
+             (px < 3800.) & (py < 4800.) & (px+py < 7500.) &
+             (before[..., 2] <= 32.) & (after[..., 2] < 80.))
+    rising = ((before[..., 5].abs() < 140.) & (after[..., 5] > 220.) &
+              (after[..., 5] < 430.) & (after[..., 5]-before[..., 5] > 160.))
+    first = ((before[..., 16] == 0.) & (after[..., 16] == 1.) &
+             (before[..., 19:21] == 0.).all(-1) & (after[..., 19:21] == 0.).all(-1))
+    late = linked & floor & rising & first & (jump[:-1] == 0.) & (jump[1:] == 1.)
+    jump[:-1].masked_fill_(late, torch.nan)
+    jump[1:].masked_fill_(late, torch.nan)
+
+
 @torch.no_grad()
 def align(rows, cars, actions):
     """Move a late jump press back one packet only when the physics agrees.

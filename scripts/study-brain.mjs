@@ -265,6 +265,12 @@ function project(row, source) {
       if (bit(mid) && typeof burn === "boolean" && range(pickup, 100) && range(end, 100))
         sample.boost = { mid, burn, pickup, end };
     }
+    // Only the self-play recorder can attest to both halves of the command.
+    // Ignore inconsistent optional details without losing a whole match.
+    if (!lan && design && row.architecture === "large" && vector(raw.midButtons, 3, bit) &&
+        (!sample.boost || raw.midButtons[1] === sample.boost.mid) &&
+        raw.midButtons.some((v, i) => v !== sample.action[5+i]))
+      sample.midButtons = raw.midButtons;
     if (league !== undefined && row.contactCredit === true) {
       const expanded = Array.isArray(raw.credits) && [17, 25, 26, 27].includes(raw.credits.length) &&
         raw.credits.every(signedCredit);

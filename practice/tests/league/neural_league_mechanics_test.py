@@ -4,6 +4,7 @@ from unittest import TestCase
 
 import torch
 
+from gpu_match import HZ
 from league_mechanics import Mechanics
 
 
@@ -51,6 +52,8 @@ class Field:
         self.x[2], self.x[4], self.x[5] = 52./2050., 1700./2300., -180./2300.
         self.x[8], self.x[11], self.x[12] = .17, 0., 1.
         self.car[4] = self.d*speed
+        self.x[1] = self.d*self.car[1]/5200.
+        self.car[1] += self.d*(speed+1700.)/(2*HZ)
         self.buttons[2], self.buttons[5] = -1., 1.
         self.events[4], self.events[5] = 1., float(speed >= 2200.)
 
@@ -80,7 +83,50 @@ class Rewards(TestCase):
                 p.car[16] = 0.
             move, _, scale = p.advance()
             self.assertEqual(move, 0., failure)
-            self.assertAlmostEqual(scale, 1.10 if failure == "boosted" else 1., msg=failure)
+            self.assertAlmostEqual(scale, 1., msg=failure)
+
+    def test_repeat_dashes_cannot_extend_the_bonus_or_pay_during_cooldown(self):
+        p = Field()
+        p.dash()
+        self.assertGreater(p.advance()[0], 0.)
+        for _ in range(10):
+            p.advance()
+        p.dash()
+        self.assertEqual(p.advance()[0], 0.)
+        self.assertEqual(p.advance(), (0., 0., 1.))
+        p.dash()
+        self.assertEqual(p.advance(), (0., 0., 1.))
+        for _ in range(2*HZ):
+            p.advance()
+        p.dash()
+        self.assertGreater(p.advance()[0], 0.)
+
+    def test_travel_needs_net_progress_from_takeoff_toward_the_original_target(self):
+        for side in (0, 1):
+            for case in ("toward", "circle", "target moved", "urgent return", "away from goal"):
+                with self.subTest(side=side, case=case):
+                    p = Field(2, side)
+                    p.x[4] = 1500./2300.
+                    p.buttons[5], p.car[16], p.car[5] = 1., 0., 250.
+                    p.advance()
+                    p.x[11] = 0.
+                    p.dash()
+                    p.car[16] = 1.
+                    if case == "circle":
+                        p.car[1] = 0.
+                    if case == "target moved":
+                        p.x[23] = -1.
+                        p.car[1] *= -1.
+                        p.car[4] *= -1.
+                    if case in ("urgent return", "away from goal"):
+                        p.x[27] = 1.
+                        p.car[4] *= -1.
+                        if case == "urgent return":
+                            p.car[1] *= -1.
+                    move, _, scale = p.advance()
+                    useful = case in ("toward", "urgent return")
+                    self.assertAlmostEqual(move, .006 if useful else 0.)
+                    self.assertAlmostEqual(scale, 1.10 if useful else 1.)
 
     def test_supersonic_transition_on_empty_can_start_near_the_speed_cap(self):
         for variant in ("empty", "fuel", "already sonic", "burn", "no dodge"):
@@ -98,6 +144,7 @@ class Rewards(TestCase):
             p.events[4] = float(variant != "no dodge")
             self.assertEqual(p.advance()[0], 0.)
             p.car[16], p.events[5] = 1., 1.
+            p.car[1] = 420.
             self.assertAlmostEqual(p.advance()[0], .002 if variant == "empty" else 0., msg=variant)
 
     def test_diagonal_flip_needs_actual_cancel_and_successful_landing(self):
@@ -116,6 +163,7 @@ class Rewards(TestCase):
             for _ in range(8):
                 p.advance()
             p.car[16] = 1.
+            p.car[1] = 1450.
             move, _, scale = p.advance()
             self.assertAlmostEqual(move, .004 if launch and cancel else 0.)
             self.assertAlmostEqual(scale, 1.10 if launch and cancel else 1.)
@@ -137,6 +185,7 @@ class Rewards(TestCase):
                 for _ in range(8):
                     p.advance()
                 p.car[16] = 1.
+                p.car[1] = 1450.
                 self.assertAlmostEqual(p.advance()[0], .004 if yaw+roll else 0.)
 
     def test_expired_or_interrupted_evidence_cannot_follow_a_restart(self):

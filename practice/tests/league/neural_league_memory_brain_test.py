@@ -64,5 +64,26 @@ class MemoryBrain(TestCase):
         view.before(state, torch.zeros(1, 3))
         view.after(state, SimpleNamespace(credits=torch.zeros(1, 2, 8)), row.a[None])
         decision, = view.packet(student, [row])["frames"]
+        self.assertNotIn("midButtons", decision)
         self.assertEqual(b64decode(decision["memory"])[:16], bytes(12) + bytes([255])*4)
         self.assertEqual(len(b64decode(decision["network"])), WIDTH)
+
+    @torch.no_grad()
+    def test_trace_preserves_actual_midpoint_changes_on_watched_car_only(self):
+        student = SimpleNamespace(model=Policy().eval(), bias=torch.as_tensor(PRESSES))
+        view = DesignTrace(Trace(None, 55, 511), "large", 0, 1, 1)
+        state = SimpleNamespace(ball=torch.zeros(1, 9), cars=torch.zeros(1, 2, 19),
+                                scores=torch.zeros(1, 2), events=torch.zeros(1, 2, 7))
+        row = SimpleNamespace(x=torch.zeros(2, INPUTS), past=torch.zeros(2, *EXTENDED_HISTORY),
+                              a=torch.zeros(2, 8), earned=torch.zeros(2), value=torch.zeros(2),
+                              terminal=torch.tensor([False, False]))
+        final = torch.zeros(1, 2, 8)
+        final[0, 0, 6] = 1.
+        for jump in (1., 0.):
+            final[0, 1, 5] = jump
+            view.before(state, torch.zeros(1, 3))
+            view.after(state, SimpleNamespace(credits=torch.zeros(1, 2, 8)), final)
+        first, second = view.packet(student, [row, row])["frames"]
+        self.assertEqual(first["action"][5:], [0, 0, 0])
+        self.assertEqual(first["midButtons"], [1, 0, 0])
+        self.assertNotIn("midButtons", second)

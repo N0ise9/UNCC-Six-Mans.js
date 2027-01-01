@@ -12,7 +12,7 @@ import league_large_targets as sequence
 from league_large_accuracy import LargeAccuracy
 from league_design_lessons import Student, control_loss, joint_raw
 from league_design_sim import Step, distribution, advantage
-from league_execution import transition_loss
+from league_execution import second_jump_choice, transition_loss
 from league_fuel import DEMO
 from match_freedom import _parameters, PRESSES
 
@@ -139,6 +139,9 @@ class LargeStudent(Student):
         """
         aligned = x[:, -12:-9] == previous
         start = aligned & (previous == 0.) & (target == 1.)
+        # A ready dodge is a choice between waiting and spending it. Keep
+        # equal likelihood weights here, while still emphasizing takeoffs.
+        start[:, 0] &= ~second_jump_choice(x)
         stop = aligned & (previous == 1.) & (target == 0.)
         return torch.where(start, self.start_weight, torch.where(stop, self.stop_weight, 1.))
 
@@ -162,7 +165,7 @@ class LargeStudent(Student):
             targets, previous = labels[:, boundary:].split((league_intent.WIDTH, 3), 1)
             planning = league_intent.objective(intent, targets)
             buttons_loss = (terms[:, 5:]*self.button_weights(x, previous, y[:, 5:])).sum(1)
-            execution = transition_loss(raw, self.bias, x[:, -12:-9], y[:, 5:], previous)
+            execution = transition_loss(raw, self.bias, x[:, -12:-9], y[:, 5:], previous, state=x)
             logits = _parameters(raw, torch.tanh)[2]+self.bias
             initiation = initiation_loss(logits, x, previous, y[:, 5:])
         else:

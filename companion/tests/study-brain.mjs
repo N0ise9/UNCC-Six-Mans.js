@@ -527,6 +527,29 @@ test("league boost observations include only the actual simulator event, midpoin
   }
 });
 
+test("training button changes retain the initial model and reject invalid or contradictory midpoint inputs", t => {
+  const { save, read } = home(t);
+  const row = { ...trace(), architecture:"large", hiddenWidth:512, precision:true, leagueUpdate:51, rival:"self" };
+  const project = midButtons => {
+    row.frames[0].midButtons = midButtons;
+    save(row);
+    return read("training").sample.frames[0];
+  };
+  const sample = project([0,1,0]);
+  assert.deepEqual(sample.midButtons,[0,1,0]);
+  assert.deepEqual(sample.action,row.frames[0].action);
+  assert.deepEqual(sample.policy,row.frames[0].policy);
+  for (const value of [null,[],[1,0],[1,0,1,0],[1,true,0],[0,0,.5],[2,1,0],[1,0,1]])
+    assert.equal(project(value).midButtons,undefined);
+  row.frames[0].boost = {mid:1,burn:true,pickup:0,end:97};
+  assert.deepEqual(project([1,1,1]).midButtons,[1,1,1]);
+  assert.equal(project([0,0,1]).midButtons,undefined);
+  const lan = { ...trace("lan"), driver:"autonomous", architecture:"large", hiddenWidth:512, precision:true };
+  lan.frames[0].midButtons = [0,1,0];
+  save(lan);
+  assert.equal(read("lan").sample.frames[0].midButtons,undefined);
+});
+
 test("league breakdowns preserve 17, 25, 26 or 27 signed components only when they reconcile", t => {
   const { save, read } = home(t);
   const row = { ...trace(), leagueUpdate: 51, contactCredit: true };

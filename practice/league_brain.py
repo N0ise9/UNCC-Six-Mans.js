@@ -283,7 +283,7 @@ class DesignTrace(Trace):
         if self.car//size != side:
             raise ValueError("The displayed car must belong to the displayed team")
         self.seat = field*size*2+self.car
-        self.credits, self.boost = [], []
+        self.credits, self.boost, self.mid_buttons = [], [], []
 
     def before(self, f, clock):
         i = self.field
@@ -293,6 +293,9 @@ class DesignTrace(Trace):
         i, j = self.field, self.car
         self.credits.append(score.credits[i, j].clone())
         self.boost.append(torch.stack((final[i,j,6], f.events[i,j,6], f.events[i,j,3], f.cars[i,j,15])))
+        # Use the command that reached physics. A goal, demolition or an
+        # assisted kickoff may discard the sampled second command.
+        self.mid_buttons.append(final[i, j, 5:].clone())
 
     @torch.no_grad()
     def packet(self, student, rollout):
@@ -318,6 +321,10 @@ class DesignTrace(Trace):
         values = (states, x, first[:, :96], second[:, :96], policy, path, valid, sample("value"),
                   sample("earned"), actions.clamp(-1, 1), torch.stack(self.credits), torch.stack(self.boost))
         packet = self._render(self.side, self.size, *(v[:length].cpu().numpy() for v in values))
+        buttons = torch.stack(self.mid_buttons[:length]).int().tolist()
+        for frame, second_press in zip(packet["frames"], buttons, strict=True):
+            if second_press != frame["action"][5:]:
+                frame["midButtons"] = second_press
         if activity is not None:
             from league_brain_activity import capture, planning
             network, memory = capture(activity, length)

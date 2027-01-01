@@ -35,6 +35,46 @@ def targets(cars):
 
 
 class MechanicsTests(TestCase):
+    def test_unresolved_floor_takeoff_is_never_a_practice_second_press(self):
+        from league_design_lessons import batches
+        rows, cars = sample(40)
+        # Near the ball, the impulse is ambiguous. The first active flag
+        # arrives once airborne, too late to be a fresh launch command.
+        rows[:, 8] = cars[0, 0, 1]
+        before = rows.clone()
+        train = next(batches(rows.numpy(), "cpu", large=True))
+        held = next(batches(rows.numpy(), "cpu", large=True, validation=True))
+        self.assertEqual(held.actions[4:18:2, 5].tolist(), [0., 1., 1., 1., 0., 0., 1.])
+        expected = held.actions.clone()
+        expected[4:8:2, 5] = torch.nan
+        # Ignore the contradictory wait and press only. The real hold,
+        # release, dodge, other player and all other axes remain supervised.
+        torch.testing.assert_close(train.actions, expected, equal_nan=True)
+        torch.testing.assert_close(train.x, held.x)
+        torch.testing.assert_close(train.history, held.history)
+        torch.testing.assert_close(rows, before)
+
+    def test_floor_mask_preserves_aligned_launch_walls_cuts_and_second_jumps(self):
+        from league_design_lessons import batches
+        for case in ("aligned", "wall", "reset", "dodge", "double", "missing", "weak"):
+            with self.subTest(case=case):
+                rows, cars = sample(40)
+                if case != "aligned":
+                    rows[:, 8] = cars[0, 0, 1]
+                if case == "wall":
+                    cars[:, 0, 0] = 4050.
+                elif case == "reset":
+                    rows[3:, 2] = 2.
+                elif case in ("dodge", "double"):
+                    cars[3, 0, 20 if case == "dodge" else 19] = 1.
+                elif case == "missing":
+                    cars[3, 0, 19] = torch.nan
+                elif case == "weak":
+                    cars[3, 0, 5] = 205.
+                train = next(batches(rows.numpy(), "cpu", large=True))
+                held = next(batches(rows.numpy(), "cpu", large=True, validation=True))
+                torch.testing.assert_close(train.actions, held.actions, equal_nan=True)
+
     def test_shift_confirmed_launch_and_dodge_once_without_changing_inputs(self):
         rows, cars = sample()
         cars[3:, 1, 16] = 1.  # other seat's early flag, identical body packets

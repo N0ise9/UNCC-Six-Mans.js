@@ -22,7 +22,12 @@ def lineups(fields, size, device):
     return first, sides.repeat_interleave(size, 1)
 
 
-def transition_loss(raw, bias, previous, target, observed):
+def second_jump_choice(x):
+    """Airborne with a jump available and the jump button released."""
+    return (x[:, 11] < .5) & (x[:, -9] > .5) & (x[:, -12] == 0.)
+
+
+def transition_loss(raw, bias, previous, target, observed, *, state=None):
     """Penalize missed starts AND releases on the competitive decision boundary.
 
     Learn the margin from the car's actual context, including the planner's
@@ -33,6 +38,10 @@ def transition_loss(raw, bias, previous, target, observed):
     logits = _parameters(raw, torch.tanh)[2]+bias
     known = (previous == observed) & target.isfinite() & ((previous == 0) | (previous == 1))
     change = known & (previous != target)
+    if state is not None:
+        # Spending the remaining dodge early should cost as much at the
+        # boundary as missing it. Keep the normal launch/release margins.
+        change[:, 0] &= ~second_jump_choice(state)
     signed = logits * (2.*target.nan_to_num()-1.)
     # Include hard negatives: premature starts and releases must cost too.
     # Once on the correct side with a margin, ordinary likelihood takes over.

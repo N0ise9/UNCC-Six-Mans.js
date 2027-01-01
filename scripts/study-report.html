@@ -1485,6 +1485,8 @@ footer{margin:20px 3px;max-width:1030px}
 #brainButtons div{display:flex;gap:2px 8px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:7px 10px;border-radius:7px;border:1px solid var(--line);background:#0d1620;font-size:13px}
 #brainButtons div.pressed{background:#194139;border-color:#388e76;color:var(--mint)}
 #brainButtons span{font-size:12px}
+#brainButtons .changed{padding-inline:4px;column-gap:3px}
+#brainButtons .changed span{font-size:11px;word-spacing:-1px}
 #brainBoost{display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;font-size:13px}
 #brainBoost span{color:var(--muted)}
 #brainNotes{margin:12px 0}
@@ -2511,7 +2513,7 @@ header>.right{max-width:490px}
           <p>Mint marks positive activity and purple marks negative activity. Brightness saturates at ±1. Inputs are rounded to hundredths. Full network cells use a compressed scale and show approximate values on inspection. Each row of an attention map is a separate head. Brighter blue means a higher share. Ranks for teammates and rivals follow predicted arrival time. Attention describes how signals are mixed and cannot explain intent.</p>
           <p id="brainContextHelp" hidden>Play memory summarizes movement, boost, touches and pressure. Each row covers a different time scale. Memory adjustment shows the signal added before the first hidden block. A head can give a row a large share while the adjustment stays small.</p>
           <p id="brainReturnHelp">The model predicts a discounted total of future rewards. This estimate can be negative and does not give a win probability. <span id="brainRewardNote"></span></p>
-          <p>The model makes 15 main decisions per second. <span id="brainPrecisionNote" hidden>Between main decisions, the driver can adjust direct controls once. The buttons show the initial request. When available, the boost readout includes the second request and actual use across the entire decision. </span>White marks show the model's center for each axis before exploration. Self-play samples button presses using the displayed probabilities. The large LAN driver presses at 50% or higher. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
+          <p>The model makes 15 main decisions per second. <span id="brainPrecisionNote" hidden>Between main decisions, the driver can adjust direct controls once. Buttons show the initial request and any recorded midpoint change. When available, the boost readout includes the second request and actual use across the entire decision. </span>White marks show the model's center for each axis before exploration. Self-play samples button presses during training. The percentages show the initial model probabilities. The large LAN driver presses at 50% or higher. <span id="brainAssistedNote" hidden>Assisted predictions include the underlying driver's proposal. </span>Braking pulses can change individual physics ticks after a command.</p>
           <p>Norm attacks to the right. The dashed path projects up to three seconds without another touch. The time estimates assume the ball stays on this path. A new hit changes the forecast.</p>
         </details>
       </div>
@@ -8008,12 +8010,15 @@ header>.right{max-width:490px}
         mean.style.left=(50+50*r.policy[i])+'%';value.textContent=signed(n,3);
         value.title='Model '+signed(r.policy[i],3);
       }
+      const sampling=designTrace(s)&&s.architecture==='large';
       for(const [i,{box,value}] of buttons.entries()){
-        const on=!!r.action[i+5];
-        box.classList.toggle('pressed',on);
-        value.textContent=(on?'On':'Off')+' · '+fmt(100*r.policy[i+5])+'%';
+        const on=r.action[i+5],mid=sampling?(r.midButtons?.[i]??on):on;
+        box.classList.toggle('pressed',!!(on||mid));
+        box.classList.toggle('changed',on!==mid);
+        value.textContent=(on?'On':'Off')+(on===mid?'':mid?' → On':' → Off')+' · '+fmt(100*r.policy[i+5])+'%';
       }
-      show('brainCommandHint',(s.source==='lan'&&s.architecture==='large'?'Buttons engage at 50% or higher. ':'Button percentages show press probability. ')+'Negative throttle brakes or reverses.');
+      show('brainCommandHint',sampling?'Training samples inputs. % shows the initial model probability. → marks a midpoint change.':
+        (s.source==='lan'&&s.architecture==='large'?'Buttons engage at 50% or higher. ':'Button percentages show press probability. ')+'Negative throttle brakes or reverses.');
       $('brainAssistedNote').hidden=s.driver!=='assisted';
       $('brainPrecisionNote').hidden=!s.precision;
       const contactCredit=leagueTrace(s)&&s.contactCredit===true;

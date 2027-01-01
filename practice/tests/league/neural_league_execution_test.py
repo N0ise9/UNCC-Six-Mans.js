@@ -6,10 +6,10 @@ from unittest.mock import patch
 import torch
 
 import league_execution as execution
-from league_design_sim import distribution
+from league_design_sim import distribution, exploration_logits
 from league_large_lessons import LargeStudent, reinforce
 from league_rewards import KEYS
-from match_freedom import _parameters
+from match_freedom import INPUTS, _parameters
 from tests.league.neural_league_large_ppo_test import rollout
 
 
@@ -33,6 +33,65 @@ def clips(student, n=8):
 class Execution(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(54423)
+
+    def test_only_uncertain_released_ground_launches_are_tempered(self):
+        x = torch.zeros(6, INPUTS)
+        x[:4, 11] = 1.
+        x[1, 193] = 1.  # Midpoint after waiting.
+        x[2, -12] = 1.  # Hold or release the jump.
+        x[4:, -9] = 1.  # Airborne with the dodge still available.
+        raw_input = torch.tensor([[-3., 1., -.5]]*6)
+        raw_input[3, 0] = .1
+        raw_input[5, 0] = 0.
+        raw_input.requires_grad_()
+        result = exploration_logits(x, raw_input)
+        self.assertTrue(torch.equal(result >= 0., raw_input >= 0.))
+        self.assertTrue((result[:2, 0].sigmoid() < .002).all())
+        self.assertTrue((result.sigmoid() > 0.).all())
+        torch.testing.assert_close(result[2:, 0], raw_input[2:, 0])
+        torch.testing.assert_close(result[:, 1:], 1.6*raw_input[:, 1:])
+        result.sum().backward()
+        self.assertTrue((raw_input.grad > 0.).all())
+
+    @torch.no_grad()
+    def test_half_step_likelihood_matches_the_draw_and_conditional_axes(self):
+        student = LargeStudent("cpu")
+        x = torch.zeros(12, INPUTS)
+        x[:, 11] = 1.
+        h = torch.zeros(12, *student.model.history_shape)
+        for half in (0, 1):
+            x[:, 193] = half
+            inputs = student.model, student.bias, x, h
+            a, logp, _ = distribution(*inputs)
+            _, repeated, _ = distribution(*inputs, actual=a.detach())
+            torch.testing.assert_close(repeated, logp, atol=0., rtol=0.)
+            raw, hidden = student.model(x, h)
+            expected = exploration_logits(x, _parameters(raw, torch.tanh)[2]+student.bias)
+            button = torch.distributions.Bernoulli(logits=expected).log_prob(a[:, 5:])
+            _, scale, _ = _parameters(raw, torch.tanh)
+            mean = 1.1*torch.tanh(student.model.actions(hidden, a[:, 5:]))
+            axes = torch.distributions.Normal(mean, scale.exp()).log_prob(a[:, :5])
+            torch.testing.assert_close(logp, button.sum(-1)+axes.sum(-1))
+            x = x.clone()
+            x[:6, -12] = 1.
+
+    def test_replay_values_waiting_and_spending_a_ready_dodge_equally(self):
+        x = torch.zeros(6, INPUTS)
+        x[:, -9] = 1.
+        x[2:4, 11] = 1.
+        x[4:, -12] = 1.
+        prior = x[:, -12:-9]
+        target = torch.full((6, 3), torch.nan)
+        target[:, 0] = torch.tensor([0., 1., 0., 1., 0., 1.])
+        weight = LargeStudent("cpu").button_weights(x, prior, target)
+        self.assertEqual(weight[:, 0].tolist(), [1., 1., 1., 2., 2., 1.])
+        raw = torch.zeros(6, 14, requires_grad=True)
+        loss = execution.transition_loss(raw, torch.zeros(3), prior, target, prior, state=x)
+        loss.sum().backward()
+        self.assertEqual(float(loss[0].detach()), float(loss[1].detach()))
+        self.assertGreater(float(loss[3].detach()), float(loss[2].detach()))
+        self.assertGreater(float(loss[4].detach()), float(loss[5].detach()))
+        self.assertEqual(raw.grad[:, 10].sign().tolist(), [1., -1., 1., -1., 1., -1.])
 
     def test_permanent_team_assignments_and_same_field_comparison(self):
         for mode in (1, 2, 3):

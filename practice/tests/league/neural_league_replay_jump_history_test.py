@@ -45,8 +45,14 @@ class JumpHistory(TestCase):
                 # No future release is needed to recognize the launch now.
                 cars[3:, 0, 16] = 1.
                 open_hold = batch(rows)
+                benchmark = batch(rows, validation=True)
                 torch.testing.assert_close(open_hold.x[:(3+held)*4], data.x[:(3+held)*4])
-                self.assertEqual(open_hold.actions[2*4, 5], 0.)
+                torch.testing.assert_close(open_hold.x, benchmark.x)
+                # An unresolved pulse still appears in the causal history.
+                # Keep the original wait/press pair for validation only.
+                self.assertEqual(benchmark.actions[2*4:4*4:4, 5].tolist(), [0., 1.])
+                self.assertTrue(open_hold.actions[2*4:4*4:4, 5].isnan().all())
+                self.assertEqual(open_hold.actions[4*4, 5], 1.)
                 self.assertEqual(data.actions[2*4, 5], 1.)
 
     def test_unknown_or_interrupted_first_hold_cannot_imply_release(self):
