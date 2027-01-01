@@ -26,12 +26,14 @@ class Passing:
         self.origin, self.velocity = (torch.zeros_like(f.ball[:, :2]) for _ in range(2))
         self.flight, self.left = (torch.zeros_like(self.duel[:, :1]) for _ in range(2))
         self.confirmed = torch.zeros_like(self.press[:, :1])
+        self.redirect = torch.zeros_like(self.left)
+        self.arrival_y, self.arrival_vy = (torch.zeros_like(self.line[:, :1]) for _ in range(2))
 
     def reset(self):
         for state in (self.carrier, self.press, self.beaten, self.passed, self.duel,
                       self.line, self.launcher, self.giver, self.receiver, self.origin,
                       self.velocity, self.flight, self.left, self.confirmed,
-                      self.approached, self.reception):
+                      self.approached, self.reception, self.redirect, self.arrival_y, self.arrival_vy):
             state.zero_()
 
     def _team(self, mask, opposite=False):
@@ -112,7 +114,13 @@ class Passing:
         attempt = live & (quality > 0.) & on_target.repeat_interleave(self.size, -1)
         shot = struck & (~existing | (gain > SHOT_ACCELERATION)) & (finish | attempt)
         advance = offset[:, 1:2]*self.direction >= 300.
-        receive &= shot | (carry & advance)
+        # A clean first-time redirect can be useful without a catch or a
+        # direct shot. Require actual forward travel beyond the original
+        # flight, as in human replay supervision. Never use a later touch
+        # to supply the missing distance or relabel an existing scoring ball.
+        redirect = (receive & struck & advance & ~existing & ~shot & (gain > 180.)
+                    & (quality > 0.) & live)
+        receive &= shot | (carry & advance) | redirect
         new = receive.any(-1, keepdim=True)
 
         # The latest receiver may settle and strike, or supply a new pass.
@@ -127,9 +135,20 @@ class Passing:
         self.confirmed.masked_fill_(new, False)
         intact = self.receiver & safe & ((hits == 0) | solo)
         moving = (f.cars[..., 4]*self.direction >= 100.) & (f.ball[:, 4:5]*self.direction >= 100.)
-        self.confirmed.logical_or_((intact & ((held & moving) | shot)).any(-1, keepdim=True))
-        valid = ((self.left > 0) & (intact & (carry | self.confirmed | scored)).any(-1, keepdim=True)
+        starting = redirect.any(-1, keepdim=True)
+        self.arrival_y.copy_(torch.where(starting, f.ball[:, 1:2], self.arrival_y))
+        self.arrival_vy.copy_(torch.where(starting, 6000.*x[:, :1, 19], self.arrival_vy))
+        continuing = (self.redirect > 0) & (hits == 0) & live
+        self.redirect.add_(1).mul_(continuing).masked_fill_(starting, 1)
+        travel = (f.ball[:, 1:2]-self.arrival_y)*self.direction
+        verified = ((self.redirect == 7) & (travel >= 240.) &
+                    (travel-self.arrival_vy*self.direction*(6./HZ) > 52.) &
+                    (f.ball[:, 4:5]*self.direction > 100.))
+        self.confirmed.logical_or_((intact & ((held & moving) | shot | verified)).any(-1, keepdim=True))
+        pending = (self.redirect > 0) & (self.redirect < 7)
+        valid = ((self.left > 0) & (intact & (carry | self.confirmed | scored | pending)).any(-1, keepdim=True)
                  & (self.giver & safe).any(-1, keepdim=True))
+        self.redirect.mul_(valid & pending)
         complete = self.giver & valid & self.confirmed
         # Preserve the original paid passer through relays. The team's
         # delivery budget is shared, but only that passer used part of

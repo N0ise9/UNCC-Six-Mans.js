@@ -22,7 +22,7 @@ from league_ball_blend import Blender
 from league_interactions import Interactions, WARMUP as INTERACTION_WARMUP
 from league_tactics import Tactics, WARMUP as TACTICAL_WARMUP
 
-REWARD_VERSION = 3
+REWARD_VERSION = 4  # Verified redirects and counterattack cover on advancing handoffs.
 
 
 WINDOW = 64

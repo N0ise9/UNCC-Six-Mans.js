@@ -878,6 +878,21 @@ function teamworkSnapshot(data, learner) {
       data.history.length > 12 || !record(data.practice)) return;
   const styles = ["aggressive","passive","erratic"];
   const skills = ["rotation","cover","spacing","passing","receiving","transition","discipline","aerial"];
+  const readCounts = (result, legacy = false) => {
+    if (!count(result?.fields) || !record(result.counts)) return;
+    const counts = {};
+    for (const skill of skills) {
+      const pair = result.counts[skill];
+      if (legacy && skill === "aerial" && pair === undefined) {
+        counts[skill] = [0,0];
+        continue;
+      }
+      if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(count) ||
+          pair[0] > pair[1] || pair[1] > result.fields) return;
+      counts[skill] = pair.slice();
+    }
+    return counts;
+  };
   const {batches,fields,optimized,byMode,byPartner} = data.practice;
   const breakdown = (source, keys) => {
     if (!record(source) || !keys.every(k => count(source[k] ?? 0)) ||
@@ -892,34 +907,40 @@ function teamworkSnapshot(data, learner) {
     if ([launches,high,frames].every(count) && high <= launches) practice.aerials = {launches,high,frames};
   }
   if (record(data.practice.passes)) {
-    const {passes,frames} = data.practice.passes;
-    if ([passes,frames].every(count)) practice.passes = {passes,frames};
+    const {passes,frames,rotations,rotationFrames} = data.practice.passes;
+    if ([passes,frames].every(count)) {
+      practice.passes = {passes,frames};
+      if ([rotations,rotationFrames].every(count))
+        Object.assign(practice.passes, {rotations,rotationFrames});
+    }
+  }
+  // Scored practice starts cover only the current criteria, not the entire
+  // lifetime practice counter or the separately sampled held-out checks.
+  const outcomes = data.practice.outcomes;
+  if (record(outcomes) && count(outcomes.criteria) && outcomes.criteria > 0 &&
+      count(outcomes.batches) && outcomes.batches <= batches && count(outcomes.fields) &&
+      outcomes.fields <= fields && outcomes.batches <= outcomes.fields &&
+      (outcomes.batches > 0 || outcomes.fields === 0)) {
+    const counts = readCounts(outcomes);
+    if (counts) practice.outcomes = {criteria:outcomes.criteria, batches:outcomes.batches,
+      fields:outcomes.fields, counts};
   }
   const history = [];
   for (const check of data.history) {
-    if (!count(check?.update) || check.update > learner ||
+    const criteria = check?.criteria === undefined ? 1 : check.criteria;
+    if (!count(criteria) || !criteria || !count(check?.update) || check.update > learner ||
         check.update <= (history.at(-1)?.update ?? -1) || !record(check.modes)) return;
     const modes = {2:{},3:{}};
     const names = check.modes[2]?.nexto || check.modes[3]?.nexto ? [...styles,"nexto"] : styles;
     for (const mode of [2,3]) {
       for (const name of names) {
         const result = check.modes[mode]?.[name];
-        if (!count(result?.fields) || !result.fields || !record(result.counts)) return;
-        const counts = {};
-        for (const skill of skills) {
-          const pair = result.counts[skill];
-          if (skill === "aerial" && pair === undefined) {
-            counts[skill] = [0,0];
-            continue;
-          }
-          if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(count) ||
-              pair[0] > pair[1] || pair[1] > result.fields) return;
-          counts[skill] = pair.slice();
-        }
+        const counts = readCounts(result, criteria === 1);
+        if (!counts || !result.fields) return;
         modes[mode][name] = {fields:result.fields, counts};
       }
     }
-    history.push({update:check.update, modes});
+    history.push({update:check.update, criteria, modes});
   }
   return {version:1, practice, history, issue:!!data.issue};
 }

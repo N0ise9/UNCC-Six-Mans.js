@@ -637,6 +637,8 @@ async function verify(firstVisit, skills, checkSpectator) {
     const two={aggressive:run(7,10),passive:run(0,20),erratic:run(5,10),nexto:run(8,10)};
     const three={aggressive:run(8,10),passive:run(10,10),erratic:run(10,10),nexto:run(2,10)};
     const scripts={aggressive:run(1,10),passive:run(5,10),erratic:run(4,10)};
+    report.practice.outcomes={criteria:2,batches:1,...run(1,8)};
+    Object.assign(report.practice.passes,{rotations:12,rotationFrames:133});
     report.history=[{update:420,modes:{2:prior,3:prior}},{update:520,modes:{2:scripts,3:scripts}},
       {update:620,modes:{2:two,3:three}}];
     await publish(()=>skills.childElementCount===8,"Missing completed team check");
@@ -650,9 +652,16 @@ async function verify(firstVisit, skills, checkSpectator) {
       panel.innerText.includes("2,480 decisions") && panel.innerText.includes("87 at 700+") &&
       panel.innerText.includes("23 completed passes") && panel.innerText.includes("484 passer and receiver decisions"),
       "Team comparison included different partners or mixed practice into results");
+    const training = byId("leagueTeamPractice");
+    check(panel.innerText.includes("Previous criteria") && training.innerText.includes("Training results") &&
+      training.innerText.includes("64 starts under current criteria") && training.innerText.includes("Rotate out 12.5% (1 / 8)") &&
+      training.innerText.includes("Passing —") && training.innerText.includes("Receiving 33.3% (1 / 3)") &&
+      training.innerText.includes("12 rotations") && training.innerText.includes("133 decisions"),
+      "Team practice mixed in unscored fields, held-out successes or replay demonstrations");
     change("leagueTeamPartner","aggressive");
     check(tables.innerText.includes("G520") && tables.innerText.includes("+60 pp") && visible("leagueTeamCaution") &&
-      skills.children[4].textContent.includes("33.3%*"),"Partner comparison ignored filter or overstated small samples");
+      skills.children[4].textContent.includes("33.3%*") && training.innerText.includes("All partners"),
+      "Partner comparison ignored filter, filtered training totals or overstated small samples");
     const partner=byId("leagueTeamPartner");
     partner.focus({preventScroll:true});
     report.issue=true;
@@ -669,11 +678,17 @@ async function verify(firstVisit, skills, checkSpectator) {
       }
     }
     change("leagueTeamPartner","nexto");
-    report.history.push({update:720,modes:{2:scripts,3:scripts}});
+    report.history.push({update:720,criteria:2,modes:{2:scripts,3:scripts}});
     report.issue=false;
     await publish(()=>panel.innerText.includes("G720"),"No team check without Nexto");
     check(!visible("leagueTeamIssue") && partner.value==="all" && partner.lastElementChild.disabled &&
       !/NaN|undefined|Infinity|null/.test(panel.textContent),"Team check kept a missing partner");
+    check(!tables.innerText.includes("G520") && !tables.innerText.includes("Change") &&
+      !panel.innerText.includes("Previous criteria"),"Compared results across different scoring criteria");
+    report.history.push({update:820,criteria:2,modes:{2:scripts,3:scripts}});
+    await publish(()=>tables.innerText.includes("G820"),"No second check after the criteria changed");
+    check(tables.innerText.includes("G720") && tables.innerText.includes("Change"),
+      "Team comparison did not resume under matching criteria");
     details.querySelector("summary").click();
     delete s.teamwork;
     await publish(()=>!visible("leagueTeamwork"),"Stale teamwork report");

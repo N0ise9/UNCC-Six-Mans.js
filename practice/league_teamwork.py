@@ -16,13 +16,27 @@ from league_team_starts import FIELDS, TEST_SEED, build
 INTERVAL = 400
 TICKS = 6*HZ
 HISTORY = 12
+CRITERIA = 2
 
 
 def initial(trained):
-    return dict(version=1, next=trained, history=[],
+    return dict(version=1, criteria=CRITERIA, next=trained, history=[],
                 practice=dict(batches=0, fields=0, optimized=0, byMode={}, byPartner={},
                               aerials=dict(launches=0, high=0, frames=0),
                               passes=dict(passes=0, frames=0)))
+
+
+def record_practice(practice, fields, counts):
+    """Track observed conversions in practice apart from human labels and tests."""
+    totals = practice.get("outcomes")
+    if totals is None or totals["criteria"] != CRITERIA:
+        totals = practice["outcomes"] = dict(criteria=CRITERIA, batches=0, fields=0, counts={})
+    totals["batches"] += 1
+    totals["fields"] += fields
+    for skill, (won, known) in counts.items():
+        tally = totals["counts"].setdefault(skill, [0, 0])
+        tally[0] += won
+        tally[1] += known
 
 
 def _lineup(batch, choices):
@@ -58,6 +72,10 @@ class Teamwork:
         self.state = search.setdefault("teamwork", initial(search["trained"]))
         if self.state["version"] != 1:
             raise ValueError("Unknown teamwork history")
+        if self.state.get("criteria", 1) < CRITERIA:
+            # Keep the old results for audit. Establish a fresh comparable
+            # baseline on the next update; never re-score a retired driver.
+            self.state.update(criteria=CRITERIA, next=search["trained"]+1)
         self.archive = home/"competitive/league/champions"
         self.partners = Partners(home, device)
 
@@ -76,8 +94,10 @@ class Teamwork:
         # partner, rival, or held-out trial supplies a PPO update.
         focal, ids = focus(rows, actors, mode)
         del capture, rows
-        return reinforce(student, focal, ends["large"][1][ids],
-                         adjustment=torch.maximum(pref, flight).flatten())
+        result = reinforce(student, focal, ends["large"][1][ids],
+                           adjustment=torch.maximum(pref, flight).flatten())
+        record_practice(self.state["practice"], len(actors), counts)
+        return result
 
     @torch.no_grad()
     def assess(self, sim, student, champion, trained, update, stopped):
@@ -102,7 +122,8 @@ class Teamwork:
                                                 TEST_SEED, scene, evaluation=True)
         # Publish only complete reports. Keep these counts out of simulation
         # time, skill allocation, learning rate and promotion statistics.
-        self.state["history"] = (self.state["history"]+[dict(update=update, modes=modes)])[-HISTORY:]
+        check = dict(update=update, criteria=CRITERIA, modes=modes)
+        self.state["history"] = (self.state["history"]+[check])[-HISTORY:]
         self.state["next"] = trained+INTERVAL
         self.state.pop("issue", None)
 

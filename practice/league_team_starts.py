@@ -14,7 +14,7 @@ TEST_SEED = 518745
 KINDS = ("release", "receive", "challenge", "rotate", "cover", "handoff", "loft", "cross")
 
 
-def _scene(rng, kind):
+def _scene(rng, kind, *, developing=False):
     side = rng.choice((-1., 1.))
     draw = rng.uniform
     bx, by = draw(-1350., 1350.), draw(-1400., 1400.)
@@ -43,6 +43,22 @@ def _scene(rng, kind):
         actor = car(vx*t-distance*cos(heading), vy*t-distance*sin(heading), speed,
                     heading=heading, turn=.18, fuel=draw(56., 98.))
         partner = car(-side*draw(1000., 1850.), draw(-2690., -1510.), draw(300., 1040.))
+    elif kind in ("release", "receive") and developing:
+        # A moving runner can cut across a diagonal feed. Place both
+        # approaches around a possible meeting point. The giver still has
+        # to strike the ball and the runner must adjust to the real flight.
+        bx, by = side*draw(1400., 2300.), draw(-1600., 700.)
+        ball = (bx, by, 93.15, draw(-60., 60.), draw(-50., 100.), 0.)
+        angle = pi/2+side*draw(.64, 1.14)
+        distance, speed = draw(460., 720.), draw(780., 1220.)
+        giver = car(-distance*cos(angle), -distance*sin(angle), speed, turn=.07)
+        path = draw(1450., 2090.)
+        heading = pi/2+side*draw(-.36, .48)
+        pace = draw(260., 680.)
+        run = pace*((distance-155.)/(speed+200.)+path/1700.)
+        runner = car(path*cos(angle)-run*cos(heading), path*sin(angle)-run*sin(heading),
+                     pace, heading=heading, turn=.14)
+        actor, partner = (giver, runner) if kind == "release" else (runner, giver)
     elif kind in ("release", "receive"):
         bx, by = side*draw(1320., 2360.), draw(-1050., 1170.)
         ball = (bx, by, 93.15, draw(-180., 180.), draw(-90., 340.), 0.)
@@ -54,11 +70,19 @@ def _scene(rng, kind):
         actor, partner = (giver, runner) if kind == "release" else (runner, giver)
     elif kind == "challenge":
         partner = car(side*draw(120., 490.), -draw(490., 890.), draw(810., 1430.))
-        actor = car(-side*draw(320., 710.), -draw(580., 1200.), draw(610., 1320.))
+        # Let the second car see the commitment and brake or turn before
+        # entering the 1100-unit cut zone. A continued charge can still fail.
+        actor = car(-side*draw(320., 670.), -draw(1420., 1640.), draw(640., 1120.))
     elif kind == "rotate":
         ball = (bx, by, 93.15, draw(-290., 290.), -draw(450., 1210.), 0.)
-        actor = car(side*draw(370., 1000.), draw(180., 770.), draw(280., 1120.),
-                    heading=pi/2+side*draw(.4, 1.9), fuel=draw(0., 22.))
+        if developing:
+            # Vary how far into the turn the car is. It still starts
+            # beyond the ball and outside any valid support position.
+            actor = car(side*draw(660., 1130.), draw(155., 410.), draw(260., 780.),
+                        heading=-pi/2+side*draw(-.4, 1.2), fuel=draw(0., 34.))
+        else:
+            actor = car(side*draw(370., 1000.), draw(180., 770.), draw(280., 1120.),
+                        heading=pi/2+side*draw(.4, 1.9), fuel=draw(0., 22.))
         partner = car(-side*draw(180., 620.), -draw(1110., 1850.), draw(750., 1370.))
     elif kind == "cover":
         by = draw(-1860., -330.)
@@ -71,7 +95,10 @@ def _scene(rng, kind):
                       heading=atan2(-1., side))
         actor = car(-side*draw(390., 980.), -draw(1210., 2130.), draw(660., 1350.))
 
-    challenger = car(draw(-1180., 1180.), draw(1140., 2470.), draw(430., 1220.))
+    if developing and kind in ("release", "receive", "rotate"):
+        challenger = car(draw(-950., 950.), draw(2250., 3200.), draw(340., 940.))
+    else:
+        challenger = car(draw(-1180., 1180.), draw(1140., 2470.), draw(430., 1220.))
     keeper = car(-bx+draw(-1030., 1030.), draw(3360., 4670.)-by, draw(20., 730.), turn=.85)
     return actor, partner, challenger, keeper, ball
 
@@ -98,8 +125,11 @@ def build(mode, seed, device, *, evaluation, frames=None):
         team = (i//len(KINDS)+i) % 2
         seat = rng.randrange(mode)
         actors.append(team*mode + seat)
+        # In each set of four, keep one of each difficulty even when the
+        # middle two starts are replaced by scenes from real training data.
+        developing = i//len(KINDS) % 4 in (0, 1)
         for _ in range(100):
-            actor, partner, rival, keeper, ball = _scene(rng, kind)
+            actor, partner, rival, keeper, ball = _scene(rng, kind, developing=developing)
             attacking, defending = [actor, partner], [rival, keeper]
             if mode == 3:
                 # A third player in a supporting lane, sometimes already

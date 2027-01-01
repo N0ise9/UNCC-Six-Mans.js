@@ -314,7 +314,30 @@ test("teamwork keeps training fields separate from held-out partner counts and n
   assert.equal(read.history[0].modes[3].champion,undefined);
   assert.deepEqual(read.history[0].modes[2].nexto.counts.aerial,[1,4]);
   assert.deepEqual(read.history[0].modes[3].passive.counts.passing,[0,0]);
+  assert.equal(read.history[0].criteria,1);
+  assert.equal(read.practice.outcomes,undefined);
   assert.equal(JSON.stringify(read).includes("private"),false);
+  teamwork.history.push({...teamwork.history[0],update:600,criteria:2});
+  Object.assign(practice.passes,{rotations:11,rotationFrames:36});
+  const outcomes = practice.outcomes = {criteria:2,batches:1,fields:64,
+    counts:{...counts,rotation:[1,13],passing:[3,5]},state:"private"};
+  const revised = project();
+  assert.deepEqual(revised.history.map(x=>x.criteria),[1,2]);
+  assert.deepEqual(revised.practice.passes,{passes:18,frames:266,rotations:11,rotationFrames:36});
+  assert.deepEqual(revised.practice.outcomes.counts.rotation,[1,13]);
+  assert.deepEqual(revised.history[1].modes[2].nexto.counts.rotation,[10,30]);
+  assert.equal(revised.practice.outcomes.fields,64);
+  assert.equal(JSON.stringify(revised).includes("private"),false);
+  for (const bad of [{criteria:0},{batches:4},{fields:193},{counts:{...counts,passing:[3,2]}},
+                     {counts:{...counts,receiving:[0,65]}},{counts:{...counts,aerial:undefined}}]) {
+    practice.outcomes = {...outcomes,...bad};
+    assert.equal(project().practice.outcomes,undefined);
+    assert.equal(project().history.length,2);
+  }
+  practice.passes.rotationFrames = -5;
+  assert.deepEqual(project().practice.passes,{passes:18,frames:266});
+  teamwork.history.pop();
+  delete practice.outcomes;
   delete partners.nexto;
   delete counts.aerial;
   practice.aerials.high=272;
@@ -327,6 +350,7 @@ test("teamwork keeps training fields separate from held-out partner counts and n
   }
   for (const change of [
     {history:[{...saved.history[0],update:617}]}, {history:[saved.history[0],saved.history[0]]},
+    {history:[{...saved.history[0],criteria:null}]}, {history:[{...saved.history[0],criteria:1.5}]},
     {history:[{update:516,modes:{2:saved.history[0].modes[2]}}]},
     {practice:{...saved.practice,fields:128}}, {history:Array(13).fill(saved.history[0])}
   ]) {

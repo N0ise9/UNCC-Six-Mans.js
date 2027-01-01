@@ -9773,11 +9773,11 @@ header>.right{max-width:490px}
     if(p.drillIssue)grid.append(el('p','Latest driving test unavailable. Showing the last complete test.','amber'));
   }
   const teamSkills=[
-    ['rotation','Rotate out','Leave the play when beaten and a teammate is ahead.'],
+    ['rotation','Rotate out','Get back into support or cover a counter when a teammate takes over.'],
     ['cover','Goal cover','Cover the last defensive lane or make the save.'],
     ['spacing','Spacing','Stay in range behind a committed teammate.'],
-    ['passing','Passing','Set up controlled progress or a shot by a teammate.'],
-    ['receiving','Receiving','Make a productive touch on an incoming pass.'],
+    ['passing','Passing','Find an open teammate who controls the ball upfield, redirects it forward or shoots.'],
+    ['receiving','Receiving','Meet the pass and turn it into control, a forward redirect or a shot.'],
     ['transition','Take over','Step in when a teammate leaves a playable ball.'],
     ['discipline','Yield the play','Avoid a double commit when a teammate has priority.'],
     ['aerial','High aerials','Launch from the ground, reach the ball first at 700+ units and advance, shoot, pass or save.']
@@ -9802,9 +9802,20 @@ header>.right{max-width:490px}
     training.append(el('h3','Mixed-partner practice'),el('p',fmt(practice.batches)+' batches · '+
       fmt(practice.byMode[2])+' starts in 2v2 · '+fmt(practice.byMode[3])+' in 3v3 · '+
       fmt(practice.optimized)+' examples optimized'),mix);
-    const aerials=practice.aerials;
-    if(practice.passes)training.append(el('p','Passing replay practice · '+fmt(practice.passes.passes)+
-      ' completed passes · '+fmt(practice.passes.frames)+' passer and receiver decisions given extra weight'));
+    const {aerials,passes,outcomes}=practice;
+    if(outcomes?.fields){
+      const line=el('div',null,'inline');
+      line.append(el('b','Training results'),el('small',fmt(outcomes.fields)+' starts under current criteria · All partners'));
+      for(const [key,label] of [['rotation','Rotate out'],['passing','Passing'],['receiving','Receiving']]){
+        const [hit,n]=outcomes.counts[key];
+        line.append(el('span',label+' '+pc(hit,n)+(n?' ('+fmt(hit)+' / '+fmt(n)+')':'')));
+      }
+      training.append(line);
+    }
+    if(passes)training.append(el('p','Human replay examples · '+fmt(passes.passes)+
+      ' completed passes · '+fmt(passes.frames)+' passer and receiver decisions given extra weight'));
+    if(number(passes?.rotations)&&number(passes.rotationFrames))training.append(el('p','Human replay examples · '+
+      fmt(passes.rotations)+' rotations · '+fmt(passes.rotationFrames)+' decisions given extra weight'));
     if(aerials)training.append(el('p','Aerial replay practice · '+fmt(aerials.launches)+' human aerials at 400+ units · '+
       fmt(aerials.high)+' at 700+ · '+fmt(aerials.frames)+' decisions given extra weight'));
     const scope=$('leagueTeamScope'),comparison=$('leagueTeamComparison');
@@ -9818,12 +9829,14 @@ header>.right{max-width:490px}
     filter.querySelector('[value="nexto"]').disabled=!hasNexto;
     if(filter.value==='nexto'&&!hasNexto)filter.value='all';
     const all=filter.value==='all',names=all?Object.keys(latest.modes[2]):[filter.value];
-    // Match the selected partner mix and number of test fields. An absent
-    // Nexto check must not turn a different mix into a performance change.
-    const prior=data.history.findLast(row=>row.update<latest.update&&[2,3].every(mode=>
+    // Keep old tests in history without treating a scoring or roster change
+    // as improvement. Reports from before criteria were recorded are v1.
+    const criteria=latest.criteria??1;
+    const prior=data.history.findLast(row=>row.update<latest.update&&(row.criteria??1)===criteria&&[2,3].every(mode=>
       (!all||Object.keys(row.modes[mode]).length===names.length)&&
       names.every(k=>row.modes[mode][k]?.fields===latest.modes[mode][k].fields)));
-    scope.textContent='Held-out G'+fmt(latest.update)+' · No effect on promotion';
+    scope.textContent='Held-out G'+fmt(latest.update)+
+      (outcomes&&outcomes.criteria!==criteria?' · Previous criteria':'')+' · No effect on promotion';
     const total=(row,mode,key)=>[0,1].map(i=>sum(names,k=>row.modes[mode][k].counts[key][i]));
     const tables={2:[],3:[]};
     for(const [key,name,description] of teamSkills){
@@ -9849,7 +9862,7 @@ header>.right{max-width:490px}
       skills.append(line);
     }
     comparison.textContent='Each skill counts successes out of eligible opportunities. A dash in the score means no opportunity. '+
-      (prior?'Change requires at least 10 opportunities in both checks.':'Waiting for a second check with the same partners.');
+      (prior?'Change requires at least 10 opportunities in both checks.':'Waiting for a second check with the same partners and criteria.');
     for(const mode of [2,3]){
       const panel=el('div'),heading=format(mode)+' · '+fmt(sum(names,k=>latest.modes[mode][k].fields))+' test starts';
       panel.append(el('h3',heading),leagueGrid(heading,['Skill','G'+fmt(latest.update),

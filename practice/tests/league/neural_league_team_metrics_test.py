@@ -4,6 +4,7 @@ from unittest import TestCase
 import torch
 
 from league_design_sim import Step
+from league_passing import RECEPTION
 from league_rewards import KEYS
 from league_team_metrics import measure
 
@@ -49,6 +50,7 @@ class Scene:
         self.x[8:, :, :, 19] = 1400./6000.
         self.touches[19, self.roster, receiver] = True
         self.credits[21, self.roster, sender, KEYS.index("pass")] = .08
+        self.credits[21, self.roster, receiver, KEYS.index("pass")] = RECEPTION
 
     def score(self, *, static=False):
         x = self.x.flatten(1, 2).clone()

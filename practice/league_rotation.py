@@ -4,6 +4,12 @@ import torch
 from gpu_match import HZ
 
 
+def lane_cover(feed, lateral, depth, gap, y, z, vy):
+    """A second defender can protect the counter without chasing the clearance."""
+    return (feed & (lateral <= 950.) & (depth > 400.) & (gap <= 3000.)
+            & (y > -5120.) & (z < 450.) & (vy >= -350.))
+
+
 class Rotation:
     def __init__(self, f):
         size = f.c // 2
@@ -21,6 +27,7 @@ class Rotation:
             torch.zeros_like(self.overrun) for _ in range(4))
         self.cut_window = torch.zeros_like(f.touched, dtype=torch.bool)
         self.paid = torch.zeros_like(self.cut_window)
+        self.handoff = torch.zeros_like(self.retreat)
         self.support_origin = torch.zeros_like(f.cars[..., :2])
         self.support_target = torch.zeros_like(self.support_origin)
         self.rescue_origin = torch.zeros_like(f.cars[..., :3])
@@ -31,7 +38,7 @@ class Rotation:
     def reset(self):
         for state in (self.overrun, self.crowd, self.ready, self.cut, self.cooldown,
                       self.involved, self.retreat, self.origin, self.feed, self.finish, self.excused,
-                      self.blocked, self.cut_window, self.returned, self.paid,
+                      self.blocked, self.cut_window, self.returned, self.paid, self.handoff,
                       self.support_origin, self.support_target,
                       self.rescue, self.guarded, self.rescue_origin,
                       self.net_ticks, self.net_position, self.net_nose, self.net_idle):
@@ -205,8 +212,8 @@ class Rotation:
         clear = support & lead.any(-1) & ~cutting & ~self.cut_window & ~touch
         if collision is not None:
             clear &= ~collision
-        room = (clear & separated & (depth > 250.) & (gap >= 800.)
-                & (gap <= 3000.+800.*cover) & (eta <= 2.5))
+        spaced = clear & separated & (depth > 250.) & (gap >= 800.) & (gap <= 3000.+800.*cover)
+        room = spaced & (eta <= 2.5)
         # A new focal or opposing touch opens a new play. Swapping roles,
         # crossing a threshold twice or a partner tapping cannot refill it.
         lost = (self.rivals & touch[:, None, :]).any(-1)
@@ -249,10 +256,19 @@ class Rotation:
                  & (gap > 320.) & (gap < 2100.))
         self.origin.copy_(torch.where(start, y, self.origin))
         self.retreat.sub_(1).clamp_min_(0).masked_fill_(start, 2*HZ)
-        abandoned = (lead & (closing < -180.)[:, None, :] & (self.feed == 0)[:, None, :]).any(-1)
+        # Preserve an advancing teammate's actual hit only during this
+        # rotation. Another contact or the ball coming back ends the link.
+        sent = leader & touch & (touch.sum(-1, keepdim=True) == 1) & progress & (upfield > 350.)
+        self.handoff.sub_(1).clamp_min_(0).masked_fill_(touch.any(-1, keepdim=True), 0)
+        self.handoff.masked_fill_(sent, 2*HZ).mul_(active & ~danger & (upfield > 0.))
+        # Both counters start at two seconds. An older hit cannot qualify.
+        fed = mates & (self.handoff[:, None, :] >= self.retreat[..., None]) & (self.retreat > 0)[..., None]
+        abandoned = (lead & (closing < -180.)[:, None, :] & ~fed).any(-1)
         self.retreat.mul_(clear & ~abandoned & ~lost)
-        engaged = (lead & (self.involved > 0)[:, None, :]).any(-1)
-        back = (self.retreat > 0) & room & engaged & (self.origin-y >= 450.)
+        engaged = (lead & (self.involved > 0)[:, None, :]).any(-1) | fed.any(-1)
+        guarded_lane = lane_cover(fed.any(-1), lateral, depth, gap, y, pos[..., 2], velocity[..., 1])
+        back = ((self.retreat > 0) & spaced & ((eta <= 2.5) | guarded_lane)
+                & engaged & (self.origin-y >= 450.))
         self.returned.add_(1).clamp_max_(3).mul_(back)
         yielded = self.returned == 3
         self.involved.masked_fill_(start | yielded, 0)
