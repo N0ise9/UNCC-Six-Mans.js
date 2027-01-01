@@ -12,7 +12,7 @@ from match_freedom import _parameters
 
 
 class Launch:
-    def __init__(self, moves, cleared, sides, size):
+    def __init__(self, moves, cleared, sides, size, *, mirror=False):
         device = sides.device
         self.lines = torch.tensor(SPAWNS, device=device)
         self.launches, _, _, self.w1, self.b1, self.w2, self.b2 = (
@@ -22,6 +22,11 @@ class Launch:
         # Use only the all-competitive fields. One team faces the saved
         # launch and the other takes it. Alternate colors on every restart.
         self.fields = sides.all(1)
+        # The last competitive field is recorded for Brain. Use the same
+        # kickoff handoff for both teams there as in the LAN learner.
+        self.mirror = torch.zeros_like(self.fields)
+        if mirror:
+            self.mirror[-1] = True
         self.color = torch.arange(len(sides), device=device) % 2
         self.team = torch.arange(size*2, device=device)//size
         self.epsilon = self.launches.new_tensor([.02, .02, .002, .002, .002])
@@ -43,7 +48,7 @@ class Launch:
         initial = self.fresh[:, None]
         line = (x[..., :1]*4100.).round()
         gap, row = (line-self.lines).abs().min(-1)
-        take = (self.fields[:, None] & (self.color[:, None] == self.team) & (opening == 0)
+        take = (self.fields[:, None] & (self.mirror[:, None] | (self.color[:, None] == self.team)) & (opening == 0)
                 & (gap <= 64) & (x[..., 3:6].norm(dim=-1)*2300. <= 300.) & self.allowed[row])
         self.row.copy_(torch.where(initial, row, self.row))
         index = torch.where(initial, torch.where(take, 0, STEPS), self.index)

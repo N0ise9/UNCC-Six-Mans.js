@@ -16,7 +16,7 @@ def _evaluate():
     torch.set_num_threads(1)
     snapshot = torch.load(BytesIO(sys.stdin.buffer.read()), map_location="cpu", weights_only=True)
     with torch.no_grad():
-        scores = drills(snapshot)
+        scores = drills(snapshot, pace=True)
     print(json.dumps([snapshot["update"], scores], allow_nan=False))
 
 

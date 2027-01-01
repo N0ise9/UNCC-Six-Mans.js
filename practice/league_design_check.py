@@ -84,11 +84,14 @@ def packet(model, update, template):
                 design=export)
 
 
-def drills(snapshot):
-    report = league_competency.evaluate(snapshot)
-    return dict(approaches=report["left"]["hits"]+report["right"]["hits"],
-                recovery=report["recovery"]["hits"], defense=report["defense"]["hits"],
-                positioning=report["positioning"]["hits"])
+def drills(snapshot, *, pace=False):
+    report = league_competency.evaluate(snapshot, pace=pace)
+    scores = dict(approaches=report["left"]["hits"]+report["right"]["hits"],
+                  recovery=report["recovery"]["hits"], defense=report["defense"]["hits"],
+                  positioning=report["positioning"]["hits"])
+    if pace:
+        scores.update({key: report[key]["hits"] for key in ("quickApproach", "quickRecovery")})
+    return scores
 
 
 def compare(home, pool, capacity, jobs, candidate, champion, scores, stopping, record, practice=None):

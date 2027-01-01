@@ -287,6 +287,9 @@ function project(row, source) {
   return { version, source, driver, generation, updated, rival, side, mode, frames,
     ...(teamSizes ? { teamSizes } : {}),
     ...(match ? { match } : {}),
+    ...(match && typeof row.competitive === "boolean" ? { competitive: row.competitive } : {}),
+    ...(lan && design && ["champion", "league"].includes(row.lanDriver) &&
+      count(row.lanUpdate) && row.lanUpdate < generation ? {lanDriver:row.lanDriver, lanUpdate:row.lanUpdate} : {}),
     ...(audit ? { shadowAudit:audit } : {}),
     ...(review ? { shadowReview:review } : {}),
     ...(design ? { architecture:row.architecture, hiddenWidth:row.hiddenWidth } : {}),

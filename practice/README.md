@@ -41,7 +41,8 @@ The practice data directory defaults to `%LOCALAPPDATA%\Norm Practice` and may p
 | Path | Purpose |
 | --- | --- |
 | `competitive/league/large-training.pt` | Resume the learner, optimizers, replay cursor and incomplete checks |
-| `competitive/league/large-champion.npz` | Published LAN driver |
+| `competitive/league/large-champion.npz` | Latest approved LAN champion, the default driver |
+| `competitive/league/large-learner.npz` | Optional LAN preview of the most recently exported learner |
 | `competitive/league/champions/` | Previous approved drivers |
 | `competitive/league/Sources.txt` | Optional independent replay locations, one absolute directory per line. Lines starting with `#` are comments |
 | `competitive/status.json` | Latest training report |

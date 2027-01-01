@@ -78,7 +78,7 @@ export function parseLanRoute(url) {
   if (!url.startsWith("/lan/save/")) return null;
   const choices = url.slice("/lan/save/".length).split("/");
   if (choices.length !== 2 && !(choices.length === 3 &&
-      ["champion", "learner", "protected", "standard"].includes(choices[2]))) return null;
+      ["champion", "league", "learner", "protected", "standard"].includes(choices[2]))) return null;
   return choices.slice(0, 2).every(id => lanChoice.test(id)) ? ["save", ...choices] : null;
 }
 

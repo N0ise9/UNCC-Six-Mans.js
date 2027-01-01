@@ -12,6 +12,7 @@ from gpu_match import Clock, HZ, SECONDS
 from league_brain import MatchFeed
 import league_memory
 import league_execution as execution
+import league_decision_review as review
 import league_launch
 from league_design_sim import Practice, Step, distribution, settle_demos, starts
 from league_large_lessons import reinforce
@@ -88,7 +89,7 @@ class Regulation:
             self.competitive = lineup.flatten()
             self.sides = lineup[:, ::size]
             reference = getattr(student, "launch_reference", None)
-            self.launch = league_launch.Launch(*reference, self.sides, size) if reference else None
+            self.launch = league_launch.Launch(*reference, self.sides, size, mirror=True) if reference else None
             self.comparison = self.history.new_zeros(4, dtype=torch.long)
             self.opening = obs.spawn_role(f.cars)
             self.constants = obs._constants(f.device, f.c)
@@ -289,7 +290,10 @@ class LeaguePractice:
                         warnings.warn(f"Running ordinary GPU self-play after capture failed: {exc}")
                         self.pool[mode] = Regulation(mode, student, seed, seats=SEATS*GROUP, capture=False)
                 game = self.pool[mode]
-                trace = self.feed.select(viewer, mode, game.timer, scene, exploring=game.exploring)
+                # Keep the recording on an existing deterministic-vs-deterministic
+                # field. The exploratory fields and their PPO masks are untouched.
+                arena = game.f.n-1 if game.exploring < game.f.n else None
+                trace = self.feed.select(viewer, mode, game.timer, scene, competitive_arena=arena)
                 result = game.play(TICKS, trace)
                 if trace:
                     self.feed.advance(trace)
@@ -425,8 +429,16 @@ class LeaguePractice:
                 planning[kind] += 1
                 for name, value in evidence.items():
                     planning[name] = planning.get(name, 0)+value
+        # Use the same pre-PPO driver for every branch. Reuse the existing
+        # fields, including their CUDA graphs, on one in three handovers.
+        lesson = None
+        if (info is not None and handover is not None and handover.held_out is False
+                and planning[kind] % 3 == 0):
+            lesson = review.compare(self.handovers, student, handover, rows, seed)
         samples, optimized, steps = reinforce(student, rows, bootstrap, adjustment=adjustment,
                                               competitive=game.competitive if game else None)
+        if lesson is not None:
+            stats.update(review.teach(student, lesson))
         if game:
             # Keep the playtime counter inclusive of all live seats. Optimizer
             # totals still report only the stochastic actions actually fitted.

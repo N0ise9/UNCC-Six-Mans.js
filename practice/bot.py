@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from ipaddress import ip_address
 from math import isfinite
+from time import monotonic_ns
 
 from rlbot import flat
 from rlbot.interface import RLBOT_SERVER_IP, RLBOT_SERVER_PORT
@@ -147,10 +148,11 @@ class MatchBot(Bot):
     def get_output(self, packet):
         if self.driver is None:
             return flat.ControllerState()
+        received = monotonic_ns()
         with self.session.lock:
-            return self._drive(packet)
+            return self._drive(packet, received)
 
-    def _drive(self, packet):
+    def _drive(self, packet, received):
         session = self.session
         info, players = packet.match_info, packet.players
         phase, now = info.match_phase, info.seconds_elapsed
@@ -194,6 +196,8 @@ class MatchBot(Bot):
         f = observation(self, packet, scores, touched)
         lan = not self.match_config.freeplay
         result = output(self.driver.step(f, roster, lan=lan, bots_only=lan and all(p.is_bot for p in players)))
+        if lan and not session.unavailable and session.diagnostics is not None:
+            session.diagnostics.record(self.driver, f, player, result, info.frame_num, monotonic_ns()-received)
         # One clock per Norm car. An idle or discontinuous packet clears
         # previous, and late packets cannot credit the same interval twice.
         if self.match_config.freeplay or getattr(session, "unavailable", False):

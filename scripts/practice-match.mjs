@@ -645,7 +645,7 @@ export function matchPlaySnapshot(row) {
         count(foundationGeneration) && controlUpdates <= row.generation - foundationGeneration)
       Object.assign(state, { controlMode, controlUpdates, foundationGeneration });
     if (state.controlMode === "learner" && row.autonomous === true && controlUpdates > 0) state.autonomous = true;
-    if (controlMode === "champion" && row.autonomous === true && count(controlUpdates) &&
+    if (["champion", "league"].includes(controlMode) && row.autonomous === true && count(controlUpdates) &&
         count(foundationGeneration) && foundationGeneration + controlUpdates === row.generation)
       Object.assign(state, { controlMode, controlUpdates, foundationGeneration, autonomous:true });
   }

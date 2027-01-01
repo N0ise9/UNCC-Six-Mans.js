@@ -21,7 +21,7 @@ from league_large import Policy
 from league_precision import midpoint
 from match_free_play import Adapter
 from match_freedom import INPUTS, PRESSES, output_for
-from match_live import Driver, Session
+from match_live import Driver, Session, available
 from simulation import Simulation
 
 
@@ -43,6 +43,69 @@ class LargeLive(TestCase):
     def publish(self):
         torch.save(self.winner, self.archive)
         league_live.publish_design(self.folder, self.winner, 55, self.academy)
+
+    def test_learner_is_opt_in_and_shared_by_all_seats_until_rematch(self):
+        self.publish()
+        prior = self.packet.read_bytes()
+        def save(update):
+            snapshot = dict(self.winner, update=update, directSpawns=0)
+            league_live.publish_learner(self.folder, snapshot, 55, self.academy)
+
+        save(920)
+        self.assertEqual(self.packet.read_bytes(), prior)
+        self.assertEqual(Session(self.home).updates, 850)
+        (self.home/"match/lan-teams.json").write_text('{"controlMode":"league"}')
+        self.assertEqual(available(self.home), 975)
+        session = Session(self.home)
+        first = Driver(session)
+        save(921)
+        session.observe(0.)
+        self.assertEqual((session.control_mode, session.updates, session.generation), ("league", 921, 976))
+        session.brain = Mock()
+        session.experience = Mock()
+        sim = Simulation(44, 1)
+        sim.reset("midfield")
+        frame = sim.neural_frame(0)
+        first.step(frame, lan=True, bots_only=True)
+        session.brain.offer.assert_called_once()
+        session.experience.offer.assert_not_called()
+        self.assertEqual(first.actor.moves.direct_spawns, 0)
+        self.assertEqual(first.actor.design.name, "large")
+        self.assertEqual(check.parity(self.model, first.actor.design)["decisions"], 64)
+        save(930)
+        self.assertEqual(available(self.home), 985)
+        session.observe(20.)
+        second = Driver(session)
+        self.assertIs(first.actor, second.actor)
+        self.assertEqual(session.updates, 921)
+        session.observe(21., ended=True)
+        session.observe(22.)
+        self.assertEqual(session.updates, 930)
+        self.assertTrue(first.changed and second.changed)
+        self.assertEqual(self.packet.read_bytes(), prior)
+
+    def test_league_learner_and_approved_export_cannot_substitute_each_other(self):
+        self.publish()
+        selected = self.home/"match/lan-teams.json"
+        selected.write_text('{"controlMode":"league"}')
+        self.assertIsNone(available(self.home))
+        with self.assertRaises(ValueError):
+            league_live.publish_learner(self.folder, fixtures.packet(), 55, self.academy)
+        league_live.publish_learner(self.folder, self.winner, 55, self.academy)
+        session = Session(self.home)
+        session.observe(0.)
+        learner = self.folder/league_live.LEARNER_FILE
+        data = learner.read_bytes()
+        self.flag.unlink()
+        self.assertIsNone(available(self.home))
+        self.flag.touch()
+        learner.write_bytes(self.packet.read_bytes())
+        self.packet.write_bytes(data)
+        self.assertIsNone(available(self.home))
+        self.assertIsNone(league_live.available(self.home))
+        session.observe(1., ended=True)
+        session.observe(2.)
+        self.assertTrue(session.unavailable)
 
     def test_publication_is_bound_to_approval_and_switches_only_between_matches(self):
         league_live.publish_design(self.folder, fixtures.packet(), 55, self.academy)

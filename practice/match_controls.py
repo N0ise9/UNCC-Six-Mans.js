@@ -12,7 +12,8 @@ from match_freedom import Direct, SHAPES
 from match_moves import Moves, SHAPES as MOVE_SHAPES
 from policy import publish_checkpoint
 
-MODES = ("champion", "learner", "protected", "standard")
+LEAGUE_MODES = ("champion", "league")
+MODES = (*LEAGUE_MODES, "learner", "protected", "standard")
 FILE = "controls.npz"
 FROZEN = b"norm-lan-generation="
 MOVE_ARRAYS = 3+len(MOVE_SHAPES)  # launches, matching states, commands and selector
@@ -97,10 +98,10 @@ def lineup(home, generation, standard, *, mode=None, publication=None):
         raise ValueError("Unknown match controller")
     if mode == "standard":
         return default
-    if mode == "champion":
-        # Do not silently substitute an untested or assisted controller.
+    if mode in LEAGUE_MODES:
+        # An explicit league choice must never fall back to a legacy actor.
         from league_live import load
-        base, update, actor = load(home, generation)
+        base, update, actor = load(home, generation, learner=mode == "league")
         if publication is not None:
             publication.update(generation=generation, driver=base+update)
         return base+update, standard, actor, mode, update, base

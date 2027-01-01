@@ -9,6 +9,7 @@ from league_progress_drills import DrillWorker
 INTERVAL = 100
 RECENT, ARCHIVE = 96, 64
 DRILLS = dict(approaches=120, recovery=18, defense=24, positioning=24)
+PACED = dict(**DRILLS, quickApproach=120, quickRecovery=18)
 AXES = ("steer", "throttle", "pitch", "yaw", "roll")
 
 
@@ -28,6 +29,17 @@ def replay_scores(result):
             scores[key+"Precision"] = round(hits/guesses, 6)
     for window in plan["horizons"]:
         scores["forecast"+str(window["ms"])] = window["brier"]
+    jump = result.get("secondJump")
+    if jump and jump["games"] == 9:
+        if jump["presses"]:
+            scores["secondTiming"] = round(2*jump["timed"]/(jump["presses"]+jump["predicted"]), 6)
+        for name, hits, total in (("dodge", "matchedDirectional", "directional"),
+                                  ("doubleJump", "matchedNeutral", "neutral"),
+                                  ("preserve", "falsePress", "waits"),
+                                  ("backError", "falseBack", "waits")):
+            if jump[total]:
+                rate = jump[hits]/jump[total]
+                scores[name] = round(1.-rate if name == "preserve" else rate, 6)
     return {k: value for k, value in scores.items() if value is not None and isfinite(value)}
 
 
@@ -38,7 +50,7 @@ def record(state, trained, scores):
     row = next(r for r in reversed(rows) if r["trained"] == trained)
     for key, value in scores.items():
         row["values"][key] = value
-        lower = key in (*AXES, "changes") or key.startswith("forecast")
+        lower = key in (*AXES, "changes", "backError") or key.startswith("forecast")
         if key not in best or (value < best[key]["value"] if lower else value > best[key]["value"]):
             best[key] = dict(value=value, trained=trained)
     # Retain the first and most recent checks, thinning only older samples.
@@ -75,8 +87,10 @@ class Progress:
                 return
             update, scores = result
             trained = state["pending"]
-            if (update != self.search["offset"]+trained or set(scores) != DRILLS.keys()
-                    or any(type(n) is not int or not 0 <= n <= DRILLS[k] for k, n in scores.items())):
+            if (update != self.search["offset"]+trained or set(scores) not in (DRILLS.keys(), PACED.keys())
+                    or any(type(n) is not int or not 0 <= n <= PACED[k] for k, n in scores.items())
+                    or scores.get("quickApproach", 0) > scores["approaches"]
+                    or scores.get("quickRecovery", 0) > scores["recovery"]):
                 raise ValueError("Unexpected driving benchmark result")
             record(state, trained, scores)
             state.pop("drillIssue", None)
@@ -96,7 +110,10 @@ class Progress:
         try:
             if self.replays is None:
                 self.replays = ReplayBenchmark(self.home, state.get("keys"))
-            values = replay_scores(self.replays.measure(student, inverse))
+            result = self.replays.measure(student, inverse)
+            values = replay_scores(result)
+            if result.get("secondJump", {}).get("games") == 9:
+                state["secondJump"] = dict(result["secondJump"], trained=trained)
             state["keys"] = self.replays.keys
             record(state, trained, values)
             state.pop("replayIssue", None)

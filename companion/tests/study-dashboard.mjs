@@ -3528,6 +3528,8 @@ async function verify(firstVisit, skills, checkSpectator) {
     await pause(600);
     check(timeline.value==="28"&&nowPlaying()==="Practice update 700"&&byId("brainPause").textContent==="Resume",
       "A newer recording interrupted a paused match");
+    check(visible("brainLatest")&&byId("brainHelp").textContent.includes("queued"),
+      "The newer match was not offered while paused");
     byId("brainPause").click();
     await until(()=>nowPlaying()==="Practice update 701","Autoplay did not cross the first recording boundary");
     check(Number(timeline.value)>=31&&byId("brainUs").textContent==="1"&&
@@ -3547,6 +3549,34 @@ async function verify(firstVisit, skills, checkSpectator) {
     await until(()=>nowPlaying()==="Practice update 900","Next completed game did not autoplay after the final");
     check(byId("brainUs").textContent==="0"&&byId("brainThem").textContent==="0",
       "Next recording inherited the previous winner");
+    // Older recordings can remain cached for an hour and a different
+    // viewer can keep them leased. Never loop backwards through them.
+    const old=recording(game+9,500);
+    old.manifest.updated=movie.manifest.updated-3600000;
+    games.unshift(old);
+    breakdown(4514);
+    await until(()=>byId("brainClock").textContent==="Final","Could not inspect the second final score");
+    byId("brainPause").click();
+    await until(()=>byId("brainStatus").textContent==="Waiting for a new full match",
+      "Replayed an older game instead of waiting for a new completion");
+    await pause(1200);
+    check(byId("brainHelp").textContent.includes("Recording")&&byId("brainPause").textContent==="Replay"&&
+      !visible("brainLatest")&&timeline.value==="4514"&&!chunks.some(c=>c.id===game+9),
+      "Idle polling replayed a previous match or lost the final score");
+    // An older kickoff may reach the final later. Pick completion time
+    // even if the listing arrives unsorted and two matches finish at once.
+    const fresh=recording(game+7,950),newest=recording(game+2,975);
+    fresh.manifest.updated-=1;
+    games.push(fresh,newest);
+    await until(()=>nowPlaying()==="Practice update 975","A later completion did not wake the waiting viewer");
+    check(!chunks.some(c=>c.id===game+7),"A stale queued match won over the newest final");
+    byId("brainPause").click();
+    games.push(recording(game+10,980));
+    byId("refresh").click();
+    await until(()=>visible("brainLatest"),"Cannot jump to a newer recording");
+    byId("brainLatest").click();
+    await until(()=>nowPlaying()==="Practice update 980"&&byId("brainPause").textContent==="Pause",
+      "Jumping to the newest complete recording left playback paused");
     games=[];
     layout();
     auto.checked=priorAuto;
@@ -3632,6 +3662,23 @@ async function verify(firstVisit, skills, checkSpectator) {
     await until(() => !scan.disabled && driver.value === "champion", "Did not default to the league champion");
     check(!driver.disabled && driver.selectedOptions[0].textContent === "Latest league champion #0",
       "Baseline champion did not appear in the picker");
+    check(driver.querySelector('[value="league"]').disabled, "An absent learner could be selected");
+    replies.leagueUpdate = 103;
+    scan.click();
+    await until(() => !scan.disabled, "Could not refresh the learner");
+    check(driver.value === "champion", "Publishing a learner displaced the default champion");
+    change("lanControlMode", "league");
+    save.click();
+    await until(() => !scan.disabled, "Could not save the current league learner");
+    check(calls.at(-1) === "/lan/save/norm/norm/league" && driver.value === "league" &&
+      byId("lanSaved").textContent.includes("Latest league learner #103"), "League learner was confused with legacy");
+    replies.leagueUpdate = 120;
+    window.matchLesson = { ...window.matchLesson, play: { phase: "playing", generation: 203, controlMode: "league", controlUpdates: 103 } };
+    window.fastRevision++;
+    byId("refresh").click();
+    scan.click();
+    await until(() => !scan.disabled && byId("matchPlayState").textContent === "Playing · League learner #103" &&
+      driver.selectedOptions[0].textContent === "Latest league learner #120", "Next save displaced the playing learner");
     change("lanControlMode", "learner");
     save.click();
     await until(() => !scan.disabled, "Could not save the legacy driver");

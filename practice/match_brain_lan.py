@@ -45,6 +45,7 @@ class LanBrain:
         self.tick = self.previous = -1
         self.history = deque(maxlen=6)
         self.observer = None
+        self.league = None
 
     def refresh(self):
         # Called by the existing background heartbeat, never by the driver.
@@ -77,11 +78,13 @@ class LanBrain:
         captured = time_ns()//1_000_000
         try:
             self.pending = self.writer.submit(
-                self._publish, self.last, captured, self.tick, play, weights, generation, frame, observation, command, move)
+                self._publish, self.last, captured, self.tick, play, weights, generation, frame, observation,
+                command, move, self.league)
         except RuntimeError:
             pass  # The writer may have shut down between packets.
 
-    def _publish(self, at, captured, tick, play, weights, generation, frame, observation, command, move=None):
+    def _publish(self, at, captured, tick, play, weights, generation, frame, observation, command,
+                 move=None, league=None):
         now = monotonic()
         if now >= self.until or now-at >= 1.:
             return
@@ -111,6 +114,8 @@ class LanBrain:
             self.history.append(row)
             sizes = _sizes(frame)
             payload = snapshot("lan", weights, generation, "LAN", frame.me.team, max(sizes), list(self.history))
+            if league:
+                payload["lanDriver"], payload["lanUpdate"] = league
             if sizes[0] != sizes[1]:
                 payload["teamSizes"] = sizes
             payload["updated"] = captured

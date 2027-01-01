@@ -109,6 +109,31 @@ class PhaseTwoTeamsTests(TestCase):
         (self.folder / "playing.json").write_text(json.dumps(
             dict(version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(), generation=77)))
 
+    def test_league_learner_is_distinct_from_the_legacy_option_and_next_save(self):
+        lineup = ("norm", self.codes["Example"])
+        update = 241
+        def available(home, *, learner=False):
+            return (123, 150) if not learner else (123, update) if update is not None else None
+
+        with patch("league_live.available", side_effect=available):
+            saved = dashboard(lineup, home=self.home, pack=self.pack, control_mode="league")
+            self.assertEqual((saved["controlMode"], saved["championUpdate"], saved["leagueUpdate"]),
+                             ("league", 150, 241))
+            teams, cfg, packet = self.dispatch(lineup)
+            teams.observe(cfg, packet, True, 101)
+            (self.folder/"playing.json").write_text(json.dumps(dict(
+                version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(),
+                generation=364, controlMode="league", autonomous=True,
+                controlUpdates=241, foundationGeneration=123)))
+            update = 309
+            state = self.request()
+            self.assertEqual(state["active"]["blue"], "Norm · League learner 241")
+            self.assertEqual((state["controlMode"], state["leagueUpdate"]), ("league", 309))
+            update = None
+            with self.assertRaisesRegex(LineupError, "learner is unavailable"):
+                dashboard(lineup[::-1], home=self.home, pack=self.pack, control_mode="league")
+            self.assertEqual(selection(self.home), lineup)
+
     def test_only_occupied_bot_seats_require_a_driver_and_report_playing(self):
         self.request("norm", self.codes["Example"])
         self.available.return_value = None

@@ -9,7 +9,13 @@
 3. Host LAN Soccar on this PC with built-in bots off. Pick a size both bots support. Join a team or spectate while guests play. Each team's selected bot fills every open slot up to 3v3. Bots make room for players and fill vacancies when they leave. For bot-only play, spectate with both teams empty for 30 seconds.
 4. **Stop watcher** ends automatic joining and leaves the game and trainer running. The command launcher accepts `--stop` and a read-only `--check`.
 
-**Latest league champion** is the default when published, unless another driver was explicitly selected. All Norm seats keep the same version through the match. A newly promoted champion becomes available at the next match or rematch. An invalid champion export blocks that selection. **Legacy match learner**, **Protected** and **Standard** remain available. LAN results never train the league learner or count toward promotion.
+**Latest league champion** is the default when published. To try the learner before it earns promotion, select **Latest league learner** under **Norm controls** and save. Every Norm loads the same checkpoint at kickoff and keeps it for the entire game. A rematch picks up the latest export. The active game and the saved lineup can therefore show different update numbers.
+
+Each league option requires its own valid export. **Legacy match learner** uses the older match trainer. **Protected** and **Standard** remain available. LAN results never train the league learner or count toward promotion.
+
+## Local diagnostics
+
+Each Norm slot reports game packet gaps, input timing, speed and the latest 24 confirmed dodge or double-jump events even when Brain is closed. The local files `match/lan-diagnostics.json` and `match/lan-diagnostics.previous.json` cover the current and previous sessions. Entries include the driver update, requested controls, the game's last reported input and a half-second follow-up when available. A difference can reflect normal input delay. The direction comes from the reported command near the event and can be unknown. No player names or replay contents are required.
 
 ## Server and roster
 

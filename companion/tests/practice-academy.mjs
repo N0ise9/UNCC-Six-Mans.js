@@ -1603,11 +1603,11 @@ test("Phase 2 reports only fresh LAN watcher status and keeps paused training se
   }
   write({ phase: "playing", controlMode: "standard" });
   assert.deepEqual(read().match.play, { phase: "playing", generation: 42, controlMode: "standard" });
-  for (const controlUpdates of [0, 12]) {
-    const champion = { controlMode:"champion", controlUpdates, foundationGeneration:42-controlUpdates, autonomous:true };
-    write({ phase:"playing", ...champion });
-    assert.deepEqual(read().match.play, { phase:"playing", generation:42, ...champion });
-    write({ phase:"playing", ...champion, foundationGeneration:29 });
+  for (const controlMode of ["champion", "league"]) for (const controlUpdates of [0, 12]) {
+    const driver = { controlMode, controlUpdates, foundationGeneration:42-controlUpdates, autonomous:true };
+    write({ phase:"playing", ...driver });
+    assert.deepEqual(read().match.play, { phase:"playing", generation:42, ...driver });
+    write({ phase:"playing", ...driver, foundationGeneration:29 });
     assert.deepEqual(read().match.play, { phase:"playing", generation:42 });
   }
   for (const changes of [{ phase: "connected" }, { generation: 0 }, { controlMode: "secret" },

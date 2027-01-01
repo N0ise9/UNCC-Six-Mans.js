@@ -213,7 +213,7 @@ class MatchFeed:
         self.clips.clear()
         self.preview = True
 
-    def select(self, viewer, mode, clock, scene, *, exploring=None):
+    def select(self, viewer, mode, clock, scene, *, exploring=None, competitive_arena=None):
         if viewer is None:
             self.clips.clear()
             self.recordings.clear()
@@ -225,7 +225,7 @@ class MatchFeed:
             if self.store is None:
                 self.store = GameStore(self.folder)
             if mode not in self.recordings:
-                arena = (scene//3) % len(clock.left[:exploring])
+                arena = (scene//3) % len(clock.left[:exploring]) if competitive_arena is None else competitive_arena
                 # When attaching to an existing field, wait for a real reset.
                 fresh = bool((clock.left[arena] == SECONDS*HZ) & (clock.paused[arena] == 0)
                              & clock.kickoff[arena] & (clock.scores[arena] == 0).all())
@@ -243,10 +243,13 @@ class MatchFeed:
                 left = clock.left[:exploring]
                 candidate = (scene//9) % len(left)
                 arena = int(torch.where(left[candidate] >= CLIP_DECISIONS, candidate, left.argmax()))
+                if competitive_arena is not None:
+                    arena = competitive_arena
                 car = (scene//9) % (2*mode)
             clip = MatchClip(self.new_id(), arena, car)
             self.clips[mode] = clip
         trace = DesignTrace(viewer, "large", clip.arena, clip.car//mode, mode, car=clip.car)
+        trace.competitive = competitive_arena is not None and clip.arena == competitive_arena
         if recording:
             trace.recording, trace.store, trace.new_id = recording, self.store, self.new_id
         trace.previewing = visible
@@ -344,6 +347,7 @@ class DesignTrace(Trace):
                 self._shadow(packet["frames"], x, second, actions)
         packet.update(architecture=self.name, hiddenWidth=student.model.width, rival="self")
         if self.match is not None:
+            packet["competitive"] = getattr(self, "competitive", False)
             packet["match"] = self.match.copy()
             phases = torch.stack(self.overtime[:length]).tolist()
             for frame, extra in zip(packet["frames"], phases, strict=True):

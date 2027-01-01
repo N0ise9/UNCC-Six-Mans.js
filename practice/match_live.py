@@ -16,9 +16,11 @@ from zipfile import BadZipFile
 import numpy as np
 
 from match_execution import AXES, MOTION
+from match_controls import LEAGUE_MODES
 from match_freedom import Direct
 from match_forecast import forecast
 from match_brain_lan import LanBrain
+from match_lan_diagnostics import Diagnostics
 from match_lan_experience import Recorder
 from match_plans import PLAN_WIDTH
 from match_policy import BASE_WIDTH, CONTEXT_WIDTH, HIDDEN, N, goal_lane
@@ -93,9 +95,10 @@ def available(home):
     from match_controls import selection
     try:
         generation = load(home)[0]
-        if selection(home/"match") == "champion":
-            from league_live import load as champion
-            base, update, _ = champion(home, generation)
+        mode = selection(home/"match")
+        if mode in LEAGUE_MODES:
+            from league_live import load as league_player
+            base, update, _ = league_player(home, generation, learner=mode == "league")
             return base+update
         return generation
     except (OSError, ValueError, KeyError, TypeError, IndexError, BadZipFile, EOFError, ImportError):
@@ -130,6 +133,7 @@ class Session:
         self.writer = writer
         self.experience = Recorder(home, writer) if writer is not None else None
         self.brain = LanBrain(home, writer) if writer is not None else None
+        self.diagnostics = Diagnostics(home, writer) if writer is not None else None
         self.receipt = None
         self.plans = (TeamPlan(), TeamPlan())
         self.unavailable = False
@@ -146,18 +150,24 @@ class Session:
         from match_controls import lineup
         (self.generation, self.weights, self.actor, self.control_mode,
          self.updates, self.foundation) = lineup(self.home, *load(self.home))
+        if self.brain is not None:
+            self.brain.league = (self.control_mode, self.updates) if self.control_mode in LEAGUE_MODES else None
 
     def observe(self, now, ended=False):
         if ended:
             if not self.ended and now >= self.latest-.5:
                 self.ended = True
+                if self.diagnostics is not None:
+                    self.diagnostics.flush(end=True)
                 self.flush_playtime()
             return
         # A client may be launched before an empty lobby fills. Refresh at
         # the first real packet too, so it cannot inherit a stale champion.
         from match_controls import selection
         if (self.ended or now < self.latest-2. or
-                self.latest < 0 and (self.control_mode == "champion" or selection(self.home/"match") == "champion")):
+                self.latest < 0 and (self.control_mode in LEAGUE_MODES or selection(self.home/"match") in LEAGUE_MODES)):
+            if self.diagnostics is not None:
+                self.diagnostics.flush(end=True)
             # A rematch can reuse the same connections. Goals and ordinary
             # roster changes must never swap the weights midway through a play.
             try:
@@ -166,8 +176,8 @@ class Session:
             except (OSError, ValueError, KeyError, TypeError, IndexError, BadZipFile, EOFError, ImportError):
                 # Keep the legacy behavior for other modes. Never drive a
                 # new match with a stale champion or an unrequested learner.
-                self.unavailable = (self.control_mode == "champion" or
-                                    selection(self.home/"match") == "champion")
+                self.unavailable = (self.control_mode in LEAGUE_MODES or
+                                    selection(self.home/"match") in LEAGUE_MODES)
             self.ended = False
             self.plans = (TeamPlan(), TeamPlan())
             self.next_report = 0.
@@ -189,6 +199,8 @@ class Session:
             elif self.receipt is None or self.receipt.done():
                 # A disk flush cannot hold up all six RLBot clients.
                 self.receipt = self.writer.submit(self.report, payload)
+                if self.diagnostics is not None:
+                    self.diagnostics.flush()
 
     def report(self, payload):
         if self.brain is not None:
@@ -200,6 +212,8 @@ class Session:
             pass  # The local status display must never interrupt control.
 
     def flush_playtime(self):
+        if self.diagnostics is not None:
+            self.diagnostics.flush(final=True)
         if self.writer is None:
             self._save_playtime()
         else:
@@ -268,6 +282,7 @@ class Driver:
             if not same_game:
                 self.seat.motor.reset()
         self.window = self.last_tick = None
+        self.decision = None
         self.phase = 0
         self.was_kickoff = None
         self.touch = False
@@ -279,11 +294,12 @@ class Driver:
         if self.actor is not None:
             from match_free_play import Adapter
             self.direct = Adapter(self.actor, None, home=getattr(self.session, "home", None),
-                                  foundation=None if getattr(self.session, "control_mode", None) == "champion"
+                                  foundation=None if getattr(self.session, "control_mode", None) in LEAGUE_MODES
                                   else self.weights)
             self.direct.resume_match(prior)
 
     def step(self, f, roster=(), *, lan=False, bots_only=False):
+        self.decision = None
         if getattr(self.session, "unavailable", False):
             from arena import Controls
             return Controls()
@@ -316,6 +332,7 @@ class Driver:
         self.last_tick = tick
         if ((self.window != window and within >= phase)
                 or (not self.autonomous and self.was_kickoff != f.kickoff)):
+            self.decision = "main"
             self.window = window
             self.phase = phase
             self.was_kickoff = f.kickoff
@@ -330,7 +347,7 @@ class Driver:
             if self.direct is not None:
                 # The opt-in Brain preview can follow Norm alongside people.
                 # Only all-bot learner games may supply practice positions.
-                viewing = (lan or bots_only) and self.session.control_mode in ("learner", "champion")
+                viewing = (lan or bots_only) and self.session.control_mode in ("learner", *LEAGUE_MODES)
                 brain = getattr(self.session, "brain", None) if viewing else None
                 # Prepare exactly once. The writer receives the original observation
                 # and requested command, before any fractional braking pulses.
@@ -354,6 +371,7 @@ class Driver:
             if self.direct is not None:
                 # A late seat's midpoint can fall inside the next window.
                 if tick - 8*self.window >= self.phase+4 and self.direct.fast_obs is not None:
+                    self.decision = "midpoint"
                     self.direct.midpoint(frame)
                 action = self.direct.refine(frame, action)
 

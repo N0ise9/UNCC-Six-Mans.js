@@ -95,7 +95,7 @@ def _safe(frame):
     return forecast(frame).prediction[-1][1][1] > -line
 
 
-def _play(sim, weights, case):
+def _play(sim, weights, case, *, pace=False):
     _start(sim, case)
     adapter = Adapter(weights, None)
     idle = Controls()
@@ -110,7 +110,7 @@ def _play(sim, weights, case):
             covered = True
         return adapter.midpoint(frames[0]), idle
 
-    for _ in range(4*MOTOR_HZ):
+    for elapsed in range(1, 4*MOTOR_HZ+1):
         frame = sim.neural_frame(0)
         if defense and not touched and _covers(frame):
             covered = True
@@ -125,20 +125,31 @@ def _play(sim, weights, case):
         # Reject both a glancing own goal and a touch that merely delays it.
         saved = touched and _safe(sim.neural_frame(0))
         return {"positioning": covered, "defense": saved}
-    return {case.kind: touched}
+    outcome = {case.kind: touched}
+    if pace:
+        # Count every start, including misses. A fast wrong-way hit can't
+        # improve this check. The unopposed ball starts still or moving back.
+        recovery = case.kind == "recovery"
+        deadline = (2.5 if recovery else 2.)*MOTOR_HZ
+        outcome["quickRecovery" if recovery else "quickApproach"] = bool(
+            touched and elapsed <= deadline and sim.neural_frame(0).velocity[1] >= 100.)
+    return outcome
 
 
-def evaluate(packet):
+def evaluate(packet, *, pace=False):
     """Evaluate a competitive_checks.freeze packet with exploration disabled."""
     from competitive_checks import driver
     update = packet["update"]
     if type(update) is not int or update < 0:
         raise ValueError("Invalid competency checkpoint")
     weights = driver(packet)
-    sim = Simulation(123, 1, reference=True)
     report = dict(version=1, update=update)
     for case in _cases():
-        for key, success in _play(sim, weights, case).items():
+        # Resetting the pose of a previously driven arena can change a
+        # tight turnaround. Each attempt must be independent of the time
+        # and controls spent in the preceding attempt.
+        sim = Simulation(123, 1, reference=True)
+        for key, success in _play(sim, weights, case, pace=pace).items():
             row = report.setdefault(key, dict(hits=0, total=0))
             row["hits"] += int(success)
             row["total"] += 1

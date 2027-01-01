@@ -1,5 +1,6 @@
 """Continuous large-driver training with independent, frozen match checks."""
 from hashlib import sha256
+import logging
 from time import monotonic
 
 import torch
@@ -108,10 +109,26 @@ class LargeTraining(Search):
         self.world_probe = None
         self.progress = None
         self.last_observer = None
+        self.last_learner = None
         self.reward_history = []
 
     def save(self):
         super().save()
+        # LAN consumes a frozen CPU export. Never let a locked optional
+        # preview file invalidate a durable training checkpoint or approval.
+        update = self.s["offset"]+self.s["trained"]
+        if self.last_learner != update:
+            from league_live import publish_learner
+            try:
+                learner = check.packet(self.students["large"].model, update, self.template)
+                learner["directSpawns"] = self.champion.get("directSpawns", 0)
+                publish_learner(self.folder, learner, self.report["parentGeneration"], self.report["academy"])
+                self.last_learner = update
+                self.s["lanLearner"] = update
+                self.s.pop("lanExportIssue", None)
+            except (OSError, ValueError):
+                logging.exception("Could not refresh optional LAN learner")
+                self.s["lanExportIssue"] = True
         # This optional export is consumed by the LAN display worker only.
         if (self.last_observer is None or monotonic()-self.last_observer >= self.save_interval
                 or self.stopped()):

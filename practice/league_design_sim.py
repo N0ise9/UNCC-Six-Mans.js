@@ -570,6 +570,9 @@ class Practice:
                 credits.append(batch.score.credits[:n].clone())
             if trajectory is not None:
                 touches.append(batch.touches[:n].ne(0))
+                if trajectory.get("checkDodgeAt") == t:
+                    trajectory["firstDodge"] = batch.dodged[:n].clone()
+                    trajectory["anyDodge"] = batch.events[:n, :, 4].bool()
             rollout.append(row)
             history = league_memory.advance(
                 history, row.x, row.terminal | ~row.active, active=row.active,

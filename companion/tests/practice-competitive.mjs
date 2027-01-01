@@ -283,6 +283,24 @@ test("learning history projects only bounded aggregate scores and exact generati
   assert.equal(read.pending, 310);
   assert.equal(read.next, 410);
   assert.equal(JSON.stringify(read).includes("private"), false);
+  progress.secondJump = {games:9,trained:310,known:14,matched:10,wrong:1,missed:3,presses:25,
+    waits:70,falseBack:2,falsePress:8,directional:9,neutral:5,matchedDirectional:6,matchedNeutral:4,
+    wrongBack:1,source:"private"};
+  Object.assign(progress.rows[1].values, {dodge:.66,backError:.03,quickApproach:73,quickRecovery:19});
+  architecture.simStats = {reviewAir:90,learnedAir:8,reviewGround:40,learnedGround:1,
+    reviewCommands:13,reviewSteps:4,reviewDiverged:0};
+  const updated = snapshot();
+  assert.equal(updated.progress.secondJump.known, 14);
+  assert.equal(updated.progress.rows[1].values.dodge, .66);
+  assert.equal(updated.progress.rows[1].values.backError, .03);
+  assert.equal(updated.progress.rows[1].values.quickApproach, 73);
+  assert.equal(updated.progress.rows[1].values.quickRecovery, undefined);
+  assert.equal(updated.simStats.learnedAir, 8);
+  assert.equal(JSON.stringify(updated.progress).includes("private"), false);
+  progress.secondJump.missed++;
+  architecture.simStats.learnedGround = 41;
+  assert.equal(snapshot().progress.secondJump, undefined);
+  assert.equal(snapshot().simStats.learnedAir, undefined);
   for (const bad of [210, 207, 317]) {
     progress.rows[1].trained = bad;
     assert.equal(snapshot().progress, undefined);

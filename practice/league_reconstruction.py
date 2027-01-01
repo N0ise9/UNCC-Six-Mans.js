@@ -8,13 +8,13 @@ import torch
 from league_replay_air import _axes, _dot, solve_flight
 
 
-def _clear(rows, cars):
+def _clear(rows, cars, *, minimum=60.):
     """Reject ambiguous momentum changes near surfaces, vehicles and the ball."""
     p = cars[..., :3]
     x, y, z = p.abs().unbind(-1)
     near = (p[:, :, None]-p[:, None]).square().sum(-1) < 300**2
     return ((x < 3800) & (y < 4800) & (x+y < 7500) & (z < 1810)
-            & (p[..., 2] > 60) & (near.sum(-1) == 1)
+            & (p[..., 2] > minimum) & (near.sum(-1) == 1)
             & ((p-rows[:, None, 7:10]).square().sum(-1) > 280**2)
             & ((cars[..., 6:10].square().sum(-1)-1).abs() < .002))
 
@@ -77,12 +77,13 @@ def _presses(cars, actions, clear, linked, dt):
     # on the starting packet can also precede the visible impulse.
     event = rise.clone()
     event[1:] |= rise[:-1]
-    eligible = (linked & clear[:-1] & clear[1:] & (actions[:-1, :, 5] == 1)
+    eligible = (linked & clear[:-1] & clear[1:]
                 & (a[..., 16] == 0) & (b[..., 16] == 0)
                 & (a[..., 10:13].square().sum(-1) < 3.5**2)
                 & (b[..., 3:6].square().sum(-1) < 2275**2))
-    eligible[:1] = False
-    eligible[1:] &= linked[:-1] & (actions[:-2, :, 5] == 0)
+    press = actions[:-1, :, 5] == 1
+    press[:1] = False
+    press[1:] &= linked[:-1] & (actions[:-2, :, 5] == 0)
 
     # Remove gravity and typical airborne acceleration, then invert the
     # simulator's yaw-plane impulse with its speed and reverse modifiers.
@@ -108,15 +109,36 @@ def _presses(cars, actions, clear, linked, dt):
     turn = b[..., 10:13]-a[..., 10:13]
     torque = -front*lateral[..., None]-axes[..., 0, :]*forward[..., None]
     consistent = _dot(turn, torque) > .88*norm*turn.norm(dim=-1).clamp_min(2.)
-    dodge = (eligible & event[..., 1] & ~event[..., 0]
-             & (a[..., 19] == 0) & (b[..., 19] == 0) & (length > .8)
+    dodge = (eligible & (a[..., 19] == 0) & (b[..., 19] == 0) & (length > .8)
              & (delta[..., 2].abs() < 100.) & (norm > .84) & (norm < 1.16)
              & consistent)
-    neutral = (eligible & event[..., 0] & ~event[..., 1]
-               & (a[..., 20] == 0) & (b[..., 20] == 0)
+    neutral = (eligible & (a[..., 20] == 0) & (b[..., 20] == 0)
                & ((delta-up*(875./3.)).norm(dim=-1) < 65.))
     direction = torch.stack((-forward, lateral, torch.zeros_like(norm)), -1)
     command = direction/norm.clamp_min(.01)[..., None]
+    # A car body can repeat while its dodge bit has already arrived. Read
+    # the first distinct body's impulse, never a later one after a change.
+    # Preserve the original decision timestamp and its recorded orientation.
+    repeat = (eligible & (a[..., :13] == b[..., :13]).all(-1)
+              & (actions[1:, :, 5] == 0) & (marker[1:] == marker[:-1]).all(-1))
+    physical = (neutral.clone(), dodge.clone())
+    measured_command = command.clone()
+    elapsed = dt.clone()
+    for lag in (1, 2):
+        if len(a) <= lag:
+            break
+        elapsed[:-lag] += dt[lag:]
+        if lag > 1:
+            repeat[:-lag] = repeat[:-lag] & repeat[lag-1:-1]
+        valid = repeat[:-lag] & (elapsed[:-lag] <= .12)
+        for kind, measured in enumerate((neutral, dodge)):
+            extra = (valid & physical[kind][lag:] & (a[lag:, :, 19+kind] == 1)
+                     & (b[lag:, :, 19+kind] == 1))
+            measured[:-lag] |= extra
+            if kind == 1:
+                command[:-lag] = torch.where(extra[..., None], measured_command[lag:], command[:-lag])
+    dodge &= press & event[..., 1] & ~event[..., 0]
+    neutral &= press & event[..., 0] & ~event[..., 1]
     return torch.where(neutral[..., None], 0., command), neutral | dodge
 
 
@@ -139,13 +161,22 @@ def reconstruct(frames, actions, *, inverse=None):
     boost = cars[1:, :, 17]
     out[:-1, :, 6] = torch.where(linked & ((boost == 0) | (boost == 1)), boost, torch.nan)
 
-    clear = _clear(frames, cars)
-    free = _flight_mask(frames, cars, clear, linked)
+    # Many quick dodges start below the free-flight solver's 60 uu floor.
+    # Admit those only for verified impulses on an upright airborne car,
+    # retaining the stricter clearance for every free-flight estimate.
+    clear = _clear(frames, cars, minimum=40.)
+    high = cars[..., 2] > 60.
+    upright = (1.-2.*cars[..., 6:8].square().sum(-1)) > .98
+    free = _flight_mask(frames, cars, clear & high, linked)
     air = solve_flight(frames, cars, free)
     # Use only fits consistent with both the displacement and the attitude
     # change measured over the same unique packet interval.
+    # A flight fit is never evidence for the direction of a new press.
+    start = actions[..., 5] == 1
+    start[1:] &= actions[:-1, :, 5] != 1
+    air.masked_fill_(start[..., None], torch.nan)
+    command, measured = _presses(cars, actions, clear & (high | upright), linked, dt)
     out[..., 2:5] = air
-    command, measured = _presses(cars, actions, clear, linked, dt)
     out[:-1, :, 2:5] = torch.where(measured[..., None], command, air[:-1])
     if inverse is not None:
         # Both solvers require the very same uninterrupted flight intervals.

@@ -1686,6 +1686,7 @@ header>.right{max-width:490px}
       <label>Norm controls<br>
         <select id="lanControlMode" aria-describedby="lanControlHelp" disabled>
           <option value="champion">Latest league champion</option>
+          <option value="league">Latest league learner</option>
           <option value="learner">Legacy match learner</option>
           <option value="protected">Protected · original controls</option>
           <option value="standard">Standard · regular match policy</option>
@@ -2260,6 +2261,7 @@ header>.right{max-width:490px}
               <option value="full">Full matches</option>
               <option value="clips">15-second clips</option>
             </select>
+            <button id="brainLatest" type="button" hidden>Watch newest match</button>
             <div id="brainMode" role="group" aria-label="Network display">
               <button id="brainMaps" type="button" aria-pressed="true">Activation maps</button>
               <button id="brainOrdered" type="button" aria-pressed="false" aria-controls="brainWhole">Full map</button>
@@ -6355,18 +6357,18 @@ header>.right{max-width:490px}
   $('aiStop').onclick=()=>changeTraining('stop');
   $('competitiveStart').onclick=()=>changeTraining('start',true);
   $('competitiveStop').onclick=()=>changeTraining('stop',true);
-  const controlNames={champion:'Latest league champion',learner:'Legacy match learner',protected:'Protected',standard:'Standard'};
+  const controlNames={champion:'Latest league champion',league:'Latest league learner',learner:'Legacy match learner',protected:'Protected',standard:'Standard'};
   let playRequest=null,lastPlayPhase;
   function showPlay(m){
     const play=m?.play,state=$('matchPlayState');
     const labels={waiting:'Waiting for Rocket League',connected:'Connected to RLBot',playing:'Playing'};
     const active=!!labels[play?.phase];
-    const champion=play?.controlMode==='champion';
+    const leagueDriver=play?.controlMode==='champion'?'League champion':play?.controlMode==='league'?'League learner':null;
     state.textContent=playRequest?(playRequest==='start'?'Starting offline play…':'Stopping watcher…'):
-      active&&champion?labels[play.phase]+' · League champion'+(number(play.controlUpdates)?' #'+fmt(play.controlUpdates):''):
+      active&&leagueDriver?labels[play.phase]+' · '+leagueDriver+(number(play.controlUpdates)?' #'+fmt(play.controlUpdates):''):
       play?.phase==='playing'&&play.generation===0?'Bots playing':
       active?labels[play.phase]+(play.generation?' · G'+fmt(play.generation):''):'Watcher off';
-    if(!playRequest&&!champion&&play?.phase==='playing'&&play.generation&&controlNames[play.controlMode]){
+    if(!playRequest&&!leagueDriver&&play?.phase==='playing'&&play.generation&&controlNames[play.controlMode]){
       const activeDriver=play.controlMode==='learner'&&m.freedom?.autonomous?
         (play.autonomous?'Learner (autonomous)':'Learner (assisted)'):controlNames[play.controlMode];
       state.textContent+=' · '+activeDriver;
@@ -6437,16 +6439,19 @@ header>.right{max-width:490px}
     try{if(localStorage.getItem('norm.brain.replay')==='clips')replayMode.value='clips';}catch{}
     let movie=null,games=[],prefetch=null,request=0,buffering=false,gameNotice='',seekTimer;
     const unavailable=new Set();
-    const played=new Map();
+    // Fields can finish out of kickoff order. Keep a high-water mark even
+    // when the recorder retires a game or a catalog poll briefly misses it.
+    let lastStarted=null;
+    const byCompletion=(a,b)=>b.updated-a.updated||b.id-a.id;
     const fullPlayback=()=>source==='training'&&replayMode.value==='full'&&
       (league?.architecture?.large||sample?.architecture==='large'||!!movie);
     const position=()=>movie?sample.match.start+index:index;
     const length=()=>movie?.length??sample.frames.length;
-    const nextGame=()=>games.find(g=>g.done&&!played.has(g.id))??
-      games.filter(g=>g.done).sort((a,b)=>played.get(a.id)-played.get(b.id))[0];
+    const nextGame=()=>games.find(g=>g.done&&(!lastStarted||
+      (g.id!==lastStarted.id&&byCompletion(g,lastStarted)<0)));
     function clearGames(){
       request++;clearTimeout(seekTimer);
-      movie=prefetch=null;buffering=false;games=[];played.clear();unavailable.clear();gameNotice='';
+      movie=prefetch=lastStarted=null;buffering=false;games=[];unavailable.clear();gameNotice='';
     }
     const latest=()=>upcoming??sample;
     const decision=frame=>(sample.match?.start??0)+frame.tick;
@@ -6472,11 +6477,18 @@ header>.right{max-width:490px}
         (league.architecture? !samePractice(sample,league.architecture)||(league.architecture.stage!=='practice'&&!league.architecture.parallel):designTrace(sample)))));
     const automatic=()=>$('autoRefresh').checked;
     function designFeed(old){
-      if(movie)return {
-        state:buffering?'Buffering':atFinal()?'Match complete':'Full match',
-        help:'Full match · '+format(movie.mode)+' self-play'+(speed.value==='live'?' · 1× game speed':'')+
-          (automatic()?' · Next match after the final score.':' · Auto-refresh is off.')
-      };
+      if(movie){
+        const next=nextGame(),waiting=finished&&automatic()&&!next&&!paused;
+        const building=waiting&&games.filter(g=>!g.done).sort((a,b)=>b.length-a.length)[0];
+        const help=!automatic()?'Auto-refresh is off.':next?
+          format(next.mode)+' queued after the final score.':!waiting?'Newer matches play after the final score.':
+          league?.paused?'Training paused.':building?'Recording '+format(building.mode)+' · '+
+          elapsed(building.length/15*1000)+' captured.':'No newer match has finished yet.';
+        return {
+          state:buffering?'Buffering':waiting?'Waiting for a new full match':atFinal()?'Match complete':'Full match',
+          help:'Full match · '+format(movie.mode)+' self-play'+(speed.value==='live'?' · 1× game speed':'')+' · '+help
+        };
+      }
       const search=league?.architecture,previous=sample&&!samePractice(sample,search);
       const large=search?search.large:sample?.architecture==='large';
       const playing=search&&league.running&&!league.stopping&&!league.paused;
@@ -6517,7 +6529,8 @@ header>.right{max-width:490px}
       show('brainStatus',text);
       $('brainStatus').className=offline||old?'amber':paused||!sample||!automatic()?'':'mint';
       const ms=sample&&ageMs();
-      show('brainAge',!sample?'':lan&&ms<1000?ms+' ms ago':ms<60000?Math.floor(ms/1000)+'s ago':date((movie??sample).updated));
+      show('brainAge',!sample?'':movie?'Recorded '+(ms<60000?'just now':ms<3600000?Math.floor(ms/60000)+' min ago':date(movie.updated)):
+        lan&&ms<1000?ms+' ms ago':ms<60000?Math.floor(ms/1000)+'s ago':date(sample.updated));
       const full=!!current()?.network;
       show('brainHelp',offline?'The study watcher is unavailable. Reopen the dashboard from the practice launcher.':
         lan?(!sample||old?'Waiting for Norm to drive in a LAN match. Human players can join either team.':
@@ -6533,8 +6546,10 @@ header>.right{max-width:490px}
             '')+'Each clip finishes before the newest available clip plays. Pause to inspect a decision and its immediate reward.'):
         !sample||old?'Waiting for the next Autonomous update. The first sample can take a full training cycle.':
           'One Autonomous car in a full simulation. Each new update brings the latest decisions and their rewards.');
-      $('brainPause').textContent=paused?'Resume':'Pause';
-      $('brainCameraPause').textContent=paused?'Resume':'Pause';
+      const pauseLabel=paused?'Resume':movie&&finished?'Replay':'Pause';
+      $('brainPause').textContent=$('brainCameraPause').textContent=pauseLabel;
+      $('brainLatest').hidden=!fullPlayback()||!sample||!nextGame();
+      $('brainLatest').disabled=buffering;
       $('brainSpeed').hidden=lan;
       replayMode.hidden=lan||!(league?.architecture?.large||sample?.architecture==='large');
       if(!offline&&fullPlayback()&&!movie){
@@ -7972,9 +7987,12 @@ header>.right{max-width:490px}
       $('brainWidthNote').hidden=!(partial||lastFull);
       show('brainWidthNote',lastFull?'Blue shows attention by head. Labels show the largest share in each group.':
         partial?'Showing the first '+fmt(r.h1.length)+' of '+fmt(s.hiddenWidth)+' units in each displayed layer.':'');
-      show('brainGeneration',designTrace(s)?'Practice update '+fmt(frameUpdate(r)):leagueTrace(s)?'League update '+fmt(s.leagueUpdate):'G'+fmt(s.generation));
+      show('brainGeneration',designTrace(s)?'Practice update '+fmt(frameUpdate(r)):
+        leagueTrace(s)?'League update '+fmt(s.leagueUpdate):
+        s.lanUpdate!==undefined?(s.lanDriver==='champion'?'Champion':'Learner')+' · '+fmt(s.lanUpdate):'G'+fmt(s.generation));
       const matchup=s.teamSizes?s.teamSizes[0]+' Blue vs '+s.teamSizes[1]+' Orange':format(s.mode);
-      show('brainRival',matchup+(designTrace(s)?' self-play':s.rival==='LAN'?' on LAN':opponent?' vs '+opponent:'')+
+      const behavior=s.competitive?' · match controls':s.match?' · exploration':'';
+      show('brainRival',matchup+(designTrace(s)?' self-play'+behavior:s.rival==='LAN'?' on LAN':opponent?' vs '+opponent:'')+
         (spectator.visible?'':' · '+(s.side?'Orange':'Blue')+' attacks →'));
       // The last sampled input precedes physics. The window result includes
       // the goal on that decision even when the next frame is a new match.
@@ -8125,7 +8143,7 @@ header>.right{max-width:490px}
         status();return;
       }
       if(movie?.id!==game.id||!at){
-        played.set(game.id,Date.now());
+        lastStarted=game;
         nextDecision=0;
       }
       movie=game;sample=part;index=at-part.match.start;
@@ -8151,12 +8169,14 @@ header>.right{max-width:490px}
       advance=setTimeout(()=>{
         if(!last){index++;render();play();if(atFinal())status();return;}
         if(movie&&!atFinal()){showGame(movie,position()+1);return;}
-        if(fullPlayback()&&automatic()&&nextGame()){showGame(nextGame());return;}
         if(movie){
-          if(replay===true||automatic())showGame(movie);
-          else {finished=true;status();}
+          // Fetch a fresh catalog at the final whistle. A match can finish
+          // between polls. Hold this score until a newer final is available.
+          finished=true;status();
+          if(automatic())poll();
           return;
         }
+        if(fullPlayback()&&automatic()&&nextGame()){showGame(nextGame());return;}
         if(upcoming){const next=upcoming;upcoming=null;display(next);status();}
         else if(replay===true||(sample.match&&automatic())){display(sample);status();}
         else {finished=true;status();}
@@ -8165,7 +8185,7 @@ header>.right{max-width:490px}
     function schedulePoll(){
       clearTimeout(wake);
       // Check twice per 67 ms decision while live. Slow down between games.
-      const delay=offline?1000:movie?2500:source==='lan'?(!sample||stale()?240:30):sample?.match?500:
+      const delay=offline?1000:movie?(finished?1000:2500):source==='lan'?(!sample||stale()?240:30):sample?.match?500:
         sample?.frames[0].network&&speed.value==='live'?180:1000;
       if(live()&&(movie||automatic())&&(!paused||sample?.match))wake=setTimeout(poll,delay);
     }
@@ -8190,10 +8210,9 @@ header>.right{max-width:490px}
             if(id!==session||!live())return;
             const catalog=Array.isArray(result.games)?result.games:[];
             for(const failed of unavailable)if(!catalog.some(g=>g.id===failed))unavailable.delete(failed);
-            games=catalog.filter(g=>!unavailable.has(g.id));
-            for(const playedId of played.keys())if(!games.some(g=>g.id===playedId))played.delete(playedId);
+            games=catalog.filter(g=>!unavailable.has(g.id)).sort(byCompletion);
             offline=false;
-            if(!buffering&&!paused&&(!sample||finished)&&nextGame()){
+            if(!buffering&&!paused&&(!sample||(finished&&automatic()))&&nextGame()){
               await showGame(nextGame());return;
             }
             if(movie||nextGame())return;
@@ -8285,7 +8304,17 @@ header>.right{max-width:490px}
       $('brainFirst').setAttribute('aria-pressed',String(enabled));
     };
     $('brainLan').onclick=()=>choose('lan');
-    $('brainPause').onclick=()=>pause(!paused);
+    $('brainLatest').onclick=()=>{
+      const game=nextGame();
+      if(!fullPlayback()||!game||buffering)return;
+      paused=false;
+      clearTimeout(seekTimer);
+      showGame(game);
+    };
+    $('brainPause').onclick=()=>{
+      if(movie&&finished&&!paused)showGame(movie);
+      else pause(!paused);
+    };
     $('brainNext').onclick=()=>seek(position()+1);
     $('brainPrev').onclick=()=>seek(position()-1);
     speed.onchange=()=>{nextDecision=0;play();status();schedulePoll();};
@@ -8315,7 +8344,7 @@ header>.right{max-width:490px}
         if(!automatic())upcoming=null;
         if(open){
           if(automatic()&&finished&&sample?.match&&!paused){
-            if(movie)showGame(nextGame()??movie);
+            if(movie)poll();
             else display(sample);
           }
           status();schedulePoll();
@@ -8355,6 +8384,13 @@ header>.right{max-width:490px}
       definitions.push({group,key,label,help,total,lower});
     };
     for(const test of drivingTests)add('Driving',...test);
+    add('Pace','quickApproach','Fast approaches','Reach the ball within 2 seconds and send it upfield at 100 uu/s or more.',120);
+    add('Pace','quickRecovery','Fast recoveries','Turn back after overshooting and hit the ball upfield at 100 uu/s or more within 2.5 seconds.',18);
+    add('Second jump','secondTiming','Press timing F1','Balances missed and extra second jumps on the exact replay frame.');
+    add('Second jump','dodge','Dodge direction','Press on time and dodge within 30° of the measured direction. Misses count against the score.');
+    add('Second jump','doubleJump','Vertical jump','Press on time with the stick centered enough to avoid a flip.');
+    add('Second jump','preserve','Hold the dodge','Wait when the recorded player kept the second jump available.');
+    add('Second jump','backError','False backflips','Share of wait decisions where the controls would trigger a backward dodge.',0,true);
     for(const [key,name] of Object.entries({steer:'Steering',throttle:'Throttle',pitch:'Pitch',yaw:'Yaw',roll:'Roll'}))
       add('Controls',key,name+' error','Average distance from the recorded '+name.toLowerCase()+' input. Only available control labels count.',0,true);
     add('Controls','changes','Change error','Steering and throttle error when the recorded input changes by more than 0.5.',0,true);
@@ -8479,7 +8515,11 @@ header>.right{max-width:490px}
       }
       $('progressCount').textContent=(end?generation(end.trained)+' · ':'')+
         fmt(active.history.length)+' saved '+(active.history.length===1?'check':'checks');
-      $('progressLegend').textContent=item.group==='Driving'?'Successful cases out of a fixed total.':
+      const j=state.secondJump;
+      $('progressLegend').textContent=item.group==='Second jump'&&j&&j.trained===end?.trained?
+        fmt(j.known)+' of '+fmt(j.presses)+' presses resolved · '+fmt(j.matched)+' matched · '+
+        fmt(j.wrong)+' wrong · '+fmt(j.missed)+' missed. Backward inputs on '+fmt(j.falseBack)+' of '+fmt(j.waits)+' waits.':
+        item.total?'Successful cases out of a fixed total.':
         item.group==='Forecasts'?'Lower forecast error is better.':
         'Lower errors and higher percentages are better. Percentage changes are in percentage points (pp).';
       $('progressTrend').className='tag '+color;
@@ -8530,7 +8570,7 @@ header>.right{max-width:490px}
       $('progressNotice').hidden=!issue.length;
       $('progressNotice').textContent=issue.join(' ')+' Missing scores are excluded. Norm will retry at the next check.';
       if(!has)return;
-      const signature=JSON.stringify([base,p.rows,p.best,p.pending]);
+      const signature=JSON.stringify([base,p.rows,p.best,p.pending,p.secondJump]);
       if(stamp===signature)return;
       if(!stamp&&!p.rows.some(r=>number(r.values[skill.value]))){
         const first=definitions.find(d=>p.rows.some(r=>number(r.values[d.key])));
@@ -9641,6 +9681,11 @@ header>.right{max-width:490px}
         fmt(exposure.alternativeToDriver)+' alternative plays.');
     }
     if(number(stats.kickoffCommands))details.push(fmt(stats.kickoffCommands)+' commands learned from supported kickoff contacts.');
+    if(number(stats.reviewSteps)){
+      details.push('Eight-way comparisons supplied '+fmt(stats.learnedAir)+' of '+fmt(stats.reviewAir)+
+        ' air decisions and '+fmt(stats.learnedGround)+' of '+fmt(stats.reviewGround)+
+        ' approaches as lessons across '+fmt(stats.reviewSteps)+' training steps.');
+    }
     if(s?.learning?.retryCounts?.length===3){
       const [jump,boost,slide]=s.learning.retryCounts;
       details.push('Missed-start practice covered '+fmt(jump)+' jumps, '+fmt(boost)+' boosts and '+fmt(slide)+' powerslides.');
@@ -10125,7 +10170,7 @@ header>.right{max-width:490px}
       ' and the largest 95th percentile error was '+fmt(check.maxP95,4)+'.';
     if(c.hostMemory)meta.append(el('small','Trainer memory '+fmt(c.hostMemory.privateMiB/1024,2)+' / '+
       fmt(c.hostMemory.limitMiB/1024,2)+' GiB'));
-    $('leagueSearchNote').textContent='Only an independent champion check can change the LAN driver. The previous learner is saved at update '+fmt(c.updates)+'.';
+    $('leagueSearchNote').textContent='Only an independent champion check can replace the default LAN champion. The previous learner is saved at update '+fmt(c.updates)+'.';
   }
   function showLeague(c){
     const searching=!!c.architecture,archived=searchArchive.getAttribute('aria-expanded')==='true';
@@ -11673,6 +11718,7 @@ header>.right{max-width:490px}
     const panel=$('lan'),picker=$('matchTeams');
     const driver=$('lanDriver'),modeSelect=$('lanControlMode');
     const championOption=modeSelect.querySelector('[value="champion"]');
+    const leagueOption=modeSelect.querySelector('[value="league"]');
     const sides=['Blue','Orange'].map(side=>({
       bot:$('lan'+side+'Bot'),model:$('lan'+side+'Model'),info:$('lan'+side+'Info')
     }));
@@ -11694,9 +11740,11 @@ header>.right{max-width:490px}
       const shared=blue&&orange?blue.sizes.filter(n=>orange.sizes.includes(n)):[];
       const locked=busy||!available;
       const champion=savedMode&&modeSelect.value==='champion';
-      const missing=champion&&championOption.disabled&&read().includes('norm');
+      const learner=savedMode&&modeSelect.value==='league';
+      const missing=(champion&&championOption.disabled||learner&&leagueOption.disabled)&&read().includes('norm');
       $('lanControlHelp').textContent=champion?
         'Every Norm loads the latest league champion when the next match begins.':
+        learner?'Every Norm uses the same unapproved learner checkpoint for the entire match. The next match loads the latest save.':
         'This applies to every Norm on either team from the next match.';
       scan.disabled=busy;
       modeSelect.disabled=locked||!savedMode;
@@ -11712,7 +11760,7 @@ header>.right{max-width:490px}
       }
       if(!locked){
         if(!blue||!orange)status('One or more selections are unavailable.','amber');
-        else if(missing)status('Waiting for a league champion. Refresh bots or choose another driver.','amber');
+        else if(missing)status('Waiting for a league '+(learner?'learner':'champion')+'. Refresh bots or choose another driver.','amber');
         else if(!shared.length)status('These teams have no match size in common.','amber');
         else status((changed()?'Unsaved changes':warning?'Review lineup':'Saved for next match')+' · '+names(shared),
           changed()||warning?'amber':'mint');
@@ -11735,6 +11783,7 @@ header>.right{max-width:490px}
     function load(result,draft){
       const {bots,generations,blue,orange,active,host}=result;
       const ready=phase2&&Number.isSafeInteger(result.championUpdate)&&result.championUpdate>=0;
+      const learnerReady=phase2&&Number.isSafeInteger(result.leagueUpdate)&&result.leagueUpdate>=0;
       const mode=phase2&&typeof result.controlMode==='string'&&Object.hasOwn(controlNames,result.controlMode)?
         result.controlMode:ready?'champion':null;
       const automatic=!phase2?legacy:result.normAvailable===false?
@@ -11757,11 +11806,13 @@ header>.right{max-width:490px}
       championOption.disabled=!ready;
       championOption.hidden=!ready&&mode!=='champion'&&draft?.mode!=='champion';
       championOption.textContent=controlNames.champion+(ready?' #'+fmt(result.championUpdate):' · unavailable');
+      leagueOption.disabled=!learnerReady;
+      leagueOption.textContent=controlNames.league+(learnerReady?' #'+fmt(result.leagueUpdate):' · unavailable');
       modeSelect.value=mode&&draft?.mode||mode||'learner';
       $('lanReset').textContent=ready?'All Norm · latest champion':mode?'All Norm':'All Norm · latest';
       const title=id=>id==='norm'?(mode?'Norm':'Norm (latest)'):options.get(id)?.name??'Unavailable';
       $('lanSaved').textContent='Saved lineup · Blue '+title(blue)+' / Orange '+title(orange)+
-        (mode?' · Norm controls · '+(mode==='champion'?championOption.textContent:controlNames[mode]):'');
+        (mode?' · Norm controls · '+(mode==='champion'?championOption.textContent:mode==='league'?leagueOption.textContent:controlNames[mode]):'');
       $('lanHost').hidden=false;
       $('lanHost').className='tag '+(host?'mint':'amber');
       $('lanHost').textContent=host?'LAN watcher running · Checked '+new Date().toLocaleTimeString():

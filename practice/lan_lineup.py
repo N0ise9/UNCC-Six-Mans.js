@@ -194,11 +194,11 @@ def playing_generation(folder, now, since=0, controls=None):
                 and type(gen) is int and gen >= 0 and 0 <= age < 10 and stamp.timestamp() >= since
                 and psutil.pid_exists(pid)):
             if controls is not None:
-                from match_controls import MODES
+                from match_controls import LEAGUE_MODES, MODES
                 mode, n, base = data.get("controlMode"), data.get("controlUpdates"), data.get("foundationGeneration")
                 if mode in MODES and type(n) is int and type(base) is int and 0 <= base <= gen and 0 <= n <= gen-base:
                     controls.update(controlMode=mode, controlUpdates=n, foundationGeneration=base)
-                    if mode in ("learner", "champion") and data.get("autonomous") is True:
+                    if mode in ("learner", *LEAGUE_MODES) and data.get("autonomous") is True:
                         controls["autonomous"] = True
             return gen
     except (OSError, ValueError, KeyError, TypeError, OverflowError, psutil.Error):
@@ -215,8 +215,8 @@ def _active(home, status, match):
         gen = playing_generation(home / "match", datetime.now(timezone.utc), status.get("sent", 0), controls)
         for side in SIDES:
             if active[side] == "Norm · Latest" and gen is not None:
-                active[side] = (f"Norm · Champion {controls['controlUpdates']:,}"
-                                if controls.get("controlMode") == "champion" else f"Norm · Gen {gen:,}")
+                name = {"champion": "Champion", "league": "League learner"}.get(controls.get("controlMode"))
+                active[side] = f"Norm · {name} {controls['controlUpdates']:,}" if name else f"Norm · Gen {gen:,}"
         return active
     try:
         live = json.loads((home / "neural" / "live.json").read_bytes())
@@ -249,14 +249,15 @@ def dashboard(request=None, *, home=HOME, pack=PACK, archive=_archive, host=Fals
         request = _choices(request, match=match)
     if match:
         from match_controls import MODES, selection as selected_controls
-        from league_live import available as champion_available
+        from league_live import available as league_available
         if control_mode is not None and control_mode not in MODES:
             raise LineupError("Choose a valid Norm controller.")
-        champion = champion_available(home)
-        if champion is not None:
-            result["championUpdate"] = champion[1]
-        elif control_mode == "champion":
-            raise LineupError("The latest league champion is unavailable. Refresh the lineup.")
+        for mode, key, label in (("champion", "championUpdate", "champion"), ("league", "leagueUpdate", "learner")):
+            snapshot = league_available(home, learner=mode == "league")
+            if snapshot is not None:
+                result[key] = snapshot[1]
+            elif control_mode == mode:
+                raise LineupError(f"The latest league {label} is unavailable. Refresh the lineup.")
         result["controlMode"] = control_mode or selected_controls(folder)
         result["normAvailable"] = match_available(home) is not None
     elif control_mode is not None:

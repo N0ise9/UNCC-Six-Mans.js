@@ -9,6 +9,7 @@ import torch.nn.functional as F
 import league_imitation as imitation
 import league_play_targets as play
 import league_large_targets as sequence
+import league_second_jump
 from league_large_accuracy import LargeAccuracy
 from league_design_lessons import Student, control_loss, joint_raw
 from league_design_sim import Step, distribution, advantage
@@ -160,6 +161,8 @@ class LargeStudent(Student):
         planning = 0.
         execution = 0.
         initiation = 0.
+        second = 0.
+        measured = None
         if labels.shape[1] > boundary:
             import league_intent
             targets, previous = labels[:, boundary:].split((league_intent.WIDTH, 3), 1)
@@ -168,6 +171,17 @@ class LargeStudent(Student):
             execution = transition_loss(raw, self.bias, x[:, -12:-9], y[:, 5:], previous, state=x)
             logits = _parameters(raw, torch.tanh)[2]+self.bias
             initiation = initiation_loss(logits, x, previous, y[:, 5:])
+            # Coach the stick that would accompany a press with the driver's
+            # own other buttons, even when it missed that press. The normal
+            # supervision for all other actions remains teacher-conditioned.
+            choices = logits >= 0.
+            choices[:, 0] = True
+            pressed = joint_raw(self.model, hidden, raw, choices)
+            axes = _parameters(pressed, torch.tanh)[0][:, 2:5]
+            second, measured = league_second_jump.objective(x, previous[:, 0], y, logits[:, 0], axes)
+            # The same dodge can be made with yaw, roll, or both. Do not
+            # teach a fictitious exact yaw/roll split from the unit heading.
+            stick = stick.masked_fill(measured, 0.)
         else:
             buttons_loss = terms[:, 5:].sum(1)
         controls = terms[:, :2].sum(1)+.4*stick+.65*buttons_loss+.35*execution
@@ -178,6 +192,8 @@ class LargeStudent(Student):
             output = torch.cat((mean, (shift+self.bias).sigmoid()), 1)
             distance = (teacher-y).abs()
             trust = distance < .2
+            if measured is not None:
+                trust[:, 2:5] &= ~measured[:, None]
             if rehearsal:
                 trust = trust & (distance < (output.detach()-y).abs())
             loss += guide*((output-teacher).square()*trust).sum(1)
@@ -185,7 +201,7 @@ class LargeStudent(Student):
         motion = F.smooth_l1_loss(future, z.nan_to_num(), beta=.2, reduction="none")*z.isfinite()
         anticipate = play.objective(tactical, labels[:, play.LABELS:play.LABELS+play.WIDTH])
         actions = sequence.objective(plan, labels[:, boundary-sequence.WIDTH:boundary])
-        return (loss+.25*motion.mean(1)+.08*anticipate+.35*actions+.55*planning).mean()+initiation
+        return (loss+.25*motion.mean(1)+.08*anticipate+.35*actions+.55*planning).mean()+initiation+second
 
 
 def _objective(student, x, mid, past, a, b, refined, old, advantage, returns):

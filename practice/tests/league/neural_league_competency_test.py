@@ -35,7 +35,49 @@ class Pursuit:
         pass
 
 
+class Turnaround(Pursuit):
+    """Feasibility witness only. These commands never enter the learner."""
+    def __init__(self, setup, rng):
+        self.setup = setup
+        self.tick = 0
+
+    def step(self, frame, assignment, proposal):
+        step, slide, throttle, first, start, drift, behind, lead, boost = self.setup
+        dx = frame.ball[0]-frame.me.pos[0]
+        dy = frame.ball[1]-frame.me.pos[1]+frame.velocity[1]*lead
+        error = (atan2(dy-behind, dx)-frame.me.yaw+pi) % (2*pi)-pi
+        side = 1 if frame.ball[0] < 0 else -1
+        t = self.tick
+        self.tick += 1
+        self.controls = Controls(throttle=throttle if t < step else 1.,
+            steer=first*side if t < step else max(-1., min(1., 4*error)),
+            handbrake=start <= t < start+slide or (t > start+slide and abs(error) > 1.8 and drift),
+            boost=t >= boost and abs(error) < .65)
+        return self.controls, None
+
+
 class Competency(TestCase):
+    def test_fast_recoveries_are_physically_reachable_on_both_sides(self):
+        # One driving line per mirrored pair. Fixed steering parameters
+        # make this a repeatable reachability test without a search at runtime.
+        lines = (
+            (5, 6, 1., -1., 6, False, 146.73914, .71222, 13),
+            (1, 3, 1., 1., 3, True, 520.65, .555, 3),
+            (2, 1, -1., -1., 7, False, 177.68449, .53221, 12),
+            (9, 3, 1., -1., 2, False, 98.68, 1.017, 3),
+            (3, 2, -1., 0., 2, True, 454.4612, .50573, 3),
+            (2, 4, -1., -1., 5, False, 232.87471, .37045, 13),
+            (6, 1, 0., 1., 6, False, 108.32804, .84734, 16),
+            (5, 6, -1., 1., 5, True, 488.67, .65, 12),
+            (2, 4, -1., 1., 6, True, 287.83751, .55125, 12),
+        )
+        cases = [c for c in suite._cases() if c.kind == "recovery"]
+        with patch.object(suite, "Adapter", Turnaround):
+            for i, case in enumerate(cases):
+                sim = Simulation(123, 1, reference=True)
+                result = suite._play(sim, lines[i//2], case, pace=True)
+                self.assertEqual(result, dict(recovery=True, quickRecovery=True), case)
+
     def test_cases_reflect_positions_headings_and_velocity_as_a_pair(self):
         cases = list(suite._cases())
         self.assertEqual(Counter(c.kind for c in cases),

@@ -817,9 +817,10 @@ function designValidation(row) {
 function learningProgress(state, trained) {
   if (state?.version !== 1 || state.interval !== 100 || state.games !== 9 ||
       !Array.isArray(state.rows) || state.rows.length > 160 || !record(state.best)) return;
-  const limits = { approaches:120, defense:24, recovery:18, positioning:24 };
+  const limits = { approaches:120, defense:24, recovery:18, positioning:24, quickApproach:120, quickRecovery:18 };
   const errors = ["steer","throttle","pitch","yaw","roll","changes"];
-  const rates = ["buttons", ...["jump","boost","handbrake"].flatMap(k => [k,k+"Recall",k+"Precision"]),
+  const rates = ["buttons","secondTiming","dodge","doubleJump","preserve","backError",
+    ...["jump","boost","handbrake"].flatMap(k => [k,k+"Recall",k+"Precision"]),
     ...[100,250,500,1000,3000].map(ms => "forecast"+ms)];
   const keys = [...Object.keys(limits), ...errors, ...rates];
   const valid = (key, value) => limits[key] ? count(value) && value <= limits[key] :
@@ -838,6 +839,15 @@ function learningProgress(state, trained) {
       best[key] = {trained:entry.trained, value:entry.value};
   }
   const result = { version:1, interval:100, games:9, rows, best };
+  const j = state.secondJump;
+  const fields = ["trained","known","matched","wrong","missed","presses","waits","falseBack","falsePress",
+    "directional","neutral","matchedDirectional","matchedNeutral","wrongBack"];
+  if (j?.games === 9 && fields.every(key => count(j[key])) && j.trained <= trained &&
+      j.known === j.directional+j.neutral && j.known <= j.presses &&
+      j.matched+j.wrong+j.missed === j.known && j.wrongBack <= j.wrong &&
+      j.matchedDirectional+j.matchedNeutral === j.matched && j.matchedDirectional <= j.directional &&
+      j.matchedNeutral <= j.neutral && j.falseBack <= j.falsePress && j.falsePress <= j.waits)
+    result.secondJump = Object.fromEntries(fields.map(key => [key, j[key]]));
   if (count(state.pending) && state.pending <= trained) result.pending = state.pending;
   if (count(state.next) && state.next >= trained && state.next <= trained+100) result.next = state.next;
   for (const key of ["drillIssue","replayIssue"]) if (state[key] === true) result[key] = true;
@@ -988,6 +998,8 @@ function architectureSearch(row) {
     if (row.independentNexto !== true) output.comparison = designMatch(row.comparison);
     if (count(row.candidate)) output.candidate = row.candidate;
     if (count(row.offset) && count(row.offset + row.trained)) output.learner = row.offset + row.trained;
+    if (count(row.lanLearner) && row.lanLearner <= output.learner) output.lanLearner = row.lanLearner;
+    if (row.lanExportIssue === true) output.lanExportIssue = true;
     const teamwork = teamworkSnapshot(row.teamwork, output.learner);
     if (teamwork) output.teamwork = teamwork;
     const rewards = rewardDiagnostics(row.rewardDiagnostics, output.learner);
@@ -1029,6 +1041,10 @@ function architectureSearch(row) {
       for (const k of ["assistedKickoffHits", "directKickoffHits", "kickoffCommands"]) {
         if (count(row.simStats[k])) stats[k] = row.simStats[k];
       }
+      const {reviewAir, reviewGround, learnedAir, learnedGround, reviewDiverged, reviewCommands, reviewSteps} = row.simStats;
+      if ([reviewAir, reviewGround, learnedAir, learnedGround, reviewDiverged, reviewCommands, reviewSteps].every(count) &&
+          learnedAir <= reviewAir && learnedGround <= reviewGround && reviewSteps <= reviewCommands)
+        Object.assign(stats, {reviewAir, reviewGround, learnedAir, learnedGround, reviewDiverged, reviewCommands, reviewSteps});
       output.simStats = stats;
     }
   }
